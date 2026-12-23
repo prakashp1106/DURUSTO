@@ -1,81 +1,70 @@
-import React, { useEffect, useRef } from 'react';
-import L from 'leaflet';
-import type { ProfessionalProfile } from '../types';
+import React from 'react';
+import type { GeoCoordinates, ProfessionalProfile } from '../types';
+import { MapplsMapCanvas, type MapMarkerItem } from './MapplsMapCanvas';
 
 interface LocalityMapProps {
   professionals: ProfessionalProfile[];
   selectedIds: string[];
   onSelectPro: (uid: string) => void;
+  customerLocation?: GeoCoordinates | null;
+  routeCoordinates?: Array<[number, number]>;
+  headerRight?: string;
 }
 
-export const LocalityMap: React.FC<LocalityMapProps> = ({ professionals, selectedIds, onSelectPro }) => {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const mapRef = useRef<L.Map | null>(null);
-  const markersLayerRef = useRef<L.LayerGroup | null>(null);
-
-  useEffect(() => {
-    if (!containerRef.current || mapRef.current) return;
-    const map = L.map(containerRef.current, {
-      center: [12.965, 77.636],
-      zoom: 13,
-      scrollWheelZoom: false,
-    });
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; OpenStreetMap contributors',
-      maxZoom: 18,
-    }).addTo(map);
-    markersLayerRef.current = L.layerGroup().addTo(map);
-    mapRef.current = map;
-
-    return () => {
-      map.remove();
-      mapRef.current = null;
+export const LocalityMap: React.FC<LocalityMapProps> = ({
+  professionals,
+  selectedIds,
+  onSelectPro,
+  customerLocation = null,
+  routeCoordinates = [],
+  headerRight,
+}) => {
+  const markers: MapMarkerItem[] = professionals.map((pro) => {
+    const isSelected = selectedIds.includes(pro.uid);
+    return {
+      id: pro.uid,
+      lat: pro.lat,
+      lng: pro.lng,
+      label: pro.displayName,
+      sublabel: `${pro.locality} · ₹${pro.visitCharge} visit · ${pro.verificationStatus}${pro.isDemo ? ' (Sample)' : ''}`,
+      color: isSelected ? '#D99400' : pro.isEligible ? '#0F5C5A' : '#64748B',
+      selected: isSelected,
+      eLoc: pro.eLoc,
     };
-  }, []);
+  });
 
-  useEffect(() => {
-    const layer = markersLayerRef.current;
-    const map = mapRef.current;
-    if (!layer || !map) return;
-
-    layer.clearLayers();
-    const bounds: L.LatLngExpression[] = [];
-
-    professionals.forEach((pro) => {
-      const isSelected = selectedIds.includes(pro.uid);
-      const marker = L.circleMarker([pro.lat, pro.lng], {
-        radius: isSelected ? 11 : 8,
-        fillColor: isSelected ? '#D99400' : pro.isEligible ? '#0F5C5A' : '#64748B',
-        color: '#FFFFFF',
-        weight: 2,
-        opacity: 1,
-        fillOpacity: 0.92,
-      });
-
-      marker.bindPopup(
-        `<div style="font-family:inherit;font-size:13px;line-height:1.4">
-          <strong>${pro.displayName}</strong><br/>
-          <span>${pro.locality} · ₹${pro.visitCharge} visit</span><br/>
-          <span style="color:#4b6163">${pro.verificationStatus}${pro.isDemo ? ' (Sample)' : ''}</span>
-        </div>`
-      );
-      marker.on('click', () => onSelectPro(pro.uid));
-      marker.addTo(layer);
-      bounds.push([pro.lat, pro.lng]);
+  if (customerLocation) {
+    markers.push({
+      id: '__customer_location__',
+      lat: customerLocation.latitude,
+      lng: customerLocation.longitude,
+      label: 'Your approximate location',
+      sublabel: 'Exact address remains private until confirmed',
+      color: '#2563EB',
+      selected: true,
     });
+  }
 
-    if (bounds.length > 0) {
-      map.fitBounds(L.latLngBounds(bounds), { padding: [36, 36], maxZoom: 14 });
-    }
-  }, [professionals, selectedIds, onSelectPro]);
+  const center: [number, number] = customerLocation
+    ? [customerLocation.latitude, customerLocation.longitude]
+    : professionals[0]
+    ? [professionals[0].lat, professionals[0].lng]
+    : [12.965, 77.636];
 
   return (
-    <div className="overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--surface)]">
-      <div className="flex items-center justify-between border-b border-[var(--line)] px-4 py-2.5 text-xs text-[var(--muted)]">
-        <span>Approximate service area map (OpenStreetMap)</span>
-        <span>Exact customer addresses stay private until confirmed</span>
-      </div>
-      <div ref={containerRef} className="h-[260px] w-full" aria-label="Service professionals approximate area map" />
-    </div>
+    <MapplsMapCanvas
+      center={center}
+      zoom={13}
+      heightClass="h-[280px]"
+      ariaLabel="Service professionals approximate area map"
+      headerLeft="Approximate service area discovery map"
+      headerRight={headerRight || 'Exact customer addresses stay private until confirmed'}
+      markers={markers}
+      routeCoordinates={routeCoordinates}
+      onMarkerClick={(id) => {
+        if (id !== '__customer_location__') onSelectPro(id);
+      }}
+      showStyleSelector
+    />
   );
 };

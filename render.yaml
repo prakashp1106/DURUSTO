@@ -24,3 +24,16 @@ services:
         sync: false
       - key: CLOUDINARY_UPLOAD_PRESET
         sync: false
+      - key: VITE_MAPPLS_STATIC_KEY
+        sync: false
+      - key: VITE_MAPPLS_SDK_VERSION
+        value: "3.0"
+      - key: MAPPLS_AUTH_MODE
+        value: auto
+      - key: MAPPLS_CLIENT_ID
+        sync: false
+      - key: MAPPLS_CLIENT_SECRET
+        sync: false
+      - key: MAPPLS_REST_KEY
+        sync: false
+

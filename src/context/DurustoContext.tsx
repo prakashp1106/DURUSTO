@@ -149,6 +149,7 @@ interface DurustoContextValue {
   updateUserProfile: (patch: Partial<Pick<UserProfile, 'displayName' | 'mobile' | 'preferredLocality' | 'preferredLanguage'>>) => void;
   addSavedAddress: (addr: Omit<SavedAddress, 'id'>) => void;
   removeSavedAddress: (id: string) => void;
+  setDefaultSavedAddress: (id: string) => void;
   updateProProfile: (patch: Partial<ProfessionalProfile>) => void;
   submitProVerificationDoc: (docInput: Omit<VerificationDocumentRecord, 'id' | 'status' | 'uploadedAt'>) => void;
 
@@ -171,7 +172,10 @@ interface DurustoContextValue {
   sendChatMessage: (requestId: string, body: string, senderRole: 'USER' | 'SERVICE_PROFESSIONAL') => void;
   proposeAgreement: (requestId: string, terms: AgreementTermsInput, byRole: 'USER' | 'SERVICE_PROFESSIONAL') => void;
   confirmAgreementVersion: (requestId: string, version: number, byRole: 'USER' | 'SERVICE_PROFESSIONAL') => void;
-  savePrivateAddress: (requestId: string, addr: { fullAddress: string; landmark?: string; contactPhone?: string }) => void;
+  savePrivateAddress: (
+    requestId: string,
+    addr: NonNullable<ServiceRequestRecord['privateAddress']>
+  ) => void;
   cancelRequest: (requestId: string, reason?: string) => void;
   markProviderArrived: (requestId: string) => void;
   verifyStartOtp: (requestId: string, entered: string) => boolean;
@@ -843,15 +847,34 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const addSavedAddress = (addr: Omit<SavedAddress, 'id'>) => {
     const newAddr: SavedAddress = { ...addr, id: uid('addr') };
+    const mergeList = (prevList: SavedAddress[]) => {
+      const normalized = newAddr.isDefault
+        ? prevList.map((a) => ({ ...a, isDefault: false }))
+        : prevList;
+      const merged = [newAddr, ...normalized].slice(0, 10);
+      if (!merged.some((a) => a.isDefault) && merged.length > 0) merged[0] = { ...merged[0], isDefault: true };
+      return merged;
+    };
     if (isLive && firebaseUser && liveUser) {
-      const next = [newAddr, ...liveUser.savedAddresses].slice(0, 10);
+      const next = mergeList(liveUser.savedAddresses);
       setLiveUser((prev) => (prev ? { ...prev, savedAddresses: next, updatedAt: nowIso() } : prev));
       updateUserProfileFs(firebaseUser.uid, { savedAddresses: next }, liveUser.email || firebaseUser.email || '').catch(reportDbError);
       return;
     }
     setSandboxUser((prev) =>
-      prev ? { ...prev, savedAddresses: [newAddr, ...prev.savedAddresses].slice(0, 10), updatedAt: nowIso() } : prev
+      prev ? { ...prev, savedAddresses: mergeList(prev.savedAddresses), updatedAt: nowIso() } : prev
     );
+  };
+
+  const setDefaultSavedAddress = (id: string) => {
+    const apply = (list: SavedAddress[]) => list.map((a) => ({ ...a, isDefault: a.id === id }));
+    if (isLive && firebaseUser && liveUser) {
+      const next = apply(liveUser.savedAddresses);
+      setLiveUser((prev) => (prev ? { ...prev, savedAddresses: next, updatedAt: nowIso() } : prev));
+      updateUserProfileFs(firebaseUser.uid, { savedAddresses: next }, liveUser.email || firebaseUser.email || '').catch(reportDbError);
+      return;
+    }
+    setSandboxUser((prev) => (prev ? { ...prev, savedAddresses: apply(prev.savedAddresses), updatedAt: nowIso() } : prev));
   };
 
   const removeSavedAddress = (id: string) => {
@@ -1341,7 +1364,10 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     );
   };
 
-  const savePrivateAddress = (requestId: string, addr: { fullAddress: string; landmark?: string; contactPhone?: string }) => {
+  const savePrivateAddress = (
+    requestId: string,
+    addr: NonNullable<ServiceRequestRecord['privateAddress']>
+  ) => {
     if (isLive && firebaseUser) {
       setSubPrivateAddr((prev) => ({ ...prev, [requestId]: addr }));
       savePrivateAddressFs(requestId, addr).catch(reportDbError);
@@ -1851,6 +1877,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
         updateUserProfile,
         addSavedAddress,
         removeSavedAddress,
+        setDefaultSavedAddress,
         updateProProfile,
         submitProVerificationDoc,
         adminUpdateProVerification,

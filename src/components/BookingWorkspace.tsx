@@ -3,7 +3,9 @@ import {
   AlertTriangle,
   CheckCircle2,
   Lock,
+  MapPin,
   MessageSquare,
+  Navigation,
   Send,
   ShieldCheck,
   Unlock,
@@ -12,6 +14,10 @@ import {
 import { useDurusto } from '../context/DurustoContext';
 import { canRevealExactAddress, getProgressPercent, getStatusLabel } from '../lib/bookingStateMachine';
 import { getCategoryName } from '../data/categories';
+import { formatDistanceKm, formatDurationMinutes, haversineAerialKm, isValidLatLng } from '../lib/geo';
+import { mapplsApi, type MapplsPlaceSuggestion, type MapplsRouteResult } from '../lib/mapplsClient';
+import { LocationPicker, type LocationPickerValue } from './LocationPicker';
+import { MapplsMapCanvas, type MapMarkerItem } from './MapplsMapCanvas';
 import type { ServiceRequestRecord } from '../types';
 
 interface BookingWorkspaceProps {
@@ -70,9 +76,31 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
   const [termAdditional, setTermAdditional] = useState(latestAgreement?.additionalConditions ?? 'Exact address is revealed only after mutual confirmation.');
   const [termNotes, setTermNotes] = useState(latestAgreement?.notes ?? '');
 
-  // Address form
+  // Address form (strictly gated post-CONFIRMED)
   const [addrInput, setAddrInput] = useState(request.privateAddress?.fullAddress || '');
   const [landmarkInput, setLandmarkInput] = useState(request.privateAddress?.landmark || '');
+  const [showAddrMapPicker, setShowAddrMapPicker] = useState(false);
+  const [addrPicker, setAddrPicker] = useState<LocationPickerValue>({
+    locality: request.privateAddress?.locality || '',
+    city: request.privateAddress?.city,
+    state: request.privateAddress?.state,
+    postalCode: request.privateAddress?.postalCode,
+    eLoc: request.privateAddress?.eLoc,
+    placeId: request.privateAddress?.placeId,
+    latitude: request.privateAddress?.latitude,
+    longitude: request.privateAddress?.longitude,
+    fullAddress: request.privateAddress?.fullAddress || '',
+  });
+
+  // Post-CONFIRMED Route & POI Along Route state
+  const [routeTrafficEta, setRouteTrafficEta] = useState(true);
+  const [routeResult, setRouteResult] = useState<MapplsRouteResult | null>(null);
+  const [routeLoading, setRouteLoading] = useState(false);
+  const [routeNote, setRouteNote] = useState('');
+  const [poiCategory, setPoiCategory] = useState('hardware');
+  const [routePois, setRoutePois] = useState<MapplsPlaceSuggestion[]>([]);
+  const [poiLoading, setPoiLoading] = useState(false);
+  const [poiNote, setPoiNote] = useState('');
 
   useEffect(() => {
     if (request.privateAddress?.fullAddress && !addrInput) {
@@ -81,7 +109,20 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
     if (request.privateAddress?.landmark && !landmarkInput) {
       setLandmarkInput(request.privateAddress.landmark);
     }
-  }, [request.privateAddress?.fullAddress, request.privateAddress?.landmark]);
+    if (request.privateAddress && !isValidLatLng(addrPicker.latitude, addrPicker.longitude) && isValidLatLng(request.privateAddress.latitude, request.privateAddress.longitude)) {
+      setAddrPicker({
+        locality: request.privateAddress.locality || '',
+        city: request.privateAddress.city,
+        state: request.privateAddress.state,
+        postalCode: request.privateAddress.postalCode,
+        eLoc: request.privateAddress.eLoc,
+        placeId: request.privateAddress.placeId,
+        latitude: request.privateAddress.latitude,
+        longitude: request.privateAddress.longitude,
+        fullAddress: request.privateAddress.fullAddress || '',
+      });
+    }
+  }, [request.privateAddress?.fullAddress, request.privateAddress?.landmark, request.privateAddress?.latitude, request.privateAddress?.longitude]);
 
   // OTP inputs
   const [startOtpInput, setStartOtpInput] = useState('');
@@ -107,6 +148,109 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
   const isAssignedPro = viewerRole === 'SERVICE_PROFESSIONAL';
   const addressVisible = canRevealExactAddress(request.status, isAssignedPro, viewerRole === 'USER');
   const progress = getProgressPercent(request.status);
+
+  const assignedPro = professionals.find((p) => p.uid === request.assignedProId) || null;
+  const hasProCoords = Boolean(assignedPro && isValidLatLng(assignedPro.lat, assignedPro.lng));
+  const hasCustomerCoords = isValidLatLng(request.privateAddress?.latitude, request.privateAddress?.longitude);
+  const aerialDistanceKm =
+    addressVisible && hasProCoords && hasCustomerCoords
+      ? haversineAerialKm(
+          { latitude: assignedPro!.lat!, longitude: assignedPro!.lng! },
+          { latitude: request.privateAddress!.latitude!, longitude: request.privateAddress!.longitude! }
+        )
+      : null;
+
+  const handleLoadRoute = async (useTrafficEta: boolean) => {
+    if (!addressVisible || !hasProCoords || !hasCustomerCoords) return;
+    setRouteLoading(true);
+    setRouteNote('');
+    setPoiNote('');
+    setRoutePois([]);
+    const res = await mapplsApi.getRoute(
+      { latitude: assignedPro!.lat!, longitude: assignedPro!.lng! },
+      { latitude: request.privateAddress!.latitude!, longitude: request.privateAddress!.longitude! },
+      useTrafficEta
+    );
+    setRouteLoading(false);
+    if (res.ok && res.data) {
+      setRouteResult(res.data);
+      setRouteNote(
+        res.data.mode === 'ROUTE_ETA_TRAFFIC'
+          ? 'Live Mappls Route ETA (traffic-aware).'
+          : 'Live Mappls Route ADV (non-traffic).'
+      );
+      return;
+    }
+    setRouteResult(null);
+    if (res.code === 'MAPPLS_NOT_CONFIGURED') {
+      setRouteNote(
+        aerialDistanceKm !== null
+          ? `Mappls routing credentials not configured — showing ${formatDistanceKm(aerialDistanceKm)} straight-line aerial distance (NOT driving ETA).`
+          : 'Mappls routing credentials not configured on server.'
+      );
+    } else {
+      setRouteNote(res.error || 'Could not load driving route right now.');
+    }
+  };
+
+  const handleLoadPoiAlongRoute = async () => {
+    if (!addressVisible || !routeResult?.geometryEncoded) return;
+    setPoiLoading(true);
+    setPoiNote('');
+    const res = await mapplsApi.poiAlongRoute(routeResult.geometryEncoded, poiCategory, 600);
+    setPoiLoading(false);
+    if (res.ok && res.data?.results) {
+      setRoutePois(res.data.results);
+      setPoiNote(
+        res.data.results.length > 0
+          ? `Found ${res.data.results.length} nearby places along route.`
+          : 'No matching places returned along this route.'
+      );
+      return;
+    }
+    setRoutePois([]);
+    setPoiNote(res.error || 'POI along route is currently unavailable.');
+  };
+
+  const routeMarkers: MapMarkerItem[] = [];
+  if (addressVisible && hasProCoords) {
+    routeMarkers.push({
+      id: 'assigned-pro',
+      lat: assignedPro!.lat!,
+      lng: assignedPro!.lng!,
+      label: assignedPro!.displayName,
+      sublabel: 'Professional operating area',
+      color: '#1A365D',
+      eLoc: assignedPro!.eLoc,
+    });
+  }
+  if (addressVisible && hasCustomerCoords) {
+    routeMarkers.push({
+      id: 'customer-exact',
+      lat: request.privateAddress!.latitude!,
+      lng: request.privateAddress!.longitude!,
+      label: 'Confirmed service address',
+      sublabel: request.privateAddress?.locality || request.privateAddress?.city,
+      color: '#0D9488',
+      eLoc: request.privateAddress?.eLoc,
+      selected: true,
+    });
+  }
+  if (addressVisible && routePois.length > 0) {
+    routePois.slice(0, 6).forEach((poi, idx) => {
+      if (isValidLatLng(poi.latitude, poi.longitude)) {
+        routeMarkers.push({
+          id: `poi-${idx}`,
+          lat: poi.latitude!,
+          lng: poi.longitude!,
+          label: poi.placeName,
+          sublabel: poi.placeAddress,
+          color: '#D97706',
+          eLoc: poi.eLoc,
+        });
+      }
+    });
+  }
 
   const handleAcceptPro = async (proId: string) => {
     setErrorMsg('');
@@ -147,6 +291,11 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
     setEvidenceStatus('Inspecting video metadata...');
     if (!file.type.startsWith('video/')) {
       setErrorMsg('Please select a video file (MP4/WebM/MOV) for evidence capture.');
+      setEvidenceStatus('');
+      return;
+    }
+    if (file.size > 100_000_000) {
+      setErrorMsg('Video exceeds the 100 MB limit. Please record a shorter or compressed clip.');
       setEvidenceStatus('');
       return;
     }
@@ -579,43 +728,174 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
 
           {!addressVisible ? (
             <p className="mt-2 text-sm text-[var(--muted)]">
-              Hidden from the professional until both parties confirm agreement v{request.agreementVersion}. Only approximate locality is visible before confirmation.
+              Hidden from the professional until both parties confirm agreement v{request.agreementVersion}. Exact coordinates and driving route remain locked until confirmation; only approximate locality is visible.
             </p>
-          ) : viewerRole === 'USER' ? (
-            <div className="mt-3 space-y-3">
-              <div className="grid gap-3 sm:grid-cols-2">
-                <input
-                  type="text"
-                  value={addrInput}
-                  onChange={(e) => setAddrInput(e.target.value)}
-                  placeholder="Enter exact flat, building, street, PIN"
-                  className="min-h-[44px] rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm text-[var(--ink)]"
-                />
-                <input
-                  type="text"
-                  value={landmarkInput}
-                  onChange={(e) => setLandmarkInput(e.target.value)}
-                  placeholder="Nearby landmark (optional)"
-                  className="min-h-[44px] rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm text-[var(--ink)]"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  if (!addrInput.trim()) return setErrorMsg('Enter an address to save.');
-                  savePrivateAddress(request.id, { fullAddress: addrInput.trim(), landmark: landmarkInput.trim() });
-                  setFeedbackMsg('Exact address saved for the confirmed professional only.');
-                }}
-                className="min-h-[42px] rounded-xl bg-[var(--brand)] px-4 text-xs font-semibold text-[var(--brand-ink)] cursor-pointer"
-              >
-                Save exact address
-              </button>
-            </div>
           ) : (
-            <p className="mt-2 text-sm text-[var(--ink)]">
-              {request.privateAddress?.fullAddress || 'Booking confirmed. Waiting for customer to enter exact address.'}
-              {request.privateAddress?.landmark ? ` · Landmark: ${request.privateAddress.landmark}` : ''}
-            </p>
+            <div className="mt-3 space-y-4">
+              {viewerRole === 'USER' ? (
+                <div className="space-y-3">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <input
+                      type="text"
+                      value={addrInput}
+                      onChange={(e) => setAddrInput(e.target.value)}
+                      placeholder="Enter exact flat, building, street, PIN"
+                      className="min-h-[44px] rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm text-[var(--ink)]"
+                    />
+                    <input
+                      type="text"
+                      value={landmarkInput}
+                      onChange={(e) => setLandmarkInput(e.target.value)}
+                      placeholder="Nearby landmark (optional)"
+                      className="min-h-[44px] rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm text-[var(--ink)]"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowAddrMapPicker((v) => !v)}
+                      className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[var(--line)] px-3 text-xs font-medium text-[var(--ink)] hover:border-[var(--brand)] cursor-pointer"
+                    >
+                      <MapPin className="h-3.5 w-3.5 text-[var(--brand)]" aria-hidden="true" />
+                      <span>{showAddrMapPicker ? 'Hide map pin picker' : 'Pin exact location on map'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const finalAddress = addrInput.trim() || addrPicker.fullAddress?.trim() || '';
+                        if (!finalAddress) return setErrorMsg('Enter an address to save.');
+                        savePrivateAddress(request.id, {
+                          fullAddress: finalAddress,
+                          landmark: landmarkInput.trim(),
+                          latitude: addrPicker.latitude,
+                          longitude: addrPicker.longitude,
+                          locality: addrPicker.locality || undefined,
+                          city: addrPicker.city,
+                          state: addrPicker.state,
+                          postalCode: addrPicker.postalCode,
+                          eLoc: addrPicker.eLoc,
+                          placeId: addrPicker.placeId,
+                        });
+                        setFeedbackMsg('Exact address saved for the confirmed professional only.');
+                      }}
+                      className="min-h-[40px] rounded-xl bg-[var(--brand)] px-4 text-xs font-semibold text-[var(--brand-ink)] cursor-pointer"
+                    >
+                      Save exact address
+                    </button>
+                  </div>
+
+                  {showAddrMapPicker && (
+                    <LocationPicker
+                      title="Confirmed service address pin (Mappls)"
+                      value={{ ...addrPicker, fullAddress: addrInput || addrPicker.fullAddress }}
+                      onChange={(next) => {
+                        setAddrPicker(next);
+                        if (next.fullAddress && !addrInput.trim()) {
+                          setAddrInput(next.fullAddress);
+                        }
+                      }}
+                      privacyNote="Saved strictly inside the post-CONFIRMED private address document — never shared before mutual agreement."
+                      mapHeightClass="h-[220px]"
+                    />
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-1 text-sm text-[var(--ink)]">
+                  <p>
+                    {request.privateAddress?.fullAddress || 'Booking confirmed. Waiting for customer to enter exact address.'}
+                    {request.privateAddress?.landmark ? ` · Landmark: ${request.privateAddress.landmark}` : ''}
+                  </p>
+                  {request.privateAddress?.eLoc && (
+                    <p className="font-mono-data text-xs text-[var(--muted)]">
+                      eLoc: {request.privateAddress.eLoc}
+                      {request.privateAddress.postalCode ? ` · PIN ${request.privateAddress.postalCode}` : ''}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Post-CONFIRMED Route & POI Along Route */}
+              {hasProCoords && hasCustomerCoords && (
+                <div className="space-y-3 border-t border-[var(--line)] pt-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="font-display flex items-center gap-1.5 text-sm font-bold text-[var(--ink)]">
+                        <Navigation className="h-4 w-4 text-[var(--brand)]" aria-hidden="true" />
+                        <span>Post-confirmation route preview</span>
+                      </h4>
+                      <p className="text-xs text-[var(--muted)]">
+                        {routeResult
+                          ? `${formatDistanceKm(routeResult.distanceMeters / 1000)} · ${formatDurationMinutes(routeResult.durationSeconds)} (${routeResult.mode === 'ROUTE_ETA_TRAFFIC' ? 'traffic ETA' : 'non-traffic ADV'})`
+                          : aerialDistanceKm !== null
+                            ? `${formatDistanceKm(aerialDistanceKm)} straight-line aerial distance (NOT driving ETA)`
+                            : 'Select a route mode to calculate distance and ETA.'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="flex items-center gap-1.5 text-xs text-[var(--muted)]">
+                        <input
+                          type="checkbox"
+                          checked={routeTrafficEta}
+                          onChange={(e) => setRouteTrafficEta(e.target.checked)}
+                        />
+                        <span>Traffic ETA</span>
+                      </label>
+                      <button
+                        type="button"
+                        disabled={routeLoading}
+                        onClick={() => handleLoadRoute(routeTrafficEta)}
+                        className="min-h-[36px] rounded-lg bg-[var(--brand)] px-3 text-xs font-semibold text-[var(--brand-ink)] disabled:opacity-60 cursor-pointer"
+                      >
+                        {routeLoading ? 'Loading route...' : 'Load route'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {routeNote && (
+                    <p className="text-xs text-[var(--muted)]" role="status">
+                      {routeNote}
+                    </p>
+                  )}
+
+                  {routeResult?.geometryEncoded && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={poiCategory}
+                        onChange={(e) => setPoiCategory(e.target.value)}
+                        aria-label="POI category along route"
+                        className="min-h-[36px] rounded-lg border border-[var(--line)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)]"
+                      >
+                        <option value="hardware">Hardware stores</option>
+                        <option value="pharmacy">Pharmacies</option>
+                        <option value="fuel">Fuel stations</option>
+                        <option value="atm">ATMs</option>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={poiLoading}
+                        onClick={handleLoadPoiAlongRoute}
+                        className="min-h-[36px] rounded-lg border border-[var(--line)] px-3 text-xs font-medium text-[var(--ink)] hover:border-[var(--brand)] disabled:opacity-60 cursor-pointer"
+                      >
+                        {poiLoading ? 'Searching POIs...' : 'Find POIs along route'}
+                      </button>
+                      {poiNote && <span className="text-xs text-[var(--muted)]">{poiNote}</span>}
+                    </div>
+                  )}
+
+                  <MapplsMapCanvas
+                    center={[request.privateAddress!.latitude!, request.privateAddress!.longitude!]}
+                    zoom={13}
+                    heightClass="h-[220px]"
+                    ariaLabel="Confirmed booking route map"
+                    headerLeft="Confirmed service route"
+                    headerRight={routeResult ? `${formatDistanceKm(routeResult.distanceMeters / 1000)}` : 'Aerial preview'}
+                    markers={routeMarkers}
+                    routeCoordinates={routeResult?.coordinates || []}
+                  />
+                </div>
+              )}
+            </div>
           )}
         </section>
       )}
@@ -626,7 +906,10 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-3">
             <h3 className="font-display text-base font-bold text-[var(--ink)]">Service execution &amp; records</h3>
             <span className="text-xs text-[var(--muted)]">
-              Media storage: {integrations.cloudinaryConfigured ? 'Cloudinary ready' : 'Local browser preview only'}
+              Media storage:{' '}
+              {integrations.cloudinaryConfigured
+                ? 'Cloudinary signature ready (local preview only)'
+                : 'Local browser preview only'}
             </span>
           </div>
 

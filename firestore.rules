@@ -149,8 +149,9 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'uid', 'displayName', 'photoUrl', 'primaryCategory', 'secondaryCategories', 'subcategories',
           'skills', 'specializations', 'yearsExperience', 'description', 'serviceAreas', 'locality',
-          'lat', 'lng', 'distanceKm', 'visitCharge', 'expectedArrivalMin', 'availability',
-          'workingDays', 'workingHours', 'verificationStatus', 'verificationSnapshotLabel',
+          'lat', 'lng', 'formattedAddress', 'city', 'state', 'postalCode', 'placeId', 'eLoc',
+          'serviceRadiusKm', 'locationUpdatedAt', 'distanceKm', 'visitCharge', 'expectedArrivalMin',
+          'availability', 'workingDays', 'workingHours', 'verificationStatus', 'verificationSnapshotLabel',
           'isEligible', 'completedJobs', 'confirmedResolutions', 'rating', 'responseRate',
           'cancellationRate', 'disputeCount', 'isDemo', 'createdAt', 'updatedAt'
         ])
@@ -158,6 +159,15 @@ service cloud.firestore {
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && data.primaryCategory is string && data.primaryCategory.size() >= 1 && data.primaryCategory.size() <= 64
         && data.locality is string && data.locality.size() >= 1 && data.locality.size() <= 160
+        && (!('lat' in data) || (data.lat is number && data.lat >= -90 && data.lat <= 90))
+        && (!('lng' in data) || (data.lng is number && data.lng >= -180 && data.lng <= 180))
+        && (!('serviceRadiusKm' in data) || (data.serviceRadiusKm is number && data.serviceRadiusKm >= 1 && data.serviceRadiusKm <= 100))
+        && (!('formattedAddress' in data) || (data.formattedAddress is string && data.formattedAddress.size() <= 400))
+        && (!('city' in data) || (data.city is string && data.city.size() <= 120))
+        && (!('state' in data) || (data.state is string && data.state.size() <= 120))
+        && (!('postalCode' in data) || (data.postalCode is string && data.postalCode.size() <= 12))
+        && (!('eLoc' in data) || (data.eLoc is string && data.eLoc.size() <= 32))
+        && (!('placeId' in data) || (data.placeId is string && data.placeId.size() <= 64))
         && data.visitCharge is number && data.visitCharge >= 0 && data.visitCharge <= 50000
         && data.availability in ['AVAILABLE', 'BUSY', 'OFFLINE']
         && data.verificationStatus is string && data.verificationStatus.size() <= 80
@@ -367,7 +377,9 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'photoUrl', 'primaryCategory', 'secondaryCategories', 'subcategories',
               'skills', 'specializations', 'yearsExperience', 'description', 'serviceAreas',
-              'locality', 'visitCharge', 'availability', 'workingDays', 'workingHours', 'verificationStatus', 'updatedAt'
+              'locality', 'lat', 'lng', 'formattedAddress', 'city', 'state', 'postalCode',
+              'placeId', 'eLoc', 'serviceRadiusKm', 'locationUpdatedAt',
+              'visitCharge', 'availability', 'workingDays', 'workingHours', 'verificationStatus', 'updatedAt'
             ]))
         );
       allow delete: if isAdmin();
@@ -499,8 +511,15 @@ service cloud.firestore {
             isAdmin()
           )
           && incoming().keys().hasAll(['fullAddress', 'updatedAt'])
-          && incoming().keys().hasOnly(['fullAddress', 'landmark', 'contactPhone', 'updatedAt'])
+          && incoming().keys().hasOnly([
+            'fullAddress', 'landmark', 'contactPhone', 'latitude', 'longitude',
+            'locality', 'city', 'state', 'postalCode', 'eLoc', 'placeId', 'updatedAt'
+          ])
           && incoming().fullAddress is string && incoming().fullAddress.size() >= 3 && incoming().fullAddress.size() <= 500
+          && (!('latitude' in incoming()) || (incoming().latitude is number && incoming().latitude >= -90 && incoming().latitude <= 90))
+          && (!('longitude' in incoming()) || (incoming().longitude is number && incoming().longitude >= -180 && incoming().longitude <= 180))
+          && (!('postalCode' in incoming()) || (incoming().postalCode is string && incoming().postalCode.size() <= 12))
+          && (!('eLoc' in incoming()) || (incoming().eLoc is string && incoming().eLoc.size() <= 32))
           && isServerTimestamp(incoming().updatedAt);
         allow delete: if isValidId(requestId) && (
           get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||

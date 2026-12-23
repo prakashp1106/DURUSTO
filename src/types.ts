@@ -47,12 +47,33 @@ export type BookingStatus =
   | 'REOPENED'
   | 'CLOSED';
 
-export interface SavedAddress {
+export type AddressLabelType = 'Home' | 'Work' | 'Other';
+
+export interface GeoCoordinates {
+  latitude: number;
+  longitude: number;
+}
+
+export interface StructuredLocation {
+  latitude?: number;
+  longitude?: number;
+  formattedAddress?: string;
+  locality: string;
+  city?: string;
+  state?: string;
+  postalCode?: string;
+  placeId?: string;
+  eLoc?: string;
+  locationUpdatedAt?: string;
+}
+
+export interface SavedAddress extends StructuredLocation {
   id: string;
   label: string;
+  addressLabel?: AddressLabelType;
   fullAddress: string;
   landmark?: string;
-  locality: string;
+  isDefault?: boolean;
 }
 
 export interface UserProfile {
@@ -101,6 +122,14 @@ export interface ProfessionalProfile {
   locality: string;
   lat: number;
   lng: number;
+  formattedAddress?: string;
+  city?: string;
+  state?: string;
+  postalCode?: string;
+  placeId?: string;
+  eLoc?: string;
+  serviceRadiusKm?: number;
+  locationUpdatedAt?: string;
   distanceKm: number;
   visitCharge: number;
   expectedArrivalMin: number;
@@ -234,6 +263,14 @@ export interface ServiceRequestRecord {
     fullAddress: string;
     landmark?: string;
     contactPhone?: string;
+    latitude?: number;
+    longitude?: number;
+    locality?: string;
+    city?: string;
+    state?: string;
+    postalCode?: string;
+    eLoc?: string;
+    placeId?: string;
   };
   startOtp?: string;
   completionOtp?: string;

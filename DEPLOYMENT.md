@@ -102,9 +102,15 @@ Copy `.env.example` to `.env` for local development only (`.env*` is gitignored)
 | `CLOUDINARY_API_KEY` | Server | Optional | Cloudinary API key (returned for signed upload form; secret stays server-side) |
 | `CLOUDINARY_API_SECRET` | Server | Optional | Cloudinary secret (**never** prefix with `VITE_` or return to clients) |
 | `CLOUDINARY_UPLOAD_PRESET` | Server | Optional | Upload preset name (default `durusto_evidence`) |
+| `VITE_MAPPLS_STATIC_KEY` | **Public Browser** | Optional (for Mappls JS map) | Domain-restricted Mappls Static Key for Web Map JS SDK v3.0 (falls back to Leaflet + OpenStreetMap when unset) |
+| `VITE_MAPPLS_SDK_VERSION` | Public Browser | Optional | Mappls Web Map JS SDK version (default `3.0`) |
+| `MAPPLS_AUTH_MODE` | Server | Optional | `auto` (default), `oauth2`, or `static_key` |
+| `MAPPLS_CLIENT_ID` | **Server only** | Optional (OAuth2) | Mappls OAuth 2.0 Client ID (**never** prefix with `VITE_`) |
+| `MAPPLS_CLIENT_SECRET` | **Server only** | Optional (OAuth2) | Mappls OAuth 2.0 Client Secret (**never** prefix with `VITE_`) |
+| `MAPPLS_REST_KEY` | **Server only** | Optional (Static REST) | Mappls server-side REST key for `access_token` APIs (**never** prefix with `VITE_`) |
 
-> **Frontend Safety Rule**: Never put `GEMINI_API_KEY`, `CLOUDINARY_API_SECRET`, or any private key in `VITE_*` variables or frontend source files.
-> **Current Unconfigured Integrations**: SMS OTP delivery (`otpDelivery: "DEMO_LOCAL_OTP"`), transactional email (`emailNotifications: "NOT_CONFIGURED"`), direct browser-to-Cloudinary file upload (`LOCAL_PREVIEW_ONLY`), Email/Password Auth (not pre-enabled in Firebase Console), and Firebase App Check (`recaptchaSiteKey: ""`).
+> **Frontend Safety Rule**: Never put `GEMINI_API_KEY`, `CLOUDINARY_API_SECRET`, `MAPPLS_CLIENT_ID`, `MAPPLS_CLIENT_SECRET`, `MAPPLS_REST_KEY`, or any private key in `VITE_*` variables or frontend source files.
+> **Current Unconfigured Integrations**: SMS OTP delivery (`otpDelivery: "DEMO_LOCAL_OTP"`), transactional email (`emailNotifications: "NOT_CONFIGURED"`), direct browser-to-Cloudinary file upload (`LOCAL_PREVIEW_ONLY`), Email/Password Auth (not pre-enabled in Firebase Console), Firebase App Check (`recaptchaSiteKey: ""`), and live Mappls API credentials (not present in container; Leaflet + OpenStreetMap and explicit Haversine aerial fallback remain active until keys are configured).
 
 ---
 
@@ -114,33 +120,51 @@ Copy `.env.example` to `.env` for local development only (`.env*` is gitignored)
 - Validation: Zod schema restricts `problemText` length (`3–2000`), language code, up to 6 follow-up answers, and optional image payload (`jpeg`/`png`/`webp`).
 - Fallback honesty: If `GEMINI_API_KEY` is missing on the server, `/api/ai/classify` returns HTTP `503` (`GEMINI_NOT_CONFIGURED`) and the UI explicitly labels any fallback classification as `DEMO_FALLBACK`.
 
+### 6.1 Mappls (MapmyIndia) Location Services Configuration
+- **Backend Proxy**: `/api/mappls/*` (`server/mappls.ts`) with Zod validation, `8000ms` timeouts, `60 req / 15 min` rate limiting, bounded LRU cache (`250` entries), and zero secret/token logging.
+- **Auth Modes**:
+  - **OAuth 2.0 (`MAPPLS_CLIENT_ID` + `MAPPLS_CLIENT_SECRET`)**: Token fetched from `outpost.mappls.com/api/security/oauth/token` and cached until `expires_in - 60s`.
+  - **Static REST Key (`MAPPLS_REST_KEY`)**: Sent server-side only via `access_token` query param to supported Mappls hosts.
+  - **Browser Map SDK (`VITE_MAPPLS_STATIC_KEY`)**: Used strictly to render Web Map JS SDK v3.0. In the **Mappls Console**, restrict this key by **HTTP referrer / allowed domains** (`https://<your-service>.onrender.com/*`, custom domains, `http://localhost:3000/*`) and limit enabled APIs to Map JS SDK only.
+- **Graceful Fallback**: When unconfigured, server endpoints return HTTP `503 MAPPLS_NOT_CONFIGURED` (except `/api/mappls/aerial-distance`, which returns `HAVERSINE_FALLBACK` clearly marked as straight-line aerial distance, never driving ETA). The frontend renders Leaflet + OpenStreetMap inside `MapplsMapCanvas.tsx` with proper attribution.
+- **Licensing & Attribution**: Preserve Mappls logo/attribution whenever rendering Mappls maps or data, and review your Mappls plan's commercial quota, caching, and storage terms before enabling production traffic.
+- **Note for Render**: Because `VITE_MAPPLS_STATIC_KEY` is compiled into the frontend bundle at build time, set it in **Render Dashboard → Environment** *before* triggering a build/deploy.
+
 ---
 
 ## 7. Render Deployment Setup
 You can deploy using the included `render.yaml` Blueprint **or** create the service manually:
 
-1. Push the clean repository to GitHub (verify `.env` is NOT tracked via `git status`).
+1. Push the clean repository to GitHub (verify `.env`, `server.js`, and `*.log` are NOT tracked via `git status`).
 2. Log into **Render Dashboard → New → Web Service** (or **Blueprint** to auto-import `render.yaml`).
-3. Connect the GitHub repository and branch.
+3. Connect the GitHub repository (`prakashp1106/DURUSTO`) and select branch `main`.
 4. Configure the exact service settings:
    - **Runtime**: `Node`
    - **Build Command**: `npm install && npm run build`
    - **Start Command**: `npm start`
    - **Health Check Path**: `/api/health`
 5. Add Environment Variables in **Render Dashboard → Environment**:
-   - `NODE_ENV=production`
-   - `GEMINI_API_KEY=<your-key>`
-   - `APP_URL=https://<your-service>.onrender.com`
-   - `CORS_ALLOWED_ORIGINS=https://<your-service>.onrender.com` (add custom domain comma-separated if applicable)
-   - Optional: `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, `CLOUDINARY_UPLOAD_PRESET`
+   - **Startup / Core**: `NODE_ENV=production`, `APP_URL=https://<your-service>.onrender.com`, `CORS_ALLOWED_ORIGINS=https://<your-service>.onrender.com` *(add custom domain comma-separated if applicable; Render injects `PORT` automatically)*
+   - **Gemini AI (server-only)**: `GEMINI_API_KEY=<your-key>`
+   - **Mappls Browser SDK (public, set *before* build)**: `VITE_MAPPLS_STATIC_KEY=<domain-restricted-static-key>`, `VITE_MAPPLS_SDK_VERSION=3.0`
+   - **Mappls Backend REST (server-only)**: `MAPPLS_AUTH_MODE=auto` (`auto` | `oauth2` | `static_key`), `MAPPLS_CLIENT_ID`, `MAPPLS_CLIENT_SECRET`, and/or `MAPPLS_REST_KEY` *(optional endpoint overrides match `.env.example`)*
+   - **Cloudinary (optional, server-only signature)**: `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, `CLOUDINARY_UPLOAD_PRESET`
 6. Click **Create Web Service** and monitor deploy logs until `DURUSTO server listening on http://localhost:<PORT> (production)`.
-7. Add the assigned `*.onrender.com` domain (and custom domain if configured) to **Firebase Console → Authentication → Settings → Authorized domains**.
+7. Add the assigned `*.onrender.com` domain (and custom domain if configured) to **Firebase Console → Authentication → Settings → Authorized domains**, and restrict browser keys in **Google Cloud Console** and **Mappls Console**.
+8. Deploy Firestore rules manually to the named database:
+   `firebase login && firebase use wise-leaf-ljp90 && firebase deploy --only firestore:ai-studio-34a4a074-c3a0-43b7-bf9c-1061ff40eec9`
+
+### Responsibility Split
+- **Completed in repository code**: Express + Vite production build (`server.js`), Helmet CSP/COOP, strict CORS, rate limiting (`apiLimiter`, `aiLimiter`, `mediaLimiter`, `mapplsLimiter`), Zod validation, Gemini 20s timeout + structured output validation, Mappls OAuth2/Static-Key proxy with strict `MAPPLS_AUTH_MODE`, Leaflet fallback, Cloudinary HMAC-SHA1 signature endpoint, Firestore Security Rules, and automated test suites.
+- **One-time external account configuration**: Mappls Console keys & HTTP referrer restrictions, Google Cloud Firebase Web API key referrer restrictions, Firebase Authorized Domains, named-database Firestore rules deployment, and Gemini API key.
+- **Manual deployment actions**: Push to GitHub, create Render Web Service, enter env vars, click Deploy, verify `/api/health`, and run live smoke tests.
+- **Intentionally unconfigured**: SMS OTP delivery (`DEMO_LOCAL_OTP`), transactional email (`NOT_CONFIGURED`), direct browser-to-Cloudinary file upload (`SIGNATURE_READY` / `LOCAL_PREVIEW_ONLY`), Email/Password Auth, and Firebase App Check.
 
 ---
 
 ## 8. Production Verification Checklist
 Run after Render reports the service is **Live**:
-- [ ] `GET https://<domain>/api/health` returns HTTP `200` with `{"ok":true,"environment":"production","integrations":{"geminiConfigured":true,...}}` and contains no secret values.
+- [ ] `GET https://<domain>/api/health` returns HTTP `200` with `ok: true`, `environment: "production"`, accurate `geminiConfigured`, `cloudinaryMode`, `mapplsBackendConfigured`, and `mapplsAuthMode` flags, and zero secret values.
 - [ ] `GET https://<domain>/api/does-not-exist` returns HTTP `404` JSON (not `index.html`).
 - [ ] `GET https://<domain>/` loads the Entry Screen (`How would you like to use DURUSTO?`) with zero console errors.
 - [ ] Security headers present: `Content-Security-Policy`, `Cross-Origin-Opener-Policy: same-origin-allow-popups`, no `X-Powered-By`.
@@ -152,6 +176,7 @@ Run after Render reports the service is **Live**:
 - [ ] Mutual agreement test: confirm v1, edit terms to v2 (prior confirmation invalidated), confirm v2 from both sides → status becomes `CONFIRMED` and exact address unlocks ONLY for the assigned pro.
 - [ ] Repair Card persists across page refresh, logout, and re-login.
 - [ ] AI classification returns live `GEMINI_BACKEND` response.
+- [ ] Live Mappls check (if configured): Map JS SDK v3.0 tiles render, Autosuggest/Reverse Geocode work, Distance Matrix/Route ETA return real durations, and POI Along Route returns results post-`CONFIRMED`.
 - [ ] Confirm Demo Sandbox controls, simulated OTPs, and local video previews remain explicitly labeled as demo/preview.
 
 ---

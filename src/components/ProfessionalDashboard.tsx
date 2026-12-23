@@ -19,6 +19,7 @@ import type { ProfessionalVerificationStatus, VerificationDocumentRecord } from 
 import { SafeImage } from './SafeImage';
 import { BookingWorkspace } from './BookingWorkspace';
 import { RepairCardView } from './RepairCardView';
+import { LocationPicker } from './LocationPicker';
 
 type ProTab = 'requests' | 'active' | 'verification' | 'profile' | 'history' | 'appeals';
 
@@ -70,6 +71,9 @@ export const ProfessionalDashboard: React.FC = () => {
 
   // Complaint appeal response
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+
+  // Service area chip input
+  const [newServiceArea, setNewServiceArea] = useState('');
 
   const incomingRequests = useMemo(() => {
     if (!currentProProfile) return [];
@@ -411,11 +415,15 @@ export const ProfessionalDashboard: React.FC = () => {
 
           {/* SKILLS & AREAS */}
           {tab === 'profile' && (
-            <section className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-6 space-y-4">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="h-5 w-5 text-[var(--brand)]" />
-                <h1 className="font-display text-xl font-bold text-[var(--ink)]">Professional profile &amp; service areas</h1>
+            <section className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-6 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="h-5 w-5 text-[var(--brand)]" />
+                  <h1 className="font-display text-xl font-bold text-[var(--ink)]">Professional profile &amp; service coverage</h1>
+                </div>
+                <span className="text-[11px] text-[var(--muted)]">Residential address stays strictly private</span>
               </div>
+
               <div className="grid gap-4 sm:grid-cols-2">
                 <label className="block text-sm">
                   <span className="font-medium text-[var(--ink)]">Display Name</span>
@@ -425,15 +433,133 @@ export const ProfessionalDashboard: React.FC = () => {
                   <span className="font-medium text-[var(--ink)]">Visit Charge (₹)</span>
                   <input type="number" min={0} value={currentProProfile.visitCharge} onChange={(e) => updateProProfile({ visitCharge: Number(e.target.value) })} className="font-mono-data mt-1 min-h-[42px] w-full rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm" />
                 </label>
-                <label className="block text-sm sm:col-span-2">
-                  <span className="font-medium text-[var(--ink)]">Operating Locality</span>
-                  <input value={currentProProfile.locality} onChange={(e) => updateProProfile({ locality: e.target.value })} className="mt-1 min-h-[42px] w-full rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm" />
+                <label className="block text-sm">
+                  <span className="font-medium text-[var(--ink)]">Working Hours</span>
+                  <input value={currentProProfile.workingHours} onChange={(e) => updateProProfile({ workingHours: e.target.value })} placeholder="e.g. 09:00 – 19:00" className="mt-1 min-h-[42px] w-full rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm" />
+                </label>
+                <label className="block text-sm">
+                  <span className="font-medium text-[var(--ink)]">Service Radius: <strong className="font-mono-data">{currentProProfile.serviceRadiusKm ?? 10} km</strong></span>
+                  <input
+                    type="range"
+                    min={1}
+                    max={50}
+                    value={currentProProfile.serviceRadiusKm ?? 10}
+                    onChange={(e) => updateProProfile({ serviceRadiusKm: Number(e.target.value), locationUpdatedAt: new Date().toISOString() })}
+                    className="mt-3 w-full accent-[var(--brand)]"
+                  />
                 </label>
                 <label className="block text-sm sm:col-span-2">
                   <span className="font-medium text-[var(--ink)]">Description</span>
                   <textarea rows={3} value={currentProProfile.description} onChange={(e) => updateProProfile({ description: e.target.value })} className="mt-1 w-full rounded-xl border border-[var(--line)] bg-[var(--bg)] p-3 text-sm" />
                 </label>
               </div>
+
+              {/* Working Days */}
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-[var(--ink)]">Working days</p>
+                <div className="flex flex-wrap gap-2">
+                  {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((day) => {
+                    const active = currentProProfile.workingDays.includes(day);
+                    return (
+                      <button
+                        key={day}
+                        type="button"
+                        onClick={() => {
+                          const next = active
+                            ? currentProProfile.workingDays.filter((d) => d !== day)
+                            : [...currentProProfile.workingDays, day];
+                          updateProProfile({ workingDays: next });
+                        }}
+                        className={`min-h-[34px] rounded-lg border px-3 text-xs font-semibold cursor-pointer ${
+                          active
+                            ? 'border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-ink)]'
+                            : 'border-[var(--line)] text-[var(--muted)]'
+                        }`}
+                      >
+                        {day}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Multiple Service Areas */}
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-[var(--ink)]">Service areas ({currentProProfile.serviceAreas.length}/20)</p>
+                <div className="flex flex-wrap gap-2">
+                  {currentProProfile.serviceAreas.map((area) => (
+                    <span key={area} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs text-[var(--ink)]">
+                      {area}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateProProfile({
+                            serviceAreas: currentProProfile.serviceAreas.filter((a) => a !== area),
+                          })
+                        }
+                        className="text-[var(--muted)] hover:text-[var(--danger)] cursor-pointer"
+                        aria-label={`Remove ${area}`}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    value={newServiceArea}
+                    onChange={(e) => setNewServiceArea(e.target.value)}
+                    placeholder="Add locality (e.g. Koramangala, HSR Layout)"
+                    className="min-h-[38px] flex-1 rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const trimmed = newServiceArea.trim();
+                      if (!trimmed || currentProProfile.serviceAreas.includes(trimmed) || currentProProfile.serviceAreas.length >= 20) return;
+                      updateProProfile({ serviceAreas: [...currentProProfile.serviceAreas, trimmed] });
+                      setNewServiceArea('');
+                    }}
+                    className="min-h-[38px] rounded-xl border border-[var(--brand)] px-4 text-xs font-semibold text-[var(--brand)] cursor-pointer"
+                  >
+                    Add area
+                  </button>
+                </div>
+              </div>
+
+              {/* Mappls Operating Location & Service Coverage Map */}
+              <LocationPicker
+                title="Primary operating location & coverage preview"
+                radiusKm={currentProProfile.serviceRadiusKm ?? 10}
+                value={{
+                  locality: currentProProfile.locality,
+                  latitude: currentProProfile.lat,
+                  longitude: currentProProfile.lng,
+                  formattedAddress: currentProProfile.formattedAddress,
+                  fullAddress: currentProProfile.formattedAddress,
+                  city: currentProProfile.city,
+                  state: currentProProfile.state,
+                  postalCode: currentProProfile.postalCode,
+                  eLoc: currentProProfile.eLoc,
+                  placeId: currentProProfile.placeId,
+                }}
+                onChange={(next) =>
+                  updateProProfile({
+                    locality: next.locality || currentProProfile.locality,
+                    lat: next.latitude ?? currentProProfile.lat,
+                    lng: next.longitude ?? currentProProfile.lng,
+                    formattedAddress: next.formattedAddress || next.fullAddress,
+                    city: next.city,
+                    state: next.state,
+                    postalCode: next.postalCode,
+                    eLoc: next.eLoc,
+                    placeId: next.placeId,
+                    locationUpdatedAt: new Date().toISOString(),
+                  })
+                }
+                privacyNote="Set your public operating hub only — NEVER enter your private residential address here."
+              />
+
               <p className="text-xs text-[var(--muted)]">
                 Categories: {getCategoryName(currentProProfile.primaryCategory, lang)} · Subcategories: {currentProProfile.subcategories.join(', ')}
               </p>

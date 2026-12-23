@@ -8,6 +8,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { z } from 'zod';
 import { GoogleGenAI } from '@google/genai';
+import { createMapplsRouter, getMapplsPublicStatus } from './server/mappls';
 
 dotenv.config();
 
@@ -39,18 +40,29 @@ app.use(
               'https://apis.google.com',
               'https://www.gstatic.com',
               'https://www.googletagmanager.com',
+              'https://sdk.mappls.com',
+              'https://apis.mappls.com',
             ],
-            styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
-            fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com'],
+            styleSrc: [
+              "'self'",
+              "'unsafe-inline'",
+              'https://fonts.googleapis.com',
+              'https://sdk.mappls.com',
+              'https://apis.mappls.com',
+            ],
+            fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com', 'https://*.mappls.com'],
             imgSrc: [
               "'self'",
               'data:',
               'blob:',
               'https://*.googleusercontent.com',
               'https://*.tile.openstreetmap.org',
+              'https://*.mappls.com',
+              'https://*.mapmyindia.com',
               'https://res.cloudinary.com',
               'https://unpkg.com',
             ],
+            workerSrc: ["'self'", 'blob:'],
             mediaSrc: ["'self'", 'blob:', 'https://res.cloudinary.com'],
             connectSrc: [
               "'self'",
@@ -62,6 +74,8 @@ app.use(
               'https://firestore.googleapis.com',
               'https://api.cloudinary.com',
               'https://*.tile.openstreetmap.org',
+              'https://*.mappls.com',
+              'https://*.mapmyindia.com',
             ],
             frameSrc: [
               "'self'",
@@ -141,6 +155,14 @@ const aiLimiter = rateLimit({
   message: { error: 'Too many AI classification requests. Please wait a few minutes and try again.' },
 });
 
+const mediaLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many media signature requests. Please wait briefly and try again.' },
+});
+
 const CATEGORIES_TAXONOMY = [
   { id: 'plumbing', phase: 1, name: 'Plumbing', subs: ['Water leakage', 'Tap and pipe repair', 'Drain blockage', 'Bathroom fittings', 'Kitchen fittings', 'Flush and shower repair', 'Water tank and motor repair', 'Pipeline-related problems'] },
   { id: 'electrical', phase: 1, name: 'Electrical', subs: ['Switch and socket repair', 'Wiring problems', 'Short circuits', 'Fan and light installation', 'MCB and electrical panel issues', 'Inverter and battery repair', 'Earthing problems'] },
@@ -187,12 +209,17 @@ app.get('/api/health', (_req, res) => {
     integrations: {
       geminiConfigured: hasGeminiKey(),
       cloudinaryConfigured: hasCloudinary(),
+      cloudinaryMode: hasCloudinary() ? 'SIGNATURE_READY' : 'LOCAL_PREVIEW_ONLY',
+      mapplsBackendConfigured: getMapplsPublicStatus().configured,
+      mapplsAuthMode: getMapplsPublicStatus().authMode,
       otpDelivery: 'DEMO_LOCAL_OTP',
       emailNotifications: 'NOT_CONFIGURED',
     },
     timestamp: new Date().toISOString(),
   });
 });
+
+app.use('/api/mappls', createMapplsRouter());
 
 const ClassifySchema = z.object({
   problemText: z.string().trim().min(3).max(2000),
@@ -247,54 +274,83 @@ Respond strictly with JSON matching the requested schema. Respond in user langua
   inputBlocks.push({ type: 'text', text: combinedText });
 
   try {
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: inputBlocks.length === 1 ? combinedText : inputBlocks,
-      system_instruction: systemInstruction,
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            categoryId: { type: 'string' },
-            categoryName: { type: 'string' },
-            subcategory: { type: 'string' },
-            confidence: { type: 'string', enum: ['HIGH', 'MEDIUM', 'LOW'] },
-            symptoms: { type: 'array', items: { type: 'string' } },
-            reason: { type: 'string' },
-            missingDetails: { type: 'array', items: { type: 'string' } },
-            followUpQuestions: { type: 'array', items: { type: 'string' } },
-            structuredSummary: { type: 'string' },
-            safetyNote: { type: 'string' },
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timeoutId = setTimeout(() => reject(new Error('GEMINI_TIMEOUT')), 20_000);
+    });
+    const interaction = await Promise.race([
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: inputBlocks.length === 1 ? combinedText : inputBlocks,
+        system_instruction: systemInstruction,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              categoryId: { type: 'string' },
+              categoryName: { type: 'string' },
+              subcategory: { type: 'string' },
+              confidence: { type: 'string', enum: ['HIGH', 'MEDIUM', 'LOW'] },
+              symptoms: { type: 'array', items: { type: 'string' } },
+              reason: { type: 'string' },
+              missingDetails: { type: 'array', items: { type: 'string' } },
+              followUpQuestions: { type: 'array', items: { type: 'string' } },
+              structuredSummary: { type: 'string' },
+              safetyNote: { type: 'string' },
+            },
+            required: [
+              'categoryId',
+              'categoryName',
+              'subcategory',
+              'confidence',
+              'symptoms',
+              'reason',
+              'followUpQuestions',
+              'structuredSummary',
+            ],
           },
-          required: [
-            'categoryId',
-            'categoryName',
-            'subcategory',
-            'confidence',
-            'symptoms',
-            'reason',
-            'followUpQuestions',
-            'structuredSummary',
-          ],
         },
-      },
+      }),
+      timeoutPromise,
+    ]).finally(() => {
+      if (timeoutId) clearTimeout(timeoutId);
     });
 
     const rawText = interaction.output_text?.trim();
     if (!rawText) {
-      return res.status(502).json({ error: 'Gemini returned an empty response.' });
+      return res.status(502).json({ code: 'GEMINI_EMPTY_RESPONSE', error: 'Gemini returned an empty response.' });
     }
-    const result = JSON.parse(rawText);
-    const validCat = CATEGORIES_TAXONOMY.find((c) => c.id === result.categoryId);
-    if (!validCat) {
-      result.categoryId = '';
-      result.confidence = 'LOW';
-    } else {
-      result.categoryName = validCat.name;
+    let parsedJson: Record<string, unknown>;
+    try {
+      parsedJson = JSON.parse(rawText) as Record<string, unknown>;
+    } catch {
+      return res.status(502).json({
+        code: 'GEMINI_INVALID_RESPONSE',
+        error: 'Gemini returned an unreadable classification response. Please try again or use the demo fallback.',
+      });
     }
+
+    const validCat = CATEGORIES_TAXONOMY.find((c) => c.id === parsedJson.categoryId);
+    const confidence =
+      parsedJson.confidence === 'HIGH' || parsedJson.confidence === 'MEDIUM' || parsedJson.confidence === 'LOW'
+        ? parsedJson.confidence
+        : 'LOW';
+
+    const result = {
+      categoryId: validCat ? validCat.id : '',
+      categoryName: validCat ? validCat.name : '',
+      subcategory: typeof parsedJson.subcategory === 'string' ? parsedJson.subcategory.slice(0, 120) : '',
+      confidence: validCat ? confidence : 'LOW',
+      symptoms: Array.isArray(parsedJson.symptoms) ? parsedJson.symptoms.filter((s): s is string => typeof s === 'string').slice(0, 8) : [],
+      reason: typeof parsedJson.reason === 'string' ? parsedJson.reason.slice(0, 600) : '',
+      missingDetails: Array.isArray(parsedJson.missingDetails) ? parsedJson.missingDetails.filter((s): s is string => typeof s === 'string').slice(0, 6) : [],
+      followUpQuestions: Array.isArray(parsedJson.followUpQuestions) ? parsedJson.followUpQuestions.filter((s): s is string => typeof s === 'string').slice(0, 4) : [],
+      structuredSummary: typeof parsedJson.structuredSummary === 'string' ? parsedJson.structuredSummary.slice(0, 600) : '',
+      safetyNote: typeof parsedJson.safetyNote === 'string' ? parsedJson.safetyNote.slice(0, 300) : undefined,
+    };
 
     return res.json({
       source: 'GEMINI_BACKEND',
@@ -303,7 +359,14 @@ Respond strictly with JSON matching the requested schema. Respond in user langua
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unexpected Gemini API error';
-    console.error('Gemini classify error:', message);
+    if (message === 'GEMINI_TIMEOUT') {
+      console.error('Gemini classify timeout after 20s');
+      return res.status(504).json({
+        error: 'Gemini classification timed out. Please try again or use the clearly labeled demo fallback.',
+        code: 'GEMINI_TIMEOUT',
+      });
+    }
+    console.error('Gemini classify error: UPSTREAM_FAILURE');
     return res.status(502).json({
       error: 'Unable to classify this problem with Gemini right now. Please try again or use the clearly labeled demo fallback.',
       code: 'GEMINI_ERROR',
@@ -313,18 +376,18 @@ Respond strictly with JSON matching the requested schema. Respond in user langua
 
 // Honest media upload route (Cloudinary when configured; never fabricates success)
 const MediaMetaSchema = z.object({
-  repairId: z.string().min(1).max(128),
+  repairId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/, 'Invalid repair ID format.'),
   stage: z.enum(['BEFORE', 'AFTER', 'DISCOVERY']),
-  fileName: z.string().min(1).max(200),
-  mimeType: z.string().min(3).max(100),
+  fileName: z.string().trim().min(1).max(200),
+  mimeType: z.string().trim().regex(/^(video|image)\/[a-zA-Z0-9.+\-]+$/, 'Only image or video MIME types are allowed.'),
   durationSec: z.number().min(0).max(600).optional(),
   sizeBytes: z.number().min(0).max(100_000_000).optional(),
 });
 
-app.post('/api/media/upload-signature', (req, res) => {
+app.post('/api/media/upload-signature', mediaLimiter, (req, res) => {
   const parsed = MediaMetaSchema.safeParse(req.body);
   if (!parsed.success) {
-    return res.status(400).json({ error: 'Invalid evidence metadata.' });
+    return res.status(400).json({ error: 'Invalid evidence metadata or unsupported media type.' });
   }
   if (!hasCloudinary()) {
     return res.status(503).json({
@@ -337,6 +400,9 @@ app.post('/api/media/upload-signature', (req, res) => {
   const timestamp = Math.floor(Date.now() / 1000);
   const uploadPreset = process.env.CLOUDINARY_UPLOAD_PRESET || 'durusto_evidence';
   const safeRepairId = parsed.data.repairId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeRepairId) {
+    return res.status(400).json({ error: 'Invalid repair ID.' });
+  }
   const folder = `durusto/repairs/${safeRepairId}/${parsed.data.stage.toLowerCase()}`;
   const paramsToSign = `folder=${folder}&timestamp=${timestamp}&upload_preset=${uploadPreset}`;
   const signature = crypto

@@ -413,7 +413,9 @@ export async function updateProProfileFs(uid: string, patch: Partial<Professiona
   const keys = [
     'displayName', 'photoUrl', 'primaryCategory', 'secondaryCategories', 'subcategories',
     'skills', 'specializations', 'yearsExperience', 'description', 'serviceAreas',
-    'locality', 'visitCharge', 'availability', 'workingDays', 'workingHours',
+    'locality', 'lat', 'lng', 'formattedAddress', 'city', 'state', 'postalCode',
+    'placeId', 'eLoc', 'serviceRadiusKm', 'locationUpdatedAt',
+    'visitCharge', 'availability', 'workingDays', 'workingHours',
   ] as const;
   keys.forEach((k) => {
     if (patch[k] !== undefined) allowed[k] = patch[k];
@@ -876,15 +878,41 @@ export async function confirmAgreementTx(
 // ---- Gated Private Address ----
 export async function savePrivateAddressFs(
   requestId: string,
-  addr: { fullAddress: string; landmark?: string; contactPhone?: string }
+  addr: {
+    fullAddress: string;
+    landmark?: string;
+    contactPhone?: string;
+    latitude?: number;
+    longitude?: number;
+    locality?: string;
+    city?: string;
+    state?: string;
+    postalCode?: string;
+    eLoc?: string;
+    placeId?: string;
+  }
 ): Promise<void> {
+  const payload: Record<string, unknown> = {
+    fullAddress: addr.fullAddress.slice(0, 500),
+    landmark: (addr.landmark || '').slice(0, 160),
+    contactPhone: (addr.contactPhone || '').slice(0, 24),
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof addr.latitude === 'number' && Number.isFinite(addr.latitude) && addr.latitude >= -90 && addr.latitude <= 90) {
+    payload.latitude = addr.latitude;
+  }
+  if (typeof addr.longitude === 'number' && Number.isFinite(addr.longitude) && addr.longitude >= -180 && addr.longitude <= 180) {
+    payload.longitude = addr.longitude;
+  }
+  if (addr.locality) payload.locality = addr.locality.slice(0, 160);
+  if (addr.city) payload.city = addr.city.slice(0, 120);
+  if (addr.state) payload.state = addr.state.slice(0, 120);
+  if (addr.postalCode) payload.postalCode = addr.postalCode.slice(0, 12);
+  if (addr.eLoc) payload.eLoc = addr.eLoc.slice(0, 32);
+  if (addr.placeId) payload.placeId = addr.placeId.slice(0, 64);
+
   try {
-    await setDoc(doc(db, 'serviceRequests', requestId, 'private', 'address'), {
-      fullAddress: addr.fullAddress.slice(0, 500),
-      landmark: (addr.landmark || '').slice(0, 160),
-      contactPhone: (addr.contactPhone || '').slice(0, 24),
-      updatedAt: serverTimestamp(),
-    });
+    await setDoc(doc(db, 'serviceRequests', requestId, 'private', 'address'), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `serviceRequests/${requestId}/private/address`);
   }
@@ -892,7 +920,19 @@ export async function savePrivateAddressFs(
 
 export async function getPrivateAddressFs(
   requestId: string
-): Promise<{ fullAddress: string; landmark?: string; contactPhone?: string } | null> {
+): Promise<{
+  fullAddress: string;
+  landmark?: string;
+  contactPhone?: string;
+  latitude?: number;
+  longitude?: number;
+  locality?: string;
+  city?: string;
+  state?: string;
+  postalCode?: string;
+  eLoc?: string;
+  placeId?: string;
+} | null> {
   try {
     const snap = await getDoc(doc(db, 'serviceRequests', requestId, 'private', 'address'));
     if (!snap.exists()) return null;
@@ -901,6 +941,14 @@ export async function getPrivateAddressFs(
       fullAddress: String(d.fullAddress || ''),
       landmark: d.landmark ? String(d.landmark) : undefined,
       contactPhone: d.contactPhone ? String(d.contactPhone) : undefined,
+      latitude: typeof d.latitude === 'number' ? d.latitude : undefined,
+      longitude: typeof d.longitude === 'number' ? d.longitude : undefined,
+      locality: d.locality ? String(d.locality) : undefined,
+      city: d.city ? String(d.city) : undefined,
+      state: d.state ? String(d.state) : undefined,
+      postalCode: d.postalCode ? String(d.postalCode) : undefined,
+      eLoc: d.eLoc ? String(d.eLoc) : undefined,
+      placeId: d.placeId ? String(d.placeId) : undefined,
     };
   } catch {
     // Expected PERMISSION_DENIED before CONFIRMED for assigned pro

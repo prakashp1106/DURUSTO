@@ -59,6 +59,10 @@ async function main() {
     const rawHealth = JSON.stringify(healthJson);
     assert.equal(rawHealth.includes('GEMINI_API_KEY'), false);
     assert.equal(rawHealth.includes('CLOUDINARY_API_SECRET'), false);
+    const integrations = healthJson.integrations as Record<string, unknown>;
+    assert.ok('cloudinaryMode' in integrations, 'Health check must expose honest cloudinaryMode');
+    assert.ok('mapplsBackendConfigured' in integrations, 'Health check must expose mapplsBackendConfigured');
+    assert.ok('mapplsAuthMode' in integrations, 'Health check must expose mapplsAuthMode');
 
     // 2. SPA root returns built index.html with no-cache header
     const rootRes = await fetch(`${BASE}/`);
@@ -90,7 +94,7 @@ async function main() {
     });
     assert.equal(badCors.status, 403);
 
-    // 6. Input validation rejects malformed payloads
+    // 6. Input validation & honest unconfigured responses
     const badOtp = await fetch(`${BASE}/api/otp/verify`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -104,6 +108,52 @@ async function main() {
       body: JSON.stringify({ problemText: 'a' }),
     });
     assert.equal(badClassify.status, 400);
+
+    const badMediaMime = await fetch(`${BASE}/api/media/upload-signature`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        repairId: 'REP-1001',
+        stage: 'BEFORE',
+        fileName: 'exploit.html',
+        mimeType: 'text/html',
+      }),
+    });
+    assert.equal(badMediaMime.status, 400);
+
+    const badMediaRepairId = await fetch(`${BASE}/api/media/upload-signature`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        repairId: '../escape',
+        stage: 'BEFORE',
+        fileName: 'clip.mp4',
+        mimeType: 'video/mp4',
+      }),
+    });
+    assert.equal(badMediaRepairId.status, 400);
+
+    const uncfgMedia = await fetch(`${BASE}/api/media/upload-signature`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        repairId: 'REP-1001',
+        stage: 'BEFORE',
+        fileName: 'clip.mp4',
+        mimeType: 'video/mp4',
+        durationSec: 35,
+      }),
+    });
+    if (uncfgMedia.status === 503) {
+      const mBody = (await uncfgMedia.json()) as { mode?: string };
+      assert.equal(mBody.mode, 'LOCAL_PREVIEW_ONLY');
+    } else {
+      assert.equal(uncfgMedia.status, 200);
+    }
+    assert.ok(
+      uncfgMedia.headers.get('ratelimit-limit') || uncfgMedia.headers.get('x-ratelimit-limit'),
+      'Expected rate-limit header on /api/media/upload-signature'
+    );
 
     // 7. Graceful shutdown check
     const exitPromise = new Promise<number | null>((resolve) => child.once('exit', resolve));

@@ -23,13 +23,17 @@ import {
 import { useDurusto } from '../context/DurustoContext';
 import { getCategoryName, PHASE_META, SERVICE_CATEGORIES } from '../data/categories';
 import { SUPPORTED_LANGUAGES, tr } from '../data/i18n';
-import { fairMatchScore, fallbackClassifyProblem } from '../data/sampleData';
+import { fallbackClassifyProblem } from '../data/sampleData';
 import type { AiClassificationResult, ProfessionalProfile } from '../types';
 import { SafeImage } from './SafeImage';
 import { LocalityMap } from './LocalityMap';
 import { RepairCardView } from './RepairCardView';
 import { BookingWorkspace } from './BookingWorkspace';
+import { LocationPicker, type LocationPickerValue } from './LocationPicker';
 import { MAX_DISPATCH_PROS } from '../lib/firestoreService';
+import { computeFairLocationMatchScore, formatDistanceKm, formatDurationMinutes, isValidLatLng } from '../lib/geo';
+import { mapplsApi, type MapplsDistanceEntry } from '../lib/mapplsClient';
+import type { AddressLabelType, GeoCoordinates } from '../types';
 
 type UserTab = 'discover' | 'categories' | 'bookings' | 'cards' | 'addresses' | 'notifications' | 'profile' | 'support';
 
@@ -53,6 +57,7 @@ export const UserDashboard: React.FC = () => {
     updateUserProfile,
     addSavedAddress,
     removeSavedAddress,
+    setDefaultSavedAddress,
     createAndDispatchRequest,
     raiseComplaint,
     markNotificationRead,
@@ -78,10 +83,19 @@ export const UserDashboard: React.FC = () => {
   const [dispatchError, setDispatchError] = useState('');
   const [detailPro, setDetailPro] = useState<ProfessionalProfile | null>(null);
 
-  // Address form
-  const [addrLabel, setAddrLabel] = useState('Home');
-  const [addrFull, setAddrFull] = useState('');
-  const [addrLocality, setAddrLocality] = useState('');
+  // Address form (structured Mappls-ready location)
+  const [addrLabelType, setAddrLabelType] = useState<AddressLabelType>('Home');
+  const [addrCustomLabel, setAddrCustomLabel] = useState('Home');
+  const [addrLandmark, setAddrLandmark] = useState('');
+  const [addrMakeDefault, setAddrMakeDefault] = useState(true);
+  const [addrPicker, setAddrPicker] = useState<LocationPickerValue>({ locality: '', fullAddress: '' });
+
+  // Customer discovery location state (never forces GPS)
+  const [showDiscoveryPicker, setShowDiscoveryPicker] = useState(false);
+  const [customerLocation, setCustomerLocation] = useState<LocationPickerValue>({ locality: '' });
+  const [drivingMatrix, setDrivingMatrix] = useState<Record<string, MapplsDistanceEntry>>({});
+  const [matrixNote, setMatrixNote] = useState('');
+  const [discoveryRoute, setDiscoveryRoute] = useState<Array<[number, number]>>([]);
 
   // Support complaint form
   const [supportReason, setSupportReason] = useState('');
@@ -95,18 +109,121 @@ export const UserDashboard: React.FC = () => {
   const myNotifications = notifications.filter((n) => n.recipientRole === 'USER');
   const unreadCount = myNotifications.filter((n) => !n.read).length;
 
-  const matchingPros = useMemo(() => {
+  const defaultSavedAddress = useMemo(
+    () => (currentUserProfile?.savedAddresses || []).find((a) => a.isDefault) ?? (currentUserProfile?.savedAddresses || [])[0] ?? null,
+    [currentUserProfile?.savedAddresses]
+  );
+
+  const effectiveCustomerCoords: GeoCoordinates | null = useMemo(() => {
+    if (isValidLatLng(customerLocation.latitude, customerLocation.longitude)) {
+      return { latitude: customerLocation.latitude!, longitude: customerLocation.longitude! };
+    }
+    if (defaultSavedAddress && isValidLatLng(defaultSavedAddress.latitude, defaultSavedAddress.longitude)) {
+      return { latitude: defaultSavedAddress.latitude!, longitude: defaultSavedAddress.longitude! };
+    }
+    return null;
+  }, [customerLocation, defaultSavedAddress]);
+
+  const effectiveCustomerLocality = customerLocation.locality || defaultSavedAddress?.locality || currentUserProfile?.preferredLocality || '';
+
+  const matchingProsMeta = useMemo(() => {
     if (!confirmedCategory) return [];
     const list = professionals.filter(
       (p) => p.isEligible && (p.primaryCategory === confirmedCategory || p.secondaryCategories.includes(confirmedCategory))
     );
     const pool = list.length > 0 ? list : professionals.filter((p) => p.isEligible);
-    return [...pool].sort((a, b) => {
-      if (sortMode === 'near') return a.distanceKm - b.distanceKm;
-      if (sortMode === 'rating') return b.rating - a.rating;
-      return fairMatchScore(b, confirmedCategory) - fairMatchScore(a, confirmedCategory);
+    const drivingDistKm: Record<string, number | undefined> = {};
+    Object.entries(drivingMatrix).forEach(([pid, entry]) => {
+      if (typeof entry.distanceMeters === 'number') drivingDistKm[pid] = entry.distanceMeters / 1000;
     });
-  }, [professionals, confirmedCategory, sortMode]);
+
+    const scored = pool.map((pro) => ({
+      pro,
+      meta: computeFairLocationMatchScore(pro, {
+        categoryId: confirmedCategory,
+        subcategory: confirmedSubcategory,
+        customerCoords: effectiveCustomerCoords,
+        customerLocality: effectiveCustomerLocality,
+        drivingDistancesKm: drivingDistKm,
+      }),
+    }));
+
+    return scored.sort((a, b) => {
+      if (sortMode === 'near') {
+        const da = drivingDistKm[a.pro.uid] ?? a.meta.aerialKm ?? a.pro.distanceKm;
+        const db = drivingDistKm[b.pro.uid] ?? b.meta.aerialKm ?? b.pro.distanceKm;
+        return da - db;
+      }
+      if (sortMode === 'rating') return b.pro.rating - a.pro.rating;
+      return b.meta.score - a.meta.score;
+    });
+  }, [professionals, confirmedCategory, confirmedSubcategory, sortMode, effectiveCustomerCoords, effectiveCustomerLocality, drivingMatrix]);
+
+  const matchingPros = useMemo(() => matchingProsMeta.map((item) => item.pro), [matchingProsMeta]);
+
+  // Fetch Mappls Distance Matrix ETA when customer coords & eligible pros exist
+  React.useEffect(() => {
+    if (!confirmedCategory || !effectiveCustomerCoords || matchingPros.length === 0) {
+      setDrivingMatrix({});
+      setMatrixNote('');
+      return;
+    }
+    let active = true;
+    const validPros = matchingPros.filter((p) => isValidLatLng(p.lat, p.lng)).slice(0, 12);
+    if (validPros.length === 0) return;
+
+    mapplsApi
+      .getDistanceMatrix(
+        effectiveCustomerCoords,
+        validPros.map((p) => ({ latitude: p.lat, longitude: p.lng })),
+        true
+      )
+      .then((res) => {
+        if (!active) return;
+        if (res.ok && res.data?.entries) {
+          const map: Record<string, MapplsDistanceEntry> = {};
+          res.data.entries.forEach((entry, idx) => {
+            const p = validPros[idx];
+            if (p) map[p.uid] = entry;
+          });
+          setDrivingMatrix(map);
+          setMatrixNote('Driving distance & ETA via Mappls Distance Matrix ETA.');
+        } else {
+          setDrivingMatrix({});
+          setMatrixNote(
+            res.code === 'MAPPLS_NOT_CONFIGURED'
+              ? 'Showing straight-line aerial distance only (NOT driving ETA — configure Mappls server credentials for live traffic ETA).'
+              : 'Live driving ETA unavailable; showing straight-line aerial distance only.'
+          );
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [confirmedCategory, effectiveCustomerCoords, matchingPros.length]);
+
+  const handlePreviewRouteToPro = async (pro: ProfessionalProfile) => {
+    if (!effectiveCustomerCoords || !isValidLatLng(pro.lat, pro.lng)) {
+      setMatrixNote('Set your location first to preview a driving route.');
+      return;
+    }
+    const res = await mapplsApi.getRoute(
+      effectiveCustomerCoords,
+      { latitude: pro.lat, longitude: pro.lng },
+      true
+    );
+    if (res.ok && res.data?.coordinates?.length) {
+      setDiscoveryRoute(res.data.coordinates);
+      setMatrixNote(`Route to ${pro.displayName}: ${formatDistanceKm(res.data.distanceMeters / 1000)} · ${formatDurationMinutes(res.data.durationSeconds)} (Mappls Route ETA).`);
+    } else {
+      setDiscoveryRoute([]);
+      setMatrixNote(
+        res.code === 'MAPPLS_NOT_CONFIGURED'
+          ? 'Route preview requires Mappls backend credentials.'
+          : res.error || 'Could not compute route preview right now.'
+      );
+    }
+  };
 
   const handleVoiceInput = () => {
     interface BrowserSpeechRecognition {
@@ -143,9 +260,22 @@ export const UserDashboard: React.FC = () => {
   };
 
   const handleDiscoveryMedia = (file: File) => {
-    const url = URL.createObjectURL(file);
+    const allowedImage = ['image/jpeg', 'image/png', 'image/webp'].includes(file.type);
     const isVideo = file.type.startsWith('video/');
-    if (!isVideo && file.size <= 3_500_000) {
+    if (!allowedImage && !isVideo) {
+      setAiError('Unsupported file format. Please choose a JPEG, PNG, WebP image, or video file.');
+      return;
+    }
+    if (file.size > 50_000_000) {
+      setAiError('File exceeds the 50 MB preview limit. Please choose a smaller file.');
+      return;
+    }
+    setAiError('');
+    if (mediaPreview?.url) {
+      URL.revokeObjectURL(mediaPreview.url);
+    }
+    const url = URL.createObjectURL(file);
+    if (allowedImage && file.size <= 3_500_000) {
       const reader = new FileReader();
       reader.onload = () => {
         const res = String(reader.result || '');
@@ -200,7 +330,9 @@ export const UserDashboard: React.FC = () => {
         setAiError(
           res.status === 503 && code === 'GEMINI_NOT_CONFIGURED'
             ? 'Live Gemini AI requires GEMINI_API_KEY to be configured on the server. Showing clearly labeled DEMO_FALLBACK keyword suggestion.'
-            : 'Gemini backend is temporarily unavailable; showing clearly labeled DEMO_FALLBACK keyword suggestion.'
+            : res.status === 504 && code === 'GEMINI_TIMEOUT'
+              ? 'Gemini AI request timed out; showing clearly labeled DEMO_FALLBACK keyword suggestion.'
+              : 'Gemini backend is temporarily unavailable; showing clearly labeled DEMO_FALLBACK keyword suggestion.'
         );
       }
     } catch {
@@ -573,15 +705,57 @@ export const UserDashboard: React.FC = () => {
                     </div>
                   </div>
 
+                  {/* Optional Customer Location Bar (never forces GPS) */}
+                  <div className="space-y-3 rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2 text-[var(--ink)]">
+                        <MapPin className="h-4 w-4 text-[var(--brand)]" aria-hidden="true" />
+                        <span>
+                          Matching near: <strong>{effectiveCustomerLocality || 'All local areas'}</strong>
+                          {effectiveCustomerCoords
+                            ? ` (${effectiveCustomerCoords.latitude.toFixed(3)}, ${effectiveCustomerCoords.longitude.toFixed(3)})`
+                            : ''}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowDiscoveryPicker((prev) => !prev)}
+                        className="rounded-lg border border-[var(--line)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:border-[var(--brand)] cursor-pointer"
+                      >
+                        {showDiscoveryPicker ? 'Hide location picker' : 'Change location / GPS'}
+                      </button>
+                    </div>
+                    {matrixNote && <p className="text-[11px] text-[var(--muted)]">{matrixNote}</p>}
+                    {showDiscoveryPicker && (
+                      <LocationPicker
+                        title="Set your service locality (approximate for matching)"
+                        value={customerLocation}
+                        onChange={(next) => setCustomerLocation(next)}
+                        showAddressFields={false}
+                        mapHeightClass="h-[220px]"
+                        privacyNote="Exact street address is never shared during discovery."
+                      />
+                    )}
+                  </div>
+
                   <LocalityMap
                     professionals={matchingPros}
                     selectedIds={selectedProIds}
                     onSelectPro={toggleSelectPro}
+                    customerLocation={effectiveCustomerCoords}
+                    routeCoordinates={discoveryRoute}
                   />
 
                   <div className="grid gap-4 md:grid-cols-2">
-                    {matchingPros.map((pro) => {
+                    {matchingProsMeta.map(({ pro, meta }) => {
                       const isSel = selectedProIds.includes(pro.uid);
+                      const dm = drivingMatrix[pro.uid];
+                      const distanceLabel =
+                        dm && typeof dm.distanceMeters === 'number'
+                          ? `${formatDistanceKm(dm.distanceMeters / 1000)} drive · ${formatDurationMinutes(dm.durationSeconds)}`
+                          : meta.aerialKm !== null
+                          ? `${formatDistanceKm(meta.aerialKm)} aerial`
+                          : null;
                       return (
                         <article
                           key={pro.uid}
@@ -616,7 +790,14 @@ export const UserDashboard: React.FC = () => {
                               <span>{pro.completedJobs} jobs</span>
                               <span>{pro.confirmedResolutions} resolved</span>
                               <span>{pro.rating}/5 feedback</span>
-                              <span>~{pro.expectedArrivalMin} min</span>
+                              {distanceLabel ? (
+                                <span className={dm ? 'text-[var(--brand)] font-semibold' : ''}>{distanceLabel}</span>
+                              ) : (
+                                <span>~{pro.expectedArrivalMin} min est.</span>
+                              )}
+                              {!meta.withinRadius && effectiveCustomerCoords && (
+                                <span className="text-[var(--amber-ink)]">Outside radius</span>
+                              )}
                             </div>
 
                             <p className="mt-3 text-xs leading-relaxed text-[var(--muted)]">
@@ -624,7 +805,7 @@ export const UserDashboard: React.FC = () => {
                             </p>
                           </div>
 
-                          <div className="mt-4 flex items-center gap-2 border-t border-[var(--line)] pt-3">
+                          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[var(--line)] pt-3">
                             <button
                               type="button"
                               onClick={() => toggleSelectPro(pro.uid)}
@@ -637,6 +818,15 @@ export const UserDashboard: React.FC = () => {
                               {isSel && <CheckCircle2 className="h-3.5 w-3.5" />}
                               <span>{isSel ? 'Selected' : 'Select'}</span>
                             </button>
+                            {effectiveCustomerCoords && (
+                              <button
+                                type="button"
+                                onClick={() => handlePreviewRouteToPro(pro)}
+                                className="min-h-[40px] rounded-xl border border-[var(--line)] px-3 text-xs font-medium text-[var(--ink)] hover:border-[var(--brand)] cursor-pointer"
+                              >
+                                Route
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => setDetailPro(pro)}
@@ -796,43 +986,139 @@ export const UserDashboard: React.FC = () => {
               <div>
                 <h1 className="font-display text-2xl font-bold text-[var(--ink)]">Saved addresses</h1>
                 <p className="mt-1 text-sm text-[var(--muted)]">
-                  Exact addresses are never shown to professionals before mutual agreement confirmation.
+                  Exact addresses are stored privately and never shown to professionals before mutual agreement confirmation.
                 </p>
               </div>
               <div className="space-y-3">
+                {(currentUserProfile?.savedAddresses || []).length === 0 && (
+                  <p className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-6 text-center text-sm text-[var(--muted)]">
+                    No saved addresses yet. Use the map picker below or enter details manually.
+                  </p>
+                )}
                 {(currentUserProfile?.savedAddresses || []).map((a) => (
-                  <div key={a.id} className="flex items-start justify-between gap-4 rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-4 text-sm">
-                    <div>
-                      <p className="font-semibold text-[var(--ink)]">{a.label} · {a.locality}</p>
-                      <p className="mt-0.5 text-[var(--muted)]">{a.fullAddress}</p>
+                  <div key={a.id} className="flex flex-wrap items-start justify-between gap-4 rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-4 text-sm">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-semibold text-[var(--ink)]">{a.label} · {a.locality}</p>
+                        {a.isDefault && (
+                          <span className="rounded-full bg-[var(--brand)]/15 px-2 py-0.5 text-[10px] font-semibold text-[var(--brand)]">Default</span>
+                        )}
+                      </div>
+                      <p className="text-[var(--muted)]">{a.fullAddress}</p>
+                      <p className="text-xs text-[var(--muted)]">
+                        {[a.city, a.state, a.postalCode].filter(Boolean).join(', ')}
+                        {a.landmark ? ` · Landmark: ${a.landmark}` : ''}
+                        {a.eLoc ? ` · eLoc: ${a.eLoc}` : ''}
+                      </p>
+                      {isValidLatLng(a.latitude, a.longitude) && (
+                        <p className="font-mono-data text-[11px] text-[var(--muted)]">
+                          {a.latitude!.toFixed(5)}, {a.longitude!.toFixed(5)}
+                        </p>
+                      )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => removeSavedAddress(a.id)}
-                      className="p-2 text-[var(--muted)] hover:text-[var(--danger)] cursor-pointer"
-                      aria-label="Remove address"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {!a.isDefault && (
+                        <button
+                          type="button"
+                          onClick={() => setDefaultSavedAddress(a.id)}
+                          className="rounded-lg border border-[var(--line)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink)] hover:border-[var(--brand)] cursor-pointer"
+                        >
+                          Set default
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => removeSavedAddress(a.id)}
+                        className="p-2 text-[var(--muted)] hover:text-[var(--danger)] cursor-pointer"
+                        aria-label="Remove address"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  if (!addrFull.trim() || !addrLocality.trim()) return;
-                  addSavedAddress({ label: addrLabel, fullAddress: addrFull.trim(), locality: addrLocality.trim() });
-                  setAddrFull('');
-                  setAddrLocality('');
+                  const full = (addrPicker.fullAddress || addrPicker.formattedAddress || '').trim();
+                  const loc = addrPicker.locality.trim();
+                  if (!full || !loc) return;
+                  addSavedAddress({
+                    label: addrLabelType === 'Other' ? (addrCustomLabel.trim() || 'Other') : addrLabelType,
+                    addressLabel: addrLabelType,
+                    fullAddress: full,
+                    formattedAddress: addrPicker.formattedAddress || full,
+                    landmark: addrLandmark.trim() || undefined,
+                    locality: loc,
+                    city: addrPicker.city,
+                    state: addrPicker.state,
+                    postalCode: addrPicker.postalCode,
+                    eLoc: addrPicker.eLoc,
+                    placeId: addrPicker.placeId,
+                    latitude: addrPicker.latitude,
+                    longitude: addrPicker.longitude,
+                    isDefault: addrMakeDefault,
+                    locationUpdatedAt: new Date().toISOString(),
+                  });
+                  setAddrPicker({ locality: '', fullAddress: '' });
+                  setAddrLandmark('');
                 }}
-                className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5 space-y-3"
+                className="space-y-4 rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5"
               >
-                <h2 className="font-display text-base font-bold text-[var(--ink)]">Add address</h2>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <input value={addrLabel} onChange={(e) => setAddrLabel(e.target.value)} placeholder="Label (Home, Office)" className="min-h-[42px] rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm" />
-                  <input value={addrLocality} onChange={(e) => setAddrLocality(e.target.value)} placeholder="Locality" className="min-h-[42px] rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm" />
+                <h2 className="font-display text-base font-bold text-[var(--ink)]">Add new address</h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  {(['Home', 'Work', 'Other'] as AddressLabelType[]).map((lbl) => (
+                    <button
+                      key={lbl}
+                      type="button"
+                      onClick={() => {
+                        setAddrLabelType(lbl);
+                        if (lbl !== 'Other') setAddrCustomLabel(lbl);
+                      }}
+                      className={`min-h-[36px] rounded-lg border px-3.5 text-xs font-semibold cursor-pointer ${
+                        addrLabelType === lbl
+                          ? 'border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-ink)]'
+                          : 'border-[var(--line)] text-[var(--muted)]'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                  {addrLabelType === 'Other' && (
+                    <input
+                      value={addrCustomLabel}
+                      onChange={(e) => setAddrCustomLabel(e.target.value)}
+                      placeholder="Custom label"
+                      className="min-h-[36px] rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 text-xs"
+                    />
+                  )}
                 </div>
-                <textarea value={addrFull} onChange={(e) => setAddrFull(e.target.value)} rows={2} placeholder="Full street address" className="w-full rounded-xl border border-[var(--line)] bg-[var(--bg)] p-3 text-sm" />
+
+                <LocationPicker
+                  title="Search, detect GPS, or pin address on map"
+                  value={addrPicker}
+                  onChange={setAddrPicker}
+                  privacyNote="GPS permission is optional — manual input always works."
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <input
+                    value={addrLandmark}
+                    onChange={(e) => setAddrLandmark(e.target.value)}
+                    placeholder="Landmark (optional)"
+                    className="min-h-[40px] flex-1 rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm"
+                  />
+                  <label className="flex items-center gap-2 text-xs text-[var(--ink)]">
+                    <input
+                      type="checkbox"
+                      checked={addrMakeDefault}
+                      onChange={(e) => setAddrMakeDefault(e.target.checked)}
+                    />
+                    Set as default address
+                  </label>
+                </div>
+
                 <button type="submit" className="min-h-[42px] rounded-xl bg-[var(--brand)] px-5 text-xs font-semibold text-[var(--brand-ink)] cursor-pointer">
                   Save address
                 </button>

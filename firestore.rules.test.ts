@@ -338,6 +338,83 @@ async function main() {
     }));
     console.log('PASS [10] Admin governance update succeeded');
 
+    // 11. Mappls location validation & private coordinate isolation
+    await assertFails(updateDoc(doc(pro1, 'professionals', 'pro_1'), {
+      lat: 99, lng: 77.64, updatedAt: serverTimestamp(),
+    }));
+    await assertFails(updateDoc(doc(pro1, 'professionals', 'pro_1'), {
+      lat: 12.97, lng: 200, updatedAt: serverTimestamp(),
+    }));
+    await assertFails(updateDoc(doc(pro1, 'professionals', 'pro_1'), {
+      serviceRadiusKm: 0, updatedAt: serverTimestamp(),
+    }));
+    await assertFails(updateDoc(doc(pro1, 'professionals', 'pro_1'), {
+      serviceRadiusKm: 150, updatedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(updateDoc(doc(pro1, 'professionals', 'pro_1'), {
+      lat: 12.9716, lng: 77.6412, city: 'Bengaluru', state: 'Karnataka',
+      postalCode: '560038', eLoc: 'MMI001', serviceRadiusKm: 12,
+      formattedAddress: 'Indiranagar, Bengaluru', locationUpdatedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }));
+    // Customer can save structured coordinates + eLoc inside private/address, while invalid coords fail
+    await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_race', 'private', 'address'), {
+      fullAddress: 'Flat 401, Indiranagar', latitude: -95, longitude: 77.64, updatedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(setDoc(doc(userA, 'serviceRequests', 'req_race', 'private', 'address'), {
+      fullAddress: 'Flat 401, 100 Feet Rd, Indiranagar',
+      landmark: 'Near Metro',
+      latitude: 12.9784,
+      longitude: 77.6408,
+      locality: 'Indiranagar',
+      city: 'Bengaluru',
+      state: 'Karnataka',
+      postalCode: '560038',
+      eLoc: 'MMI002',
+      updatedAt: serverTimestamp(),
+    }));
+    // Unrelated pro & pre-CONFIRMED assigned pro still cannot read private/address coordinates
+    await assertFails(getDoc(doc(pro1, 'serviceRequests', 'req_race', 'private', 'address')));
+    await assertFails(getDoc(doc(pro2, 'serviceRequests', 'req_race', 'private', 'address')));
+    await assertFails(getDoc(doc(userB, 'serviceRequests', 'req_race', 'private', 'address')));
+    await assertSucceeds(getDoc(doc(userA, 'serviceRequests', 'req_race', 'private', 'address')));
+    console.log('PASS [11] Mappls coordinate/radius bounds enforced & private address coordinates locked pre-CONFIRMED');
+
+    // 12. Evidence authorization/immutability & complaint/appeal isolation
+    await assertFails(setDoc(doc(pro2, 'serviceRequests', 'req_1', 'evidence', 'ev_unauth'), {
+      id: 'ev_unauth', repairId: 'REP-1001', stage: 'BEFORE', uploaderId: 'pro_2',
+      mediaType: 'video', storageProvider: 'LOCAL_PREVIEW_ONLY', createdAt: serverTimestamp(),
+    }));
+    await assertSucceeds(setDoc(doc(pro1, 'serviceRequests', 'req_1', 'evidence', 'ev_before_1'), {
+      id: 'ev_before_1', repairId: 'REP-1001', stage: 'BEFORE', uploaderId: 'pro_1',
+      mediaType: 'video', fileName: 'before.mp4', storageProvider: 'LOCAL_PREVIEW_ONLY',
+      durationSec: 35, createdAt: serverTimestamp(),
+    }));
+    await assertSucceeds(getDoc(doc(userA, 'serviceRequests', 'req_1', 'evidence', 'ev_before_1')));
+    await assertFails(getDoc(doc(pro2, 'serviceRequests', 'req_1', 'evidence', 'ev_before_1')));
+    await assertFails(getDoc(doc(userB, 'serviceRequests', 'req_1', 'evidence', 'ev_before_1')));
+    await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_1', 'evidence', 'ev_before_1'), {
+      mediaType: 'skipped',
+    }));
+    // Complaints: non-admin cannot pre-fill adminNotes; assigned pro can respond once
+    await assertFails(setDoc(doc(userA, 'complaints', 'cmp_spoof'), {
+      id: 'cmp_spoof', requestId: 'req_1', raisedBy: 'user_a', againstProId: 'pro_1',
+      status: 'OPEN', reason: 'Billing issue', adminNotes: 'Fake admin verdict',
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(setDoc(doc(userA, 'complaints', 'cmp_ok'), {
+      id: 'cmp_ok', requestId: 'req_1', raisedBy: 'user_a', againstProId: 'pro_1',
+      status: 'OPEN', reason: 'Delayed arrival', details: 'Arrived 2 hours late.',
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertFails(getDoc(doc(userB, 'complaints', 'cmp_ok')));
+    await assertFails(getDoc(doc(pro2, 'complaints', 'cmp_ok')));
+    await assertSucceeds(updateDoc(doc(pro1, 'complaints', 'cmp_ok'), {
+      status: 'PRO_RESPONDED', proResponse: 'Apologize for the delay due to traffic.',
+      updatedAt: serverTimestamp(),
+    }));
+    console.log('PASS [12] Evidence access/immutability & complaint/appeal isolation enforced');
+
     console.log('ALL FIRESTORE EMULATOR SECURITY, CONCURRENCY & AGREEMENT TESTS PASSED.');
   } finally {
     await testEnv.cleanup();
