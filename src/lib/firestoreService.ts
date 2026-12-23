@@ -603,7 +603,7 @@ export async function createAndDispatchRequestFs(params: {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    const ntfId = `ntf_${Date.now()}_${pro.uid.slice(0, 6)}`;
+    const ntfId = `ntf_dispatch_${params.requestId}_${pro.uid}`;
     batch.set(doc(db, 'notifications', ntfId), {
       id: ntfId,
       recipientId: pro.uid,
@@ -694,15 +694,8 @@ export async function acceptInvitationTx(
         updatedAt: serverTimestamp(),
       });
 
-      const sysMsgId = `msg_sys_${Date.now()}`;
-      tx.set(doc(db, 'serviceRequests', requestId, 'messages', sysMsgId), {
-        id: sysMsgId,
-        senderId: 'system',
-        senderName: 'DURUSTO',
-        senderRole: 'SYSTEM',
-        body: `${proName} won a provisional reservation. Exact customer address stays protected until both parties confirm agreement v1.`,
-        createdAt: serverTimestamp(),
-      });
+      // Provisional acceptance & v1 agreement proposal are recorded authoritatively in `timeline`
+      // and `agreements/v1`. Client writes with senderRole: 'SYSTEM' are rejected by firestore.rules.
     });
 
     return { ok: true };

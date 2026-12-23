@@ -50,7 +50,7 @@ assert.equal(canTransition('PROVISIONALLY_ACCEPTED', 'COMPLETED_PROVIDER_REPORTE
 const rulesText = fs.readFileSync('./firestore.rules', 'utf8');
 for (const [fromStatus, targets] of Object.entries(ALLOWED_TRANSITIONS)) {
   if (targets.length === 0) continue;
-  const regex = new RegExp(`fromStatus == '${fromStatus}' && toStatus in \\[([^\\]]+)\\]`);
+  const regex = new RegExp(`'${fromStatus}':\\s*\\[([^\\]]+)\\]`);
   const match = rulesText.match(regex);
   assert.ok(match, `Missing firestore.rules transition entry for ${fromStatus}`);
   const ruleTargets = match[1].split(',').map((s) => s.trim().replace(/^'|'$/g, ''));
@@ -117,9 +117,39 @@ assert.equal(Object.keys(PHASE_META).length, 4, 'Expected 4 service phases');
 assert.equal(SERVICE_CATEGORIES.length, 16, 'Expected 16 service categories');
 assert.equal(SUPPORTED_LANGUAGES.length, 14, 'Expected 14 supported languages');
 
-// 7. Static security scan on frontend bundle source
+// 7. Static security checks on firestore.rules & client alignment
 const rulesHasServerTime = rulesText.includes('val is timestamp && val == request.time');
 assert.equal(rulesHasServerTime, true, 'firestore.rules must enforce server timestamps');
 assert.equal(rulesText.includes("incoming().actorRole != 'ADMIN' || isAdmin()"), true, 'auditLogs must block non-admin ADMIN role spoofing');
+assert.equal(
+  rulesText.includes("isAdmin()\n              && incoming().senderRole == 'SYSTEM'"),
+  true,
+  'messages must restrict SYSTEM senderRole creation to admin/trusted server'
+);
+assert.equal(
+  rulesText.includes("notificationId == 'ntf_dispatch_' + incoming().refId + '_' + incoming().recipientId"),
+  true,
+  'notifications must restrict non-admin creation to deterministic dispatch IDs'
+);
+assert.equal(
+  rulesText.includes("get(/databases/$(database)/documents/serviceRequests/$(incoming().requestId)).data.userId == incoming().userId"),
+  true,
+  'repairCards must validate referenced serviceRequest ownership'
+);
+const fsServiceText = fs.readFileSync('./src/lib/firestoreService.ts', 'utf8');
+assert.equal(
+  fsServiceText.includes('ntf_dispatch_${params.requestId}_${pro.uid}'),
+  true,
+  'createAndDispatchRequestFs must use deterministic dispatch notification IDs'
+);
+const fsServiceNoComments = fsServiceText
+  .split('\n')
+  .filter((line) => !line.trimStart().startsWith('//'))
+  .join('\n');
+assert.equal(
+  fsServiceNoComments.includes("senderRole: 'SYSTEM'"),
+  false,
+  'Client firestoreService must not write SYSTEM messages'
+);
 
-console.log('ALL CORE LOGIC & RULES-PARITY CHECKS PASSED (24 states, rules parity, privacy gate, race guard, agreement versioning, 4 phases/16 categories/14 languages).');
+console.log('ALL CORE LOGIC & RULES-PARITY CHECKS PASSED (24 states, rules parity, privacy gate, race guard, agreement versioning, Phase 1.2 rule invariants, 4 phases/16 categories/14 languages).');

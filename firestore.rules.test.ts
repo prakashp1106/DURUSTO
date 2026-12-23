@@ -95,6 +95,7 @@ async function main() {
     await assertFails(getDoc(doc(userB, 'users', 'user_a')));
     await assertFails(getDoc(doc(userB, 'users', 'user_a', 'private', 'info')));
     await assertSucceeds(getDoc(doc(userA, 'users', 'user_a', 'private', 'info')));
+    console.log('PASS [1] User-to-user & private info isolation');
 
     // 2. Pro-to-pro verification document isolation + spoof protection
     await assertFails(getDoc(doc(pro2, 'professionals', 'pro_1', 'private', 'verification')));
@@ -109,8 +110,9 @@ async function main() {
     await assertFails(getDoc(doc(pro2, 'serviceRequests', 'req_1', 'private', 'address')));
     await assertFails(getDoc(doc(userB, 'serviceRequests', 'req_1', 'private', 'address')));
     await assertSucceeds(getDoc(doc(userA, 'serviceRequests', 'req_1', 'private', 'address')));
+    console.log('PASS [2-3] Pro verification doc isolation & pre-CONFIRMED private address protection');
 
-    // 4. Private conversation access & sender spoofing prevention
+    // 4. Private conversation access, sender spoofing & SYSTEM message spoofing prevention
     await assertFails(getDoc(doc(pro2, 'serviceRequests', 'req_1', 'messages', 'msg_1')));
     await assertFails(getDoc(doc(userB, 'serviceRequests', 'req_1', 'messages', 'msg_1')));
     await assertSucceeds(getDoc(doc(pro1, 'serviceRequests', 'req_1', 'messages', 'msg_1')));
@@ -118,8 +120,29 @@ async function main() {
       id: 'msg_spoof', senderId: 'user_a', senderName: 'User A', senderRole: 'USER',
       body: 'Spoofed message', createdAt: serverTimestamp(),
     }));
+    await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_1', 'messages', 'msg_sys_user'), {
+      id: 'msg_sys_user', senderId: 'system', senderName: 'DURUSTO', senderRole: 'SYSTEM',
+      body: 'Spoofed refund approval', createdAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(doc(pro1, 'serviceRequests', 'req_1', 'messages', 'msg_sys_pro'), {
+      id: 'msg_sys_pro', senderId: 'system', senderName: 'DURUSTO', senderRole: 'SYSTEM',
+      body: 'Spoofed OTP bypass', createdAt: serverTimestamp(),
+    }));
+    await assertSucceeds(setDoc(doc(userA, 'serviceRequests', 'req_1', 'messages', 'msg_user_ok'), {
+      id: 'msg_user_ok', senderId: 'user_a', senderName: 'User A', senderRole: 'USER',
+      body: 'Legitimate customer message', createdAt: serverTimestamp(),
+    }));
+    await assertSucceeds(setDoc(doc(pro1, 'serviceRequests', 'req_1', 'messages', 'msg_pro_ok'), {
+      id: 'msg_pro_ok', senderId: 'pro_1', senderName: 'Pro One', senderRole: 'SERVICE_PROFESSIONAL',
+      body: 'Legitimate pro message', createdAt: serverTimestamp(),
+    }));
+    await assertSucceeds(setDoc(doc(admin, 'serviceRequests', 'req_1', 'messages', 'msg_sys_admin'), {
+      id: 'msg_sys_admin', senderId: 'system', senderName: 'DURUSTO', senderRole: 'SYSTEM',
+      body: 'Trusted admin system notice', createdAt: serverTimestamp(),
+    }));
+    console.log('PASS [4] Private chat isolation, SYSTEM message spoofing blocked & legitimate/admin messages allowed');
 
-    // 5. Role escalation, self-eligibility & Admin-only protections
+    // 5. Role escalation, self-eligibility, notification scoping & Admin-only protections
     await assertFails(updateDoc(doc(userA, 'users', 'user_a'), { role: 'ADMIN', updatedAt: serverTimestamp() }));
     await assertFails(updateDoc(doc(proUnv, 'professionals', 'pro_unverified'), {
       isEligible: true, verificationStatus: 'Fully Eligible', updatedAt: serverTimestamp(),
@@ -132,10 +155,28 @@ async function main() {
       id: 'log_fake_admin', actorId: 'user_a', actorRole: 'ADMIN', action: 'FAKE',
       targetType: 'USER', targetId: 'user_a', summary: 'Spoof', createdAt: serverTimestamp(),
     }));
+    // Notification spoofing checks: arbitrary recipients, ADMIN target, standalone pro spam, unverified target
     await assertFails(setDoc(doc(userA, 'notifications', 'ntf_fake'), {
       id: 'ntf_fake', recipientId: 'admin_uid', recipientRole: 'ADMIN', title: 'Spam',
       body: 'Fake', read: false, createdAt: serverTimestamp(),
     }));
+    await assertFails(setDoc(doc(userA, 'notifications', 'ntf_to_user_b'), {
+      id: 'ntf_to_user_b', recipientId: 'user_b', recipientRole: 'USER', title: 'Spam',
+      body: 'Arbitrary user notification', read: false, createdAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(doc(userA, 'notifications', 'ntf_to_pro_standalone'), {
+      id: 'ntf_to_pro_standalone', recipientId: 'pro_1', recipientRole: 'SERVICE_PROFESSIONAL', title: 'Spam',
+      body: 'No pending invite batch', read: false, createdAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(doc(userA, 'notifications', 'ntf_dispatch_req_1_pro_unverified'), {
+      id: 'ntf_dispatch_req_1_pro_unverified', recipientId: 'pro_unverified', recipientRole: 'SERVICE_PROFESSIONAL',
+      refId: 'req_1', title: 'Spam', body: 'Unverified recipient', read: false, createdAt: serverTimestamp(),
+    }));
+    await assertSucceeds(setDoc(doc(admin, 'notifications', 'ntf_admin_verify_pro1'), {
+      id: 'ntf_admin_verify_pro1', recipientId: 'pro_1', recipientRole: 'SERVICE_PROFESSIONAL',
+      title: 'Verification status: Fully Eligible', body: 'Admin approved.', read: false, createdAt: serverTimestamp(),
+    }));
+    console.log('PASS [5] Role escalation blocked, unauthorized notifications blocked & admin notification allowed');
 
     // 6. Invalid booking transitions & unauthorized agreement forgery
     await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_1'), {
@@ -185,6 +226,12 @@ async function main() {
     await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_1', 'agreements', 'v2'), {
       proConfirmed: false, updatedAt: serverTimestamp(),
     }));
+    // Assigned pro must be able to advance a CONFIRMED booking through the state machine
+    await assertSucceeds(updateDoc(doc(pro1, 'serviceRequests', 'req_1'), {
+      status: 'PROVIDER_ARRIVED', updatedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(getDoc(doc(pro1, 'serviceRequests', 'req_1', 'private', 'address')));
+    console.log('PASS [6-7] Invalid transitions blocked, mutual agreement v1->v2 invalidation/locking, post-CONFIRMED address release & PROVIDER_ARRIVED transition');
 
     // 8. REAL CONCURRENT ACCEPTANCE TRANSACTION TEST (two eligible pros race simultaneously)
     const dispatch = writeBatch(userA);
@@ -202,7 +249,24 @@ async function main() {
       proId: 'pro_2', requestId: 'req_race', userId: 'user_a', proName: 'Pro Two',
       visitCharge: 180, status: 'PENDING', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
     });
+    dispatch.set(doc(userA, 'notifications', 'ntf_dispatch_req_race_pro_1'), {
+      id: 'ntf_dispatch_req_race_pro_1', recipientId: 'pro_1', recipientRole: 'SERVICE_PROFESSIONAL',
+      refId: 'req_race', title: 'New eligible service request', body: 'Urgent pipe burst',
+      read: false, createdAt: serverTimestamp(),
+    });
+    dispatch.set(doc(userA, 'notifications', 'ntf_dispatch_req_race_pro_2'), {
+      id: 'ntf_dispatch_req_race_pro_2', recipientId: 'pro_2', recipientRole: 'SERVICE_PROFESSIONAL',
+      refId: 'req_race', title: 'New eligible service request', body: 'Urgent pipe burst',
+      read: false, createdAt: serverTimestamp(),
+    });
     await assertSucceeds(dispatch.commit());
+
+    // Duplicate/non-deterministic notification ID for the same request must fail
+    await assertFails(setDoc(doc(userA, 'notifications', 'ntf_spam_dup_pro1'), {
+      id: 'ntf_spam_dup_pro1', recipientId: 'pro_1', recipientRole: 'SERVICE_PROFESSIONAL',
+      refId: 'req_race', title: 'Spam duplicate', body: 'Arbitrary ID',
+      read: false, createdAt: serverTimestamp(),
+    }));
 
     const raceAccept = (client: ReturnType<typeof testEnv.authenticatedContext>['firestore'], pid: string, name: string, charge: number) =>
       runTransaction(client, async (tx) => {
@@ -222,10 +286,6 @@ async function main() {
           visitCharge: charge, inspectionTerms: 'Initial inspection', initialEstimate: 0, expectedArrival: '30m',
           userConfirmed: false, proConfirmed: true, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
         });
-        tx.set(doc(client, 'serviceRequests', 'req_race', 'messages', `sys_${pid}`), {
-          id: `sys_${pid}`, senderId: 'system', senderName: 'DURUSTO', senderRole: 'SYSTEM',
-          body: `${name} accepted provisionally.`, createdAt: serverTimestamp(),
-        });
       });
 
     const results = await Promise.allSettled([
@@ -236,11 +296,47 @@ async function main() {
     const losses = results.filter((r) => r.status === 'rejected');
     assert.equal(wins.length, 1, 'Exactly one eligible pro must win the race');
     assert.equal(losses.length, 1, 'Exactly one eligible pro must be rejected');
+    console.log('PASS [8] Batched dispatch notifications succeeded, duplicate notification ID blocked & atomic first-pro acceptance race passed');
 
-    // 9. Admin governance check
+    // 9. Repair Card ownership & relational validation
+    await assertFails(setDoc(doc(userB, 'repairCards', 'card_cross_user'), {
+      id: 'card_cross_user', requestId: 'req_1', userId: 'user_b', proId: 'pro_1',
+      categoryId: 'plumbing', resolutionStatus: 'RESOLVED', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(doc(userB, 'repairCards', 'card_forged_owner'), {
+      id: 'card_forged_owner', requestId: 'req_1', userId: 'user_a', proId: 'pro_1',
+      categoryId: 'plumbing', resolutionStatus: 'RESOLVED', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(doc(userA, 'repairCards', 'card_missing_req'), {
+      id: 'card_missing_req', requestId: 'req_does_not_exist', userId: 'user_a', proId: 'pro_1',
+      categoryId: 'plumbing', resolutionStatus: 'RESOLVED', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(doc(userA, 'repairCards', 'card_wrong_pro'), {
+      id: 'card_wrong_pro', requestId: 'req_1', userId: 'user_a', proId: 'pro_2',
+      categoryId: 'plumbing', resolutionStatus: 'RESOLVED', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(doc(userA, 'repairCards', 'card_wrong_cat'), {
+      id: 'card_wrong_cat', requestId: 'req_1', userId: 'user_a', proId: 'pro_1',
+      categoryId: 'electrical', resolutionStatus: 'RESOLVED', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(doc(pro1, 'repairCards', 'card_by_pro'), {
+      id: 'card_by_pro', requestId: 'req_1', userId: 'user_a', proId: 'pro_1',
+      categoryId: 'plumbing', resolutionStatus: 'RESOLVED', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(setDoc(doc(userA, 'repairCards', 'card_valid_1'), {
+      id: 'card_valid_1', requestId: 'req_1', userId: 'user_a', proId: 'pro_1',
+      categoryId: 'plumbing', resolutionStatus: 'RESOLVED', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertFails(updateDoc(doc(userA, 'repairCards', 'card_valid_1'), {
+      requestId: 'req_race', updatedAt: serverTimestamp(),
+    }));
+    console.log('PASS [9] Repair Card ownership/relational checks (cross-user, forged owner, missing req, wrong pro, wrong cat, pro create, immutable link blocked; valid create allowed)');
+
+    // 10. Admin governance check
     await assertSucceeds(updateDoc(doc(admin, 'professionals', 'pro_unverified'), {
       isEligible: true, verificationStatus: 'Fully Eligible', updatedAt: serverTimestamp(),
     }));
+    console.log('PASS [10] Admin governance update succeeded');
 
     console.log('ALL FIRESTORE EMULATOR SECURITY, CONCURRENCY & AGREEMENT TESTS PASSED.');
   } finally {
