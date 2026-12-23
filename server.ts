@@ -2,6 +2,7 @@ import express from 'express';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import dotenv from 'dotenv';
+import crypto from 'node:crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -132,6 +133,14 @@ const apiLimiter = rateLimit({
 });
 app.use('/api', apiLimiter);
 
+const aiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many AI classification requests. Please wait a few minutes and try again.' },
+});
+
 const CATEGORIES_TAXONOMY = [
   { id: 'plumbing', phase: 1, name: 'Plumbing', subs: ['Water leakage', 'Tap and pipe repair', 'Drain blockage', 'Bathroom fittings', 'Kitchen fittings', 'Flush and shower repair', 'Water tank and motor repair', 'Pipeline-related problems'] },
   { id: 'electrical', phase: 1, name: 'Electrical', subs: ['Switch and socket repair', 'Wiring problems', 'Short circuits', 'Fan and light installation', 'MCB and electrical panel issues', 'Inverter and battery repair', 'Earthing problems'] },
@@ -178,6 +187,8 @@ app.get('/api/health', (_req, res) => {
     integrations: {
       geminiConfigured: hasGeminiKey(),
       cloudinaryConfigured: hasCloudinary(),
+      otpDelivery: 'DEMO_LOCAL_OTP',
+      emailNotifications: 'NOT_CONFIGURED',
     },
     timestamp: new Date().toISOString(),
   });
@@ -191,7 +202,7 @@ const ClassifySchema = z.object({
   imageMimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']).optional(),
 });
 
-app.post('/api/ai/classify', async (req, res) => {
+app.post('/api/ai/classify', aiLimiter, async (req, res) => {
   const parsed = ClassifySchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({
@@ -294,7 +305,7 @@ Respond strictly with JSON matching the requested schema. Respond in user langua
     const message = err instanceof Error ? err.message : 'Unexpected Gemini API error';
     console.error('Gemini classify error:', message);
     return res.status(502).json({
-      error: `Unable to classify problem with Gemini right now: ${message}`,
+      error: 'Unable to classify this problem with Gemini right now. Please try again or use the clearly labeled demo fallback.',
       code: 'GEMINI_ERROR',
     });
   }
@@ -323,11 +334,25 @@ app.post('/api/media/upload-signature', (req, res) => {
         'Cloudinary credentials are not configured on the server. Media stays as a local browser preview and is NOT durably uploaded to cloud storage.',
     });
   }
+  const timestamp = Math.floor(Date.now() / 1000);
+  const uploadPreset = process.env.CLOUDINARY_UPLOAD_PRESET || 'durusto_evidence';
+  const safeRepairId = parsed.data.repairId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const folder = `durusto/repairs/${safeRepairId}/${parsed.data.stage.toLowerCase()}`;
+  const paramsToSign = `folder=${folder}&timestamp=${timestamp}&upload_preset=${uploadPreset}`;
+  const signature = crypto
+    .createHash('sha1')
+    .update(`${paramsToSign}${process.env.CLOUDINARY_API_SECRET}`)
+    .digest('hex');
+
   return res.json({
     configured: true,
+    mode: 'SIGNATURE_READY',
     cloudName: process.env.CLOUDINARY_CLOUD_NAME,
-    uploadPreset: process.env.CLOUDINARY_UPLOAD_PRESET || 'durusto_evidence',
-    folder: `durusto/repairs/${parsed.data.repairId}/${parsed.data.stage.toLowerCase()}`,
+    apiKey: process.env.CLOUDINARY_API_KEY,
+    uploadPreset,
+    folder,
+    timestamp,
+    signature,
   });
 });
 

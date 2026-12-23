@@ -180,9 +180,12 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
         });
         if (res.ok) {
           const data = await res.json();
-          if (data.configured) {
+          if (data.configured && data.mode === 'SIGNATURE_READY') {
             storageProvider = 'LOCAL_PREVIEW_ONLY';
-            setEvidenceStatus('Cloudinary config detected; local preview recorded (full signed upload requires live preset).');
+            setEvidenceStatus('Server HMAC-SHA1 upload signature ready; local browser preview recorded (direct cloud upload not wired in client yet).');
+          } else {
+            storageProvider = 'LOCAL_PREVIEW_ONLY';
+            setEvidenceStatus('Cloudinary not configured on server; media kept as local browser preview only.');
           }
         }
       } catch {

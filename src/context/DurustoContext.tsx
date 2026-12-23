@@ -165,7 +165,7 @@ interface DurustoContextValue {
     aiRecommendedCategory?: string;
     discoveryMediaName?: string;
     selectedProIds: string[];
-  }) => ServiceRequestRecord;
+  }) => Promise<ServiceRequestRecord | null>;
   acceptInvitation: (requestId: string, proId: string) => Promise<{ ok: boolean; reason?: string }>;
   rejectInvitation: (requestId: string, proId: string) => void;
   sendChatMessage: (requestId: string, body: string, senderRole: 'USER' | 'SERVICE_PROFESSIONAL') => void;
@@ -1008,7 +1008,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   // ---- Booking Engine ----
-  const createAndDispatchRequest = (payload: {
+  const createAndDispatchRequest = async (payload: {
     categoryId: string;
     subcategory: string;
     problemText: string;
@@ -1016,7 +1016,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     aiRecommendedCategory?: string;
     discoveryMediaName?: string;
     selectedProIds: string[];
-  }): ServiceRequestRecord => {
+  }): Promise<ServiceRequestRecord | null> => {
     const user = currentUserProfile ?? createInitialSandboxUser();
     const requestId = uid('req');
     const repairId = generateRepairId();
@@ -1068,21 +1068,26 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
 
     if (isLive && firebaseUser) {
-      createAndDispatchRequestFs({
-        requestId,
-        repairId,
-        userId: firebaseUser.uid,
-        userName: user.displayName,
-        categoryId: payload.categoryId,
-        subcategory: payload.subcategory,
-        problemText: payload.problemText,
-        aiSummary: payload.aiSummary,
-        aiRecommendedCategory: payload.aiRecommendedCategory,
-        discoveryMediaName: payload.discoveryMediaName,
-        invitedPros: eligiblePros.map((p) => ({ uid: p.uid, displayName: p.displayName, visitCharge: p.visitCharge })),
-      }).catch(reportDbError);
-      appendAudit(firebaseUser.uid, 'USER', 'REQUEST_DISPATCHED', 'REQUEST', requestId, `Dispatched ${repairId} to ${eligiblePros.length} eligible pros.`);
-      return rec;
+      try {
+        await createAndDispatchRequestFs({
+          requestId,
+          repairId,
+          userId: firebaseUser.uid,
+          userName: user.displayName,
+          categoryId: payload.categoryId,
+          subcategory: payload.subcategory,
+          problemText: payload.problemText,
+          aiSummary: payload.aiSummary,
+          aiRecommendedCategory: payload.aiRecommendedCategory,
+          discoveryMediaName: payload.discoveryMediaName,
+          invitedPros: eligiblePros.map((p) => ({ uid: p.uid, displayName: p.displayName, visitCharge: p.visitCharge })),
+        });
+        appendAudit(firebaseUser.uid, 'USER', 'REQUEST_DISPATCHED', 'REQUEST', requestId, `Dispatched ${repairId} to ${eligiblePros.length} eligible pros.`);
+        return rec;
+      } catch (err) {
+        reportDbError(err);
+        return null;
+      }
     }
 
     setSandboxRequests((prev) => [rec, ...prev]);

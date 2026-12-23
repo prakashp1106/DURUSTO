@@ -13,7 +13,7 @@
 
 ## 2. Project Folder Structure
 - `server.ts` — Express API + Vite dev middleware (dev) / static `dist/` SPA server (prod) + graceful `SIGTERM`/`SIGINT` shutdown (`server.js` is gitignored and regenerated on every `npm run build`)
-- `firebase.json` — Firestore rules & Emulator Suite configuration (`firestore:8080`, `auth:9099`, `ui:4000`)
+- `firebase.json` — Named Firestore database rules mapping (`ai-studio-34a4a074-c3a0-43b7-bf9c-1061ff40eec9` array form) & Emulator Suite configuration (`firestore:8080`, `auth:9099`, `ui:4000`)
 - `firestore.rules` — Hardened default-deny Firestore security rules with server timestamps, role escalation guards, 24-state booking enforcement, atomic acceptance checks, historical agreement locking, and exact-address isolation
 - `firestore.rules.test.ts` — Automated Firebase Emulator security, concurrency (`Promise.allSettled`), and mutual agreement versioning test suite
 - `scripts/verify-core-logic.ts` — Pure Node verification of 24-state booking transitions, exact parity with `firestore.rules`, address gating, race-guard invariants, agreement version invalidation, 4 phases / 16 categories, and 14 languages
@@ -55,14 +55,14 @@ The `apiKey` inside `firebase-applet-config.json` is a **public Firebase Web Cli
 5. Save changes and verify Google Sign-In and Firestore access still work on the production domain.
 
 ### Firestore Rules Deployment
-- Rules live in `/firestore.rules`.
+- Rules live in `/firestore.rules` and are mapped via multi-database array syntax in `firebase.json` strictly to `ai-studio-34a4a074-c3a0-43b7-bf9c-1061ff40eec9` (not `(default)`).
 - Deploy manually via Firebase CLI (with `firebase.json` present):
   ```bash
   firebase login
   firebase use wise-leaf-ljp90
-  firebase deploy --only firestore:rules
+  firebase deploy --only firestore:ai-studio-34a4a074-c3a0-43b7-bf9c-1061ff40eec9
   ```
-- **Note**: Because this project uses a named Firestore Enterprise database (`ai-studio-34a4a074-c3a0-43b7-bf9c-1061ff40eec9`), confirm the rules deploy targets that database in Firebase Console → Firestore Database → Rules.
+- **Note**: Confirm the rules deploy targets database `ai-studio-34a4a074-c3a0-43b7-bf9c-1061ff40eec9` in Firebase Console → Firestore Database → Rules. Dispatch batches are capped at `MAX_DISPATCH_PROS = 9` to stay within Firestore's 20-unique-read batch rule limit.
 
 ---
 
@@ -98,12 +98,13 @@ Copy `.env.example` to `.env` for local development only (`.env*` is gitignored)
 | `GEMINI_API_KEY` | **Server only** | Yes (for live AI) | Google Gemini API key used strictly by `POST /api/ai/classify` |
 | `APP_URL` | Server | Recommended | Canonical production HTTPS URL (automatically added to CORS allowlist) |
 | `CORS_ALLOWED_ORIGINS` | Server | Optional | Comma-separated extra origins permitted to call `/api/*` (never `*`) |
-| `CLOUDINARY_CLOUD_NAME` | Server | Optional | Enables Cloudinary signature check on `/api/media/upload-signature` |
-| `CLOUDINARY_API_KEY` | Server | Optional | Cloudinary API key (server-side only) |
-| `CLOUDINARY_API_SECRET` | Server | Optional | Cloudinary secret (**never** prefix with `VITE_`) |
+| `CLOUDINARY_CLOUD_NAME` | Server | Optional | Enables server-side HMAC-SHA1 upload signature on `/api/media/upload-signature` (`mode: SIGNATURE_READY`) |
+| `CLOUDINARY_API_KEY` | Server | Optional | Cloudinary API key (returned for signed upload form; secret stays server-side) |
+| `CLOUDINARY_API_SECRET` | Server | Optional | Cloudinary secret (**never** prefix with `VITE_` or return to clients) |
 | `CLOUDINARY_UPLOAD_PRESET` | Server | Optional | Upload preset name (default `durusto_evidence`) |
 
 > **Frontend Safety Rule**: Never put `GEMINI_API_KEY`, `CLOUDINARY_API_SECRET`, or any private key in `VITE_*` variables or frontend source files.
+> **Current Unconfigured Integrations**: SMS OTP delivery (`otpDelivery: "DEMO_LOCAL_OTP"`), transactional email (`emailNotifications: "NOT_CONFIGURED"`), direct browser-to-Cloudinary file upload (`LOCAL_PREVIEW_ONLY`), Email/Password Auth (not pre-enabled in Firebase Console), and Firebase App Check (`recaptchaSiteKey: ""`).
 
 ---
 

@@ -67,7 +67,7 @@ service cloud.firestore {
       return status in ['CLOSED', 'CANCELLED'];
     }
 
-    function isValidBookingTransition(fromStatus, toStatus) {
+    function isValidPreBookingTransition(fromStatus, toStatus) {
       let transitions = {
         'DRAFT': ['SUBMITTED', 'CANCELLED'],
         'SUBMITTED': ['MATCHING', 'CANCELLED'],
@@ -75,7 +75,13 @@ service cloud.firestore {
         'SENT_TO_PROVIDERS': ['PROVISIONALLY_ACCEPTED', 'MUTUAL_AGREEMENT_PENDING', 'CANCELLED'],
         'PROVISIONALLY_ACCEPTED': ['CHAT_OPEN', 'MUTUAL_AGREEMENT_PENDING', 'SENT_TO_PROVIDERS', 'CANCELLED'],
         'CHAT_OPEN': ['MUTUAL_AGREEMENT_PENDING', 'CANCELLED', 'SENT_TO_PROVIDERS'],
-        'MUTUAL_AGREEMENT_PENDING': ['CONFIRMED', 'CHAT_OPEN', 'CANCELLED', 'SENT_TO_PROVIDERS'],
+        'MUTUAL_AGREEMENT_PENDING': ['CONFIRMED', 'CHAT_OPEN', 'CANCELLED', 'SENT_TO_PROVIDERS']
+      };
+      return toStatus in transitions.get(fromStatus, []);
+    }
+
+    function isValidActiveServiceTransition(fromStatus, toStatus) {
+      let transitions = {
         'CONFIRMED': ['PROVIDER_ARRIVED', 'CANCELLED', 'DISPUTED'],
         'PROVIDER_ARRIVED': ['START_OTP_VERIFIED', 'BEFORE_EVIDENCE_PENDING', 'CANCELLED', 'DISPUTED'],
         'START_OTP_VERIFIED': ['BEFORE_EVIDENCE_PENDING', 'DISPUTED'],
@@ -84,7 +90,13 @@ service cloud.firestore {
         'ESTIMATE_PENDING': ['ESTIMATE_APPROVED', 'INSPECTION', 'CANCELLED', 'DISPUTED'],
         'ESTIMATE_APPROVED': ['IN_PROGRESS', 'ESTIMATE_PENDING', 'DISPUTED'],
         'IN_PROGRESS': ['AFTER_EVIDENCE_PENDING', 'COMPLETION_PENDING', 'ESTIMATE_PENDING', 'DISPUTED'],
-        'AFTER_EVIDENCE_PENDING': ['COMPLETION_PENDING', 'DISPUTED'],
+        'AFTER_EVIDENCE_PENDING': ['COMPLETION_PENDING', 'DISPUTED']
+      };
+      return toStatus in transitions.get(fromStatus, []);
+    }
+
+    function isValidCompletionTransition(fromStatus, toStatus) {
+      let transitions = {
         'COMPLETION_PENDING': ['COMPLETED_PROVIDER_REPORTED', 'DISPUTED'],
         'COMPLETED_PROVIDER_REPORTED': ['USER_CONFIRMED_RESOLVED', 'PARTIALLY_RESOLVED', 'DISPUTED', 'REOPENED'],
         'USER_CONFIRMED_RESOLVED': ['CLOSED', 'REOPENED', 'DISPUTED'],
@@ -93,8 +105,16 @@ service cloud.firestore {
         'CANCELLED': ['CLOSED'],
         'REOPENED': ['INSPECTION', 'IN_PROGRESS', 'DISPUTED', 'CLOSED']
       };
+      return toStatus in transitions.get(fromStatus, []);
+    }
+
+    function isValidBookingTransition(fromStatus, toStatus) {
       return fromStatus == toStatus
-        || (fromStatus in transitions && toStatus in transitions[fromStatus]);
+        || (fromStatus in ['DRAFT', 'SUBMITTED', 'MATCHING', 'SENT_TO_PROVIDERS', 'PROVISIONALLY_ACCEPTED', 'CHAT_OPEN', 'MUTUAL_AGREEMENT_PENDING']
+          && isValidPreBookingTransition(fromStatus, toStatus))
+        || (fromStatus in ['CONFIRMED', 'PROVIDER_ARRIVED', 'START_OTP_VERIFIED', 'BEFORE_EVIDENCE_PENDING', 'INSPECTION', 'ESTIMATE_PENDING', 'ESTIMATE_APPROVED', 'IN_PROGRESS', 'AFTER_EVIDENCE_PENDING']
+          && isValidActiveServiceTransition(fromStatus, toStatus))
+        || isValidCompletionTransition(fromStatus, toStatus);
     }
 
     function isEligibleProfessional(proUid) {
@@ -192,6 +212,20 @@ service cloud.firestore {
         && (!('additionalWork' in data) || (data.additionalWork is list && data.additionalWork.size() <= 25))
         && (!('timeline' in data) || (data.timeline is list && data.timeline.size() <= 60))
         && (!('invitedProIds' in data) || (data.invitedProIds is list && data.invitedProIds.size() <= 15));
+    }
+
+    // Concise validation of mutable fields on non-admin updates (immutable fields locked via affectedKeys().hasOnly)
+    function isValidServiceRequestMutableFields(data) {
+      return data.status is string && data.status.size() >= 1 && data.status.size() <= 48
+        && data.agreementVersion is number && data.agreementVersion >= 0 && data.agreementVersion <= 100
+        && (!('assignedProId' in data) || data.assignedProId == null || (data.assignedProId is string && data.assignedProId.size() <= 128))
+        && (!('visitCharge' in data) || (data.visitCharge is number && data.visitCharge >= 0 && data.visitCharge <= 50000))
+        && (!('initialEstimate' in data) || (data.initialEstimate is number && data.initialEstimate >= 0 && data.initialEstimate <= 500000))
+        && (!('approvedEstimate' in data) || (data.approvedEstimate is number && data.approvedEstimate >= 0 && data.approvedEstimate <= 500000))
+        && (!('finalReportedPrice' in data) || (data.finalReportedPrice is number && data.finalReportedPrice >= 0 && data.finalReportedPrice <= 500000))
+        && (!('customerConfirmedPaid' in data) || (data.customerConfirmedPaid is number && data.customerConfirmedPaid >= 0 && data.customerConfirmedPaid <= 500000))
+        && (!('additionalWork' in data) || (data.additionalWork is list && data.additionalWork.size() <= 25))
+        && (!('timeline' in data) || (data.timeline is list && data.timeline.size() <= 60));
     }
 
     function isValidAgreement(data) {
@@ -387,67 +421,65 @@ service cloud.firestore {
         && (!('assignedProId' in incoming()) || incoming().assignedProId == null);
       allow update: if isValidId(requestId) && isEmailVerified()
         && isServerTimestamp(request.resource.data.updatedAt)
-        && isValidBookingTransition(resource.data.status, request.resource.data.status)
-        && isValidServiceRequest(request.resource.data, requestId)
+        && (resource.data.status == request.resource.data.status
+          || isValidBookingTransition(resource.data.status, request.resource.data.status))
         && (
-          isAdmin() ||
-          (!isTerminalRequestStatus(resource.data.status) && (
-            // Customer allowed updates (cannot spoof pro confirmation or assign arbitrary pro)
-            (resource.data.userId == request.auth.uid
-              && request.resource.data.userId == resource.data.userId
-              && request.resource.data.assignedProId == resource.data.assignedProId
-              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                'status', 'visitCharge', 'initialEstimate', 'agreementVersion', 'userAgreedVersion',
-                'proAgreedVersion', 'approvedEstimate', 'additionalWork', 'customerConfirmedPaid',
-                'resolution', 'feedback', 'complaintRef', 'startOtp', 'completionOtp',
-                'timeline', 'updatedAt'
-              ])
-              && (request.resource.data.status != 'CONFIRMED' || (
-                request.resource.data.userAgreedVersion == request.resource.data.agreementVersion &&
-                resource.data.proAgreedVersion == request.resource.data.agreementVersion &&
-                request.resource.data.agreementVersion > 0
-              ))
-              // If user proposes a new version, proAgreedVersion must reset to 0
-              && (request.resource.data.agreementVersion == resource.data.agreementVersion || (
-                request.resource.data.agreementVersion == resource.data.agreementVersion + 1 &&
-                request.resource.data.proAgreedVersion == 0
-              ))) ||
-            // Atomic first-eligible-provider provisional acceptance
-            (resource.data.assignedProId == null
-              && resource.data.status == 'SENT_TO_PROVIDERS'
-              && request.resource.data.assignedProId == request.auth.uid
-              && request.resource.data.status in ['PROVISIONALLY_ACCEPTED', 'MUTUAL_AGREEMENT_PENDING']
-              && request.resource.data.agreementVersion in [0, 1]
-              && (!('userAgreedVersion' in request.resource.data) || request.resource.data.userAgreedVersion == 0)
-              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                'assignedProId', 'assignedProName', 'status', 'visitCharge',
-                'agreementVersion', 'userAgreedVersion', 'proAgreedVersion', 'timeline', 'updatedAt'
-              ])
-              && isEligibleProfessional(request.auth.uid)
-              && exists(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid))
-              && get(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid)).data.status == 'PENDING'
-              && getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid)).data.status == 'ACCEPTED') ||
-            // Assigned professional updates (cannot mark user resolution or confirm unilaterally)
-            (resource.data.assignedProId == request.auth.uid
-              && request.resource.data.assignedProId == resource.data.assignedProId
-              && request.resource.data.userId == resource.data.userId
-              && !(request.resource.data.status in ['USER_CONFIRMED_RESOLVED', 'PARTIALLY_RESOLVED'])
-              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                'status', 'visitCharge', 'initialEstimate', 'additionalWork', 'finalReportedPrice',
-                'agreementVersion', 'userAgreedVersion', 'proAgreedVersion',
-                'startOtp', 'completionOtp', 'warrantyNote', 'timeline', 'updatedAt'
-              ])
-              && (request.resource.data.status != 'CONFIRMED' || (
-                request.resource.data.proAgreedVersion == request.resource.data.agreementVersion &&
-                resource.data.userAgreedVersion == request.resource.data.agreementVersion &&
-                request.resource.data.agreementVersion > 0
-              ))
-              // If pro proposes a new version, userAgreedVersion must reset to 0
-              && (request.resource.data.agreementVersion == resource.data.agreementVersion || (
-                request.resource.data.agreementVersion == resource.data.agreementVersion + 1 &&
-                request.resource.data.userAgreedVersion == 0
-              )))
-          ))
+          (isAdmin() && isValidServiceRequest(request.resource.data, requestId)) ||
+          (!isTerminalRequestStatus(resource.data.status)
+            && isValidServiceRequestMutableFields(request.resource.data)
+            && (
+              // Customer allowed updates (cannot spoof pro confirmation or assign arbitrary pro)
+              (resource.data.userId == request.auth.uid
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                  'status', 'visitCharge', 'initialEstimate', 'agreementVersion', 'userAgreedVersion',
+                  'proAgreedVersion', 'approvedEstimate', 'additionalWork', 'customerConfirmedPaid',
+                  'resolution', 'feedback', 'complaintRef', 'startOtp', 'completionOtp',
+                  'timeline', 'updatedAt'
+                ])
+                && (request.resource.data.status != 'CONFIRMED' || (
+                  request.resource.data.userAgreedVersion == request.resource.data.agreementVersion &&
+                  resource.data.proAgreedVersion == request.resource.data.agreementVersion &&
+                  request.resource.data.agreementVersion > 0
+                ))
+                // If user proposes a new version, proAgreedVersion must reset to 0
+                && (request.resource.data.agreementVersion == resource.data.agreementVersion || (
+                  request.resource.data.agreementVersion == resource.data.agreementVersion + 1 &&
+                  request.resource.data.proAgreedVersion == 0
+                ))) ||
+              // Atomic first-eligible-provider provisional acceptance
+              (resource.data.assignedProId == null
+                && resource.data.status == 'SENT_TO_PROVIDERS'
+                && request.resource.data.assignedProId == request.auth.uid
+                && request.resource.data.status in ['PROVISIONALLY_ACCEPTED', 'MUTUAL_AGREEMENT_PENDING']
+                && request.resource.data.agreementVersion in [0, 1]
+                && (!('userAgreedVersion' in request.resource.data) || request.resource.data.userAgreedVersion == 0)
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                  'assignedProId', 'assignedProName', 'status', 'visitCharge',
+                  'agreementVersion', 'userAgreedVersion', 'proAgreedVersion', 'timeline', 'updatedAt'
+                ])
+                && isEligibleProfessional(request.auth.uid)
+                && exists(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid))
+                && get(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid)).data.status == 'PENDING'
+                && getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid)).data.status == 'ACCEPTED') ||
+              // Assigned professional updates (cannot mark user resolution or confirm unilaterally)
+              (resource.data.assignedProId == request.auth.uid
+                && !(request.resource.data.status in ['USER_CONFIRMED_RESOLVED', 'PARTIALLY_RESOLVED'])
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                  'status', 'visitCharge', 'initialEstimate', 'additionalWork', 'finalReportedPrice',
+                  'agreementVersion', 'userAgreedVersion', 'proAgreedVersion',
+                  'startOtp', 'completionOtp', 'warrantyNote', 'timeline', 'updatedAt'
+                ])
+                && (request.resource.data.status != 'CONFIRMED' || (
+                  request.resource.data.proAgreedVersion == request.resource.data.agreementVersion &&
+                  resource.data.userAgreedVersion == request.resource.data.agreementVersion &&
+                  request.resource.data.agreementVersion > 0
+                ))
+                // If pro proposes a new version, userAgreedVersion must reset to 0
+                && (request.resource.data.agreementVersion == resource.data.agreementVersion || (
+                  request.resource.data.agreementVersion == resource.data.agreementVersion + 1 &&
+                  request.resource.data.userAgreedVersion == 0
+                )))
+            ))
         );
       allow delete: if isAdmin();
 

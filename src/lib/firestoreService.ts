@@ -538,6 +538,11 @@ export async function adminUpdateComplaintFs(
 }
 
 // ---- Service Request Dispatch & Atomic First-Eligible Acceptance ----
+// Firestore limits cross-document reads inside batch security-rule evaluation to 20 unique docs.
+// Each invited pro reads professionals/{uid} and getAfter(invitations/{uid}) + getAfter(serviceRequests/{id}),
+// so capping at 9 pros keeps total unique reads <= 19.
+export const MAX_DISPATCH_PROS = 9;
+
 export async function createAndDispatchRequestFs(params: {
   requestId: string;
   repairId: string;
@@ -551,6 +556,12 @@ export async function createAndDispatchRequestFs(params: {
   discoveryMediaName?: string;
   invitedPros: Array<{ uid: string; displayName: string; visitCharge: number }>;
 }): Promise<void> {
+  if (params.invitedPros.length === 0) {
+    throw new Error('Select at least one eligible professional before dispatching.');
+  }
+  if (params.invitedPros.length > MAX_DISPATCH_PROS) {
+    throw new Error(`Maximum ${MAX_DISPATCH_PROS} professionals can be notified in a single request batch.`);
+  }
   const nowIso = new Date().toISOString();
   const batch = writeBatch(db);
   const reqRef = doc(db, 'serviceRequests', params.requestId);

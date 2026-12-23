@@ -29,6 +29,7 @@ import { SafeImage } from './SafeImage';
 import { LocalityMap } from './LocalityMap';
 import { RepairCardView } from './RepairCardView';
 import { BookingWorkspace } from './BookingWorkspace';
+import { MAX_DISPATCH_PROS } from '../lib/firestoreService';
 
 type UserTab = 'discover' | 'categories' | 'bookings' | 'cards' | 'addresses' | 'notifications' | 'profile' | 'support';
 
@@ -73,6 +74,8 @@ export const UserDashboard: React.FC = () => {
   const [confirmedSubcategory, setConfirmedSubcategory] = useState<string>('');
   const [sortMode, setSortMode] = useState<'fair' | 'near' | 'rating'>('fair');
   const [selectedProIds, setSelectedProIds] = useState<string[]>([]);
+  const [dispatching, setDispatching] = useState(false);
+  const [dispatchError, setDispatchError] = useState('');
   const [detailPro, setDetailPro] = useState<ProfessionalProfile | null>(null);
 
   // Address form
@@ -185,9 +188,20 @@ export const UserDashboard: React.FC = () => {
         const data = await res.json();
         setAiResult({ ...data.result, source: 'GEMINI_BACKEND' });
       } else {
+        let code = '';
+        try {
+          const errBody = await res.json();
+          code = errBody?.code || '';
+        } catch {
+          // ignore non-JSON error bodies
+        }
         const fb = fallbackClassifyProblem(extraAnswer ? `${text}. ${extraAnswer}` : text);
         setAiResult(fb);
-        setAiError('Gemini backend is unavailable or unconfigured; showing clearly labeled demo fallback classification.');
+        setAiError(
+          res.status === 503 && code === 'GEMINI_NOT_CONFIGURED'
+            ? 'Live Gemini AI requires GEMINI_API_KEY to be configured on the server. Showing clearly labeled DEMO_FALLBACK keyword suggestion.'
+            : 'Gemini backend is temporarily unavailable; showing clearly labeled DEMO_FALLBACK keyword suggestion.'
+        );
       }
     } catch {
       const fb = fallbackClassifyProblem(extraAnswer ? `${text}. ${extraAnswer}` : text);
@@ -216,19 +230,41 @@ export const UserDashboard: React.FC = () => {
     setSelectedProIds([]);
   };
 
-  const handleDispatchSelected = () => {
-    if (!confirmedCategory || selectedProIds.length === 0) return;
-    const created = createAndDispatchRequest({
-      categoryId: confirmedCategory,
-      subcategory: confirmedSubcategory || 'General',
-      problemText: problemText.trim() || `${getCategoryName(confirmedCategory, lang)} request`,
-      aiSummary: aiResult?.structuredSummary,
-      aiRecommendedCategory: aiResult?.categoryName,
-      discoveryMediaName: mediaPreview?.name,
-      selectedProIds,
+  const toggleSelectPro = (pid: string) => {
+    setDispatchError('');
+    setSelectedProIds((prev) => {
+      if (prev.includes(pid)) return prev.filter((id) => id !== pid);
+      if (prev.length >= MAX_DISPATCH_PROS) {
+        setDispatchError(`Maximum ${MAX_DISPATCH_PROS} professionals per single request batch.`);
+        return prev;
+      }
+      return [...prev, pid];
     });
-    setActiveRequestId(created.id);
-    setTab('bookings');
+  };
+
+  const handleDispatchSelected = async () => {
+    if (!confirmedCategory || selectedProIds.length === 0 || dispatching) return;
+    setDispatchError('');
+    setDispatching(true);
+    try {
+      const created = await createAndDispatchRequest({
+        categoryId: confirmedCategory,
+        subcategory: confirmedSubcategory || 'General',
+        problemText: problemText.trim() || `${getCategoryName(confirmedCategory, lang)} request`,
+        aiSummary: aiResult?.structuredSummary,
+        aiRecommendedCategory: aiResult?.categoryName,
+        discoveryMediaName: mediaPreview?.name,
+        selectedProIds: selectedProIds.slice(0, MAX_DISPATCH_PROS),
+      });
+      if (!created) {
+        setDispatchError('Could not confirm dispatch with Firestore. Your request was NOT sent — please check your connection or permissions and try again.');
+        return;
+      }
+      setActiveRequestId(created.id);
+      setTab('bookings');
+    } finally {
+      setDispatching(false);
+    }
   };
 
   const activeBooking = myRequests.find((r) => r.id === activeRequestId) ?? myRequests[0] ?? null;
@@ -540,9 +576,7 @@ export const UserDashboard: React.FC = () => {
                   <LocalityMap
                     professionals={matchingPros}
                     selectedIds={selectedProIds}
-                    onSelectPro={(pid) =>
-                      setSelectedProIds((prev) => (prev.includes(pid) ? prev.filter((id) => id !== pid) : [...prev, pid]))
-                    }
+                    onSelectPro={toggleSelectPro}
                   />
 
                   <div className="grid gap-4 md:grid-cols-2">
@@ -593,11 +627,7 @@ export const UserDashboard: React.FC = () => {
                           <div className="mt-4 flex items-center gap-2 border-t border-[var(--line)] pt-3">
                             <button
                               type="button"
-                              onClick={() =>
-                                setSelectedProIds((prev) =>
-                                  prev.includes(pro.uid) ? prev.filter((id) => id !== pro.uid) : [...prev, pro.uid]
-                                )
-                              }
+                              onClick={() => toggleSelectPro(pro.uid)}
                               className={`flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl text-xs font-semibold cursor-pointer ${
                                 isSel
                                   ? 'bg-[var(--brand)] text-[var(--brand-ink)]'
@@ -620,17 +650,24 @@ export const UserDashboard: React.FC = () => {
                     })}
                   </div>
 
+                  {dispatchError && (
+                    <p className="rounded-xl bg-[var(--amber-soft)] px-4 py-2.5 text-xs font-medium text-[var(--amber-ink)]">
+                      {dispatchError}
+                    </p>
+                  )}
+
                   {selectedProIds.length > 0 && (
                     <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--brand)] bg-[var(--surface)] p-4">
                       <p className="text-sm font-medium text-[var(--ink)]">
-                        {selectedProIds.length} professional(s) selected. First eligible acceptance wins a provisional slot.
+                        {selectedProIds.length}/{MAX_DISPATCH_PROS} professional(s) selected. First eligible acceptance wins a provisional slot.
                       </p>
                       <button
                         type="button"
+                        disabled={dispatching}
                         onClick={handleDispatchSelected}
-                        className="min-h-[46px] rounded-xl bg-[var(--brand)] px-6 text-sm font-semibold text-[var(--brand-ink)] hover:bg-[var(--brand-hover)] cursor-pointer"
+                        className="min-h-[46px] rounded-xl bg-[var(--brand)] px-6 text-sm font-semibold text-[var(--brand-ink)] hover:bg-[var(--brand-hover)] disabled:opacity-60 cursor-pointer"
                       >
-                        {tr(lang, 'sendRequest')}
+                        {dispatching ? 'Dispatching...' : tr(lang, 'sendRequest')}
                       </button>
                     </div>
                   )}
