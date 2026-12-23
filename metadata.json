@@ -1,0 +1,6 @@
+{
+  "name": "DURUSTO",
+  "description": "Repairs backed by records, not just ratings. AI-assisted, trust-focused hyperlocal service ecosystem with separate User, Service Professional, and Admin portals, mutual agreement booking, and Repair Cards.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

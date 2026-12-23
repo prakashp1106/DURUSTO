@@ -1,0 +1,673 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Core Identity & Primitive Helpers ----
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isEmailVerified() && (
+        request.auth.token.email == 'rinapathak470@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isServerTimestamp(val) {
+      return val is timestamp && val == request.time;
+    }
+
+    // ---- Booking State Machine (Server-Authoritative Enforcement) ----
+    function isConfirmedStatus(status) {
+      return status in [
+        'CONFIRMED',
+        'PROVIDER_ARRIVED',
+        'START_OTP_VERIFIED',
+        'BEFORE_EVIDENCE_PENDING',
+        'INSPECTION',
+        'ESTIMATE_PENDING',
+        'ESTIMATE_APPROVED',
+        'IN_PROGRESS',
+        'AFTER_EVIDENCE_PENDING',
+        'COMPLETION_PENDING',
+        'COMPLETED_PROVIDER_REPORTED',
+        'USER_CONFIRMED_RESOLVED',
+        'PARTIALLY_RESOLVED',
+        'DISPUTED',
+        'REOPENED'
+      ];
+    }
+
+    function isTerminalRequestStatus(status) {
+      return status in ['CLOSED', 'CANCELLED'];
+    }
+
+    function isValidBookingTransition(fromStatus, toStatus) {
+      return fromStatus == toStatus
+        || (fromStatus == 'DRAFT' && toStatus in ['SUBMITTED', 'CANCELLED'])
+        || (fromStatus == 'SUBMITTED' && toStatus in ['MATCHING', 'CANCELLED'])
+        || (fromStatus == 'MATCHING' && toStatus in ['SENT_TO_PROVIDERS', 'CANCELLED'])
+        || (fromStatus == 'SENT_TO_PROVIDERS' && toStatus in ['PROVISIONALLY_ACCEPTED', 'CANCELLED'])
+        || (fromStatus == 'PROVISIONALLY_ACCEPTED' && toStatus in ['CHAT_OPEN', 'MUTUAL_AGREEMENT_PENDING', 'SENT_TO_PROVIDERS', 'CANCELLED'])
+        || (fromStatus == 'CHAT_OPEN' && toStatus in ['MUTUAL_AGREEMENT_PENDING', 'CANCELLED', 'SENT_TO_PROVIDERS'])
+        || (fromStatus == 'MUTUAL_AGREEMENT_PENDING' && toStatus in ['CONFIRMED', 'CHAT_OPEN', 'CANCELLED', 'SENT_TO_PROVIDERS'])
+        || (fromStatus == 'CONFIRMED' && toStatus in ['PROVIDER_ARRIVED', 'CANCELLED', 'DISPUTED'])
+        || (fromStatus == 'PROVIDER_ARRIVED' && toStatus in ['START_OTP_VERIFIED', 'BEFORE_EVIDENCE_PENDING', 'CANCELLED', 'DISPUTED'])
+        || (fromStatus == 'START_OTP_VERIFIED' && toStatus in ['BEFORE_EVIDENCE_PENDING', 'DISPUTED'])
+        || (fromStatus == 'BEFORE_EVIDENCE_PENDING' && toStatus in ['INSPECTION', 'DISPUTED'])
+        || (fromStatus == 'INSPECTION' && toStatus in ['ESTIMATE_PENDING', 'CANCELLED', 'DISPUTED'])
+        || (fromStatus == 'ESTIMATE_PENDING' && toStatus in ['ESTIMATE_APPROVED', 'INSPECTION', 'CANCELLED', 'DISPUTED'])
+        || (fromStatus == 'ESTIMATE_APPROVED' && toStatus in ['IN_PROGRESS', 'ESTIMATE_PENDING', 'DISPUTED'])
+        || (fromStatus == 'IN_PROGRESS' && toStatus in ['AFTER_EVIDENCE_PENDING', 'COMPLETION_PENDING', 'ESTIMATE_PENDING', 'DISPUTED'])
+        || (fromStatus == 'AFTER_EVIDENCE_PENDING' && toStatus in ['COMPLETION_PENDING', 'DISPUTED'])
+        || (fromStatus == 'COMPLETION_PENDING' && toStatus in ['COMPLETED_PROVIDER_REPORTED', 'DISPUTED'])
+        || (fromStatus == 'COMPLETED_PROVIDER_REPORTED' && toStatus in ['USER_CONFIRMED_RESOLVED', 'PARTIALLY_RESOLVED', 'DISPUTED', 'REOPENED'])
+        || (fromStatus == 'USER_CONFIRMED_RESOLVED' && toStatus in ['CLOSED', 'REOPENED', 'DISPUTED'])
+        || (fromStatus == 'PARTIALLY_RESOLVED' && toStatus in ['REOPENED', 'DISPUTED', 'CLOSED'])
+        || (fromStatus == 'DISPUTED' && toStatus in ['REOPENED', 'CLOSED'])
+        || (fromStatus == 'CANCELLED' && toStatus in ['CLOSED'])
+        || (fromStatus == 'REOPENED' && toStatus in ['INSPECTION', 'IN_PROGRESS', 'DISPUTED', 'CLOSED']);
+    }
+
+    function isEligibleProfessional(proUid) {
+      return exists(/databases/$(database)/documents/professionals/$(proUid))
+        && get(/databases/$(database)/documents/professionals/$(proUid)).data.isEligible == true;
+    }
+
+    // ---- Validation Blueprints ----
+    function isValidUserAccount(data, uid) {
+      return data.keys().hasAll(['uid', 'role', 'displayName', 'preferredLanguage', 'verificationStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'role', 'displayName', 'preferredLanguage', 'photoUrl', 'verificationStatus', 'createdAt', 'updatedAt'])
+        && data.uid == uid
+        && data.role in ['USER', 'SERVICE_PROFESSIONAL', 'ADMIN']
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.preferredLanguage is string && data.preferredLanguage.size() >= 2 && data.preferredLanguage.size() <= 12
+        && data.verificationStatus is string && data.verificationStatus.size() >= 1 && data.verificationStatus.size() <= 80
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500));
+    }
+
+    function isValidUserPrivateInfo(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'mobile', 'preferredLocality', 'savedAddresses', 'termsAcceptedAt', 'updatedAt'])
+        && data.uid == uid
+        && data.email is string && data.email.size() >= 0 && data.email.size() <= 200
+        && (!('mobile' in data) || (data.mobile is string && data.mobile.size() <= 24))
+        && (!('preferredLocality' in data) || (data.preferredLocality is string && data.preferredLocality.size() <= 160))
+        && (!('savedAddresses' in data) || (data.savedAddresses is list && data.savedAddresses.size() <= 10));
+    }
+
+    function isValidProfessionalProfile(data, uid) {
+      return data.keys().hasAll(['uid', 'displayName', 'primaryCategory', 'locality', 'visitCharge', 'availability', 'verificationStatus', 'isEligible', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'photoUrl', 'primaryCategory', 'secondaryCategories', 'subcategories',
+          'skills', 'specializations', 'yearsExperience', 'description', 'serviceAreas', 'locality',
+          'lat', 'lng', 'distanceKm', 'visitCharge', 'expectedArrivalMin', 'availability',
+          'workingDays', 'workingHours', 'verificationStatus', 'verificationSnapshotLabel',
+          'isEligible', 'completedJobs', 'confirmedResolutions', 'rating', 'responseRate',
+          'cancellationRate', 'disputeCount', 'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && data.uid == uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.primaryCategory is string && data.primaryCategory.size() >= 1 && data.primaryCategory.size() <= 64
+        && data.locality is string && data.locality.size() >= 1 && data.locality.size() <= 160
+        && data.visitCharge is number && data.visitCharge >= 0 && data.visitCharge <= 50000
+        && data.availability in ['AVAILABLE', 'BUSY', 'OFFLINE']
+        && data.verificationStatus is string && data.verificationStatus.size() <= 80
+        && data.isEligible is bool
+        && (!('description' in data) || (data.description is string && data.description.size() <= 1000))
+        && (!('subcategories' in data) || (data.subcategories is list && data.subcategories.size() <= 25))
+        && (!('skills' in data) || (data.skills is list && data.skills.size() <= 25))
+        && (!('specializations' in data) || (data.specializations is list && data.specializations.size() <= 25))
+        && (!('serviceAreas' in data) || (data.serviceAreas is list && data.serviceAreas.size() <= 20))
+        && (!('workingDays' in data) || (data.workingDays is list && data.workingDays.size() <= 7));
+    }
+
+    function isValidProfessionalPrivateVerification(data, uid) {
+      return data.keys().hasAll(['uid', 'legalName', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'legalName', 'email', 'mobile', 'residentialAddress', 'policeCheckStatus', 'licenseRef', 'documents', 'reviewNotes', 'updatedAt'])
+        && data.uid == uid
+        && data.legalName is string && data.legalName.size() >= 1 && data.legalName.size() <= 160
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200))
+        && (!('mobile' in data) || (data.mobile is string && data.mobile.size() <= 24))
+        && (!('residentialAddress' in data) || (data.residentialAddress is string && data.residentialAddress.size() <= 400))
+        && (!('policeCheckStatus' in data) || (data.policeCheckStatus is string && data.policeCheckStatus.size() <= 64))
+        && (!('licenseRef' in data) || (data.licenseRef is string && data.licenseRef.size() <= 120))
+        && (!('reviewNotes' in data) || (data.reviewNotes is string && data.reviewNotes.size() <= 1000))
+        && (!('documents' in data) || (data.documents is list && data.documents.size() <= 15));
+    }
+
+    function isValidServiceRequest(data, requestId) {
+      return data.keys().hasAll(['id', 'repairId', 'userId', 'userName', 'categoryId', 'problemText', 'status', 'agreementVersion', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'repairId', 'userId', 'userName', 'assignedProId', 'assignedProName',
+          'categoryId', 'subcategory', 'problemText', 'discoveryMediaName',
+          'aiSummary', 'aiRecommendedCategory', 'status', 'visitCharge', 'initialEstimate',
+          'approvedEstimate', 'additionalWork', 'finalReportedPrice', 'customerConfirmedPaid',
+          'agreementVersion', 'userAgreedVersion', 'proAgreedVersion',
+          'startOtp', 'completionOtp', 'resolution', 'warrantyNote',
+          'feedback', 'complaintRef', 'timeline', 'invitedProIds', 'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && data.id == requestId
+        && data.repairId is string && data.repairId.size() >= 1 && data.repairId.size() <= 64
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120
+        && data.categoryId is string && data.categoryId.size() >= 1 && data.categoryId.size() <= 64
+        && data.problemText is string && data.problemText.size() >= 1 && data.problemText.size() <= 2000
+        && data.status is string && data.status.size() >= 1 && data.status.size() <= 48
+        && data.agreementVersion is number && data.agreementVersion >= 0 && data.agreementVersion <= 100
+        && (!('assignedProId' in data) || data.assignedProId == null || (data.assignedProId is string && data.assignedProId.size() <= 128))
+        && (!('visitCharge' in data) || (data.visitCharge is number && data.visitCharge >= 0 && data.visitCharge <= 50000))
+        && (!('initialEstimate' in data) || (data.initialEstimate is number && data.initialEstimate >= 0 && data.initialEstimate <= 500000))
+        && (!('approvedEstimate' in data) || (data.approvedEstimate is number && data.approvedEstimate >= 0 && data.approvedEstimate <= 500000))
+        && (!('finalReportedPrice' in data) || (data.finalReportedPrice is number && data.finalReportedPrice >= 0 && data.finalReportedPrice <= 500000))
+        && (!('customerConfirmedPaid' in data) || (data.customerConfirmedPaid is number && data.customerConfirmedPaid >= 0 && data.customerConfirmedPaid <= 500000))
+        && (!('additionalWork' in data) || (data.additionalWork is list && data.additionalWork.size() <= 25))
+        && (!('timeline' in data) || (data.timeline is list && data.timeline.size() <= 60))
+        && (!('invitedProIds' in data) || (data.invitedProIds is list && data.invitedProIds.size() <= 15));
+    }
+
+    function isValidAgreement(data) {
+      return data.keys().hasAll([
+          'version', 'proposedBy', 'proposedByRole', 'visitCharge', 'inspectionTerms',
+          'initialEstimate', 'expectedArrival', 'userConfirmed', 'proConfirmed', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'version', 'proposedBy', 'proposedByRole', 'visitCharge', 'inspectionTerms',
+          'initialEstimate', 'expectedArrival', 'materialPartsTerms', 'additionalRequirements',
+          'additionalConditions', 'notes', 'userConfirmed', 'proConfirmed', 'createdAt', 'updatedAt'
+        ])
+        && data.version is number && data.version >= 1 && data.version <= 100
+        && data.proposedBy == request.auth.uid
+        && data.proposedByRole in ['USER', 'SERVICE_PROFESSIONAL']
+        && data.visitCharge is number && data.visitCharge >= 0 && data.visitCharge <= 50000
+        && data.initialEstimate is number && data.initialEstimate >= 0 && data.initialEstimate <= 500000
+        && data.inspectionTerms is string && data.inspectionTerms.size() <= 1000
+        && data.expectedArrival is string && data.expectedArrival.size() <= 200
+        && data.userConfirmed is bool
+        && data.proConfirmed is bool
+        // Proposer cannot forge the counterparty's confirmation on create
+        && ((data.proposedByRole == 'USER' && data.proConfirmed == false) || (data.proposedByRole == 'SERVICE_PROFESSIONAL' && data.userConfirmed == false));
+    }
+
+    function isValidRepairCard(data, cardId) {
+      return data.keys().hasAll(['id', 'requestId', 'userId', 'proId', 'categoryId', 'resolutionStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'requestId', 'userId', 'proId', 'proName', 'proVerificationSnapshot',
+          'categoryId', 'subcategory', 'problemText', 'aiRecommendedCategory',
+          'visitCharge', 'initialEstimate', 'approvedEstimate', 'additionalWorkTotal',
+          'finalReportedPrice', 'customerConfirmedPaid', 'hasPriceDiscrepancy',
+          'beforeEvidenceSummary', 'afterEvidenceSummary', 'completionStatus',
+          'resolutionStatus', 'warrantyNote', 'feedback', 'complaintRef',
+          'timeline', 'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && data.id == cardId
+        && data.userId is string && data.userId.size() <= 128
+        && data.proId is string && data.proId.size() <= 128
+        && data.resolutionStatus in ['RESOLVED', 'PARTIALLY_RESOLVED', 'NOT_RESOLVED', 'CONCERN_RAISED']
+        && (!('timeline' in data) || (data.timeline is list && data.timeline.size() <= 60));
+    }
+
+    function isValidComplaint(data, complaintId) {
+      return data.keys().hasAll(['id', 'requestId', 'raisedBy', 'status', 'reason', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'requestId', 'repairId', 'raisedBy', 'raisedByName', 'againstProId', 'againstProName', 'status', 'reason', 'details', 'proResponse', 'adminNotes', 'createdAt', 'updatedAt'])
+        && data.id == complaintId
+        && data.status in ['OPEN', 'UNDER_REVIEW', 'PRO_RESPONDED', 'RESOLVED', 'APPEALED', 'CLOSED']
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 200
+        && (!('details' in data) || (data.details is string && data.details.size() <= 2000));
+    }
+
+    function isValidNotification(data, notificationId) {
+      return data.keys().hasAll(['id', 'recipientId', 'recipientRole', 'title', 'body', 'read', 'createdAt'])
+        && data.keys().hasOnly(['id', 'recipientId', 'recipientRole', 'title', 'body', 'refId', 'read', 'createdAt'])
+        && data.id == notificationId
+        && data.recipientId is string && data.recipientId.size() <= 128
+        && data.recipientRole in ['USER', 'SERVICE_PROFESSIONAL', 'ADMIN']
+        && data.title is string && data.title.size() <= 160
+        && data.body is string && data.body.size() <= 500
+        && data.read is bool;
+    }
+
+    function isValidAuditLog(data, logId) {
+      return data.keys().hasAll(['id', 'actorId', 'actorRole', 'action', 'targetType', 'targetId', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['id', 'actorId', 'actorRole', 'action', 'targetType', 'targetId', 'summary', 'createdAt'])
+        && data.id == logId
+        && data.actorId == request.auth.uid
+        && data.actorRole in ['USER', 'SERVICE_PROFESSIONAL', 'ADMIN']
+        && data.action is string && data.action.size() <= 120
+        && data.summary is string && data.summary.size() <= 500;
+    }
+
+    // ---- Collection Rules ----
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isEmailVerified() && isOwner(uid)
+        && isValidUserAccount(incoming(), uid)
+        && isServerTimestamp(incoming().createdAt)
+        && isServerTimestamp(incoming().updatedAt)
+        && incoming().role in ['USER', 'SERVICE_PROFESSIONAL']
+        && incoming().verificationStatus in ['Email Verified', 'Registration Incomplete', 'Documents Submitted', 'Verification Pending'];
+      allow update: if isValidId(uid) && isEmailVerified() && isValidUserAccount(incoming(), uid)
+        && isServerTimestamp(incoming().updatedAt)
+        && (
+          isAdmin() ||
+          (isOwner(uid)
+            && incoming().uid == existing().uid
+            && incoming().role == existing().role
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferredLanguage', 'photoUrl', 'updatedAt']))
+        );
+      allow delete: if isAdmin();
+
+      match /private/info {
+        allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+        allow create: if isValidId(uid) && isEmailVerified() && isOwner(uid)
+          && isValidUserPrivateInfo(incoming(), uid)
+          && isServerTimestamp(incoming().updatedAt);
+        allow update: if isValidId(uid) && isEmailVerified() && isValidUserPrivateInfo(incoming(), uid)
+          && isServerTimestamp(incoming().updatedAt)
+          && (
+            isAdmin() ||
+            (isOwner(uid) && incoming().uid == existing().uid)
+          );
+        allow delete: if isAdmin();
+      }
+    }
+
+    match /professionals/{uid} {
+      allow get: if isValidId(uid) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(uid) && isEmailVerified() && isOwner(uid)
+        && isValidProfessionalProfile(incoming(), uid)
+        && isServerTimestamp(incoming().createdAt)
+        && isServerTimestamp(incoming().updatedAt)
+        && incoming().isEligible == false
+        && incoming().verificationStatus in ['Registration Incomplete', 'Documents Submitted', 'Verification Pending'];
+      allow update: if isValidId(uid) && isEmailVerified() && isValidProfessionalProfile(incoming(), uid)
+        && isServerTimestamp(incoming().updatedAt)
+        && (
+          isAdmin() ||
+          (isOwner(uid)
+            && incoming().uid == existing().uid
+            && incoming().isEligible == existing().isEligible
+            && (
+              incoming().verificationStatus == existing().verificationStatus ||
+              (existing().isEligible == false
+                && existing().verificationStatus in ['Registration Incomplete', 'Documents Submitted', 'Reverification Required']
+                && incoming().verificationStatus in ['Documents Submitted', 'Verification Pending'])
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'photoUrl', 'primaryCategory', 'secondaryCategories', 'subcategories',
+              'skills', 'specializations', 'yearsExperience', 'description', 'serviceAreas',
+              'locality', 'visitCharge', 'availability', 'workingDays', 'workingHours', 'verificationStatus', 'updatedAt'
+            ]))
+        );
+      allow delete: if isAdmin();
+
+      match /private/verification {
+        allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+        allow create: if isValidId(uid) && isEmailVerified() && isOwner(uid)
+          && isValidProfessionalPrivateVerification(incoming(), uid)
+          && isServerTimestamp(incoming().updatedAt)
+          && (!('policeCheckStatus' in incoming()) || incoming().policeCheckStatus in ['NOT_SUBMITTED', 'SUBMITTED', 'PENDING'])
+          && (!('reviewNotes' in incoming()) || incoming().reviewNotes == '');
+        allow update: if isValidId(uid) && isEmailVerified() && isValidProfessionalPrivateVerification(incoming(), uid)
+          && isServerTimestamp(incoming().updatedAt)
+          && (
+            isAdmin() ||
+            (isOwner(uid)
+              && incoming().uid == existing().uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['legalName', 'email', 'mobile', 'residentialAddress', 'licenseRef', 'documents', 'updatedAt']))
+          );
+        allow delete: if isAdmin();
+      }
+    }
+
+    // CollectionGroup rule so an eligible professional can listen to their own invitations safely
+    match /{path=**}/invitations/{proId} {
+      allow list: if isSignedIn() && existing().proId == request.auth.uid;
+    }
+
+    match /serviceRequests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() && (
+        existing().userId == request.auth.uid ||
+        existing().assignedProId == request.auth.uid ||
+        (request.auth.uid in existing().invitedProIds) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().userId == request.auth.uid ||
+        existing().assignedProId == request.auth.uid ||
+        (request.auth.uid in existing().invitedProIds) ||
+        isAdmin()
+      );
+      allow create: if isValidId(requestId) && isEmailVerified()
+        && isValidServiceRequest(incoming(), requestId)
+        && isServerTimestamp(incoming().createdAt)
+        && isServerTimestamp(incoming().updatedAt)
+        && incoming().userId == request.auth.uid
+        && incoming().status in ['DRAFT', 'SUBMITTED', 'MATCHING', 'SENT_TO_PROVIDERS']
+        && incoming().agreementVersion == 0
+        && (!('userAgreedVersion' in incoming()) || incoming().userAgreedVersion == 0)
+        && (!('proAgreedVersion' in incoming()) || incoming().proAgreedVersion == 0)
+        && (!('assignedProId' in incoming()) || incoming().assignedProId == null);
+      allow update: if isValidId(requestId) && isEmailVerified()
+        && isValidServiceRequest(incoming(), requestId)
+        && isServerTimestamp(incoming().updatedAt)
+        && isValidBookingTransition(existing().status, incoming().status)
+        && (
+          isAdmin() ||
+          (!isTerminalRequestStatus(existing().status) && (
+            // Customer allowed updates (cannot spoof pro confirmation or assign arbitrary pro)
+            (existing().userId == request.auth.uid
+              && incoming().userId == existing().userId
+              && incoming().assignedProId == existing().assignedProId
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'visitCharge', 'initialEstimate', 'agreementVersion', 'userAgreedVersion',
+                'proAgreedVersion', 'approvedEstimate', 'additionalWork', 'customerConfirmedPaid',
+                'resolution', 'feedback', 'complaintRef', 'startOtp', 'completionOtp',
+                'timeline', 'updatedAt'
+              ])
+              && (incoming().status != 'CONFIRMED' || (
+                incoming().userAgreedVersion == incoming().agreementVersion &&
+                existing().proAgreedVersion == incoming().agreementVersion &&
+                incoming().agreementVersion > 0
+              ))
+              // If user proposes a new version, proAgreedVersion must reset to 0
+              && (incoming().agreementVersion == existing().agreementVersion || (
+                incoming().agreementVersion == existing().agreementVersion + 1 &&
+                incoming().proAgreedVersion == 0
+              ))) ||
+            // Atomic first-eligible-provider provisional acceptance
+            (existing().assignedProId == null
+              && existing().status == 'SENT_TO_PROVIDERS'
+              && incoming().assignedProId == request.auth.uid
+              && incoming().status in ['PROVISIONALLY_ACCEPTED', 'MUTUAL_AGREEMENT_PENDING']
+              && incoming().agreementVersion in [0, 1]
+              && (!('userAgreedVersion' in incoming()) || incoming().userAgreedVersion == 0)
+              && isEligibleProfessional(request.auth.uid)
+              && exists(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid))
+              && get(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid)).data.status == 'PENDING'
+              && getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid)).data.status == 'ACCEPTED'
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'assignedProId', 'assignedProName', 'status', 'visitCharge',
+                'agreementVersion', 'userAgreedVersion', 'proAgreedVersion', 'timeline', 'updatedAt'
+              ])) ||
+            // Assigned professional updates (cannot mark user resolution or confirm unilaterally)
+            (existing().assignedProId == request.auth.uid
+              && incoming().assignedProId == existing().assignedProId
+              && incoming().userId == existing().userId
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'visitCharge', 'initialEstimate', 'additionalWork', 'finalReportedPrice',
+                'agreementVersion', 'userAgreedVersion', 'proAgreedVersion',
+                'startOtp', 'completionOtp', 'warrantyNote', 'timeline', 'updatedAt'
+              ])
+              && !(incoming().status in ['USER_CONFIRMED_RESOLVED', 'PARTIALLY_RESOLVED'])
+              && (incoming().status != 'CONFIRMED' || (
+                incoming().proAgreedVersion == incoming().agreementVersion &&
+                existing().userAgreedVersion == incoming().agreementVersion &&
+                incoming().agreementVersion > 0
+              ))
+              // If pro proposes a new version, userAgreedVersion must reset to 0
+              && (incoming().agreementVersion == existing().agreementVersion || (
+                incoming().agreementVersion == existing().agreementVersion + 1 &&
+                incoming().userAgreedVersion == 0
+              )))
+          ))
+        );
+      allow delete: if isAdmin();
+
+      // Exact customer address: strictly isolated & revealed only after CONFIRMED
+      match /private/address {
+        allow get: if isValidId(requestId) && isSignedIn() && (
+          get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
+          isAdmin() ||
+          (
+            get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid &&
+            isConfirmedStatus(get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.status)
+          )
+        );
+        allow create, update: if isValidId(requestId) && isEmailVerified()
+          && (
+            get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
+            isAdmin()
+          )
+          && incoming().keys().hasAll(['fullAddress', 'updatedAt'])
+          && incoming().keys().hasOnly(['fullAddress', 'landmark', 'contactPhone', 'updatedAt'])
+          && incoming().fullAddress is string && incoming().fullAddress.size() >= 3 && incoming().fullAddress.size() <= 500
+          && isServerTimestamp(incoming().updatedAt);
+        allow delete: if isValidId(requestId) && (
+          get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
+          isAdmin()
+        );
+      }
+
+      match /invitations/{proId} {
+        allow get: if isValidId(requestId) && isValidId(proId) && isSignedIn() && (
+          request.auth.uid == proId ||
+          existing().userId == request.auth.uid ||
+          isAdmin()
+        );
+        allow list: if isSignedIn() && (
+          existing().proId == request.auth.uid ||
+          existing().userId == request.auth.uid ||
+          isAdmin()
+        );
+        allow create: if isValidId(requestId) && isValidId(proId) && isEmailVerified()
+          && incoming().keys().hasAll(['proId', 'requestId', 'userId', 'proName', 'visitCharge', 'status', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['proId', 'requestId', 'userId', 'proName', 'visitCharge', 'status', 'createdAt', 'updatedAt'])
+          && incoming().proId == proId
+          && incoming().requestId == requestId
+          && incoming().userId == request.auth.uid
+          && incoming().status == 'PENDING'
+          && getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid
+          && (proId in getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)).data.invitedProIds)
+          && isServerTimestamp(incoming().createdAt)
+          && isServerTimestamp(incoming().updatedAt);
+        allow update: if isValidId(requestId) && isValidId(proId) && isEmailVerified()
+          && isServerTimestamp(incoming().updatedAt)
+          && existing().status == 'PENDING'
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'respondedAt', 'updatedAt'])
+          && incoming().status in ['ACCEPTED', 'REJECTED', 'CLOSED_OTHER_ACCEPTED', 'CANCELLED']
+          && (
+            (request.auth.uid == proId && incoming().status in ['ACCEPTED', 'REJECTED']) ||
+            (existing().userId == request.auth.uid && incoming().status in ['CANCELLED', 'CLOSED_OTHER_ACCEPTED']) ||
+            isAdmin() ||
+            (getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid
+              && incoming().status == 'CLOSED_OTHER_ACCEPTED')
+          );
+        allow delete: if isAdmin();
+      }
+
+      match /messages/{messageId} {
+        allow list, get: if isSignedIn() && (
+          get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
+          get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid ||
+          isAdmin()
+        );
+        allow create: if isValidId(requestId) && isValidId(messageId) && isEmailVerified()
+          && isServerTimestamp(incoming().createdAt)
+          && incoming().keys().hasAll(['id', 'senderId', 'senderName', 'senderRole', 'body', 'createdAt'])
+          && incoming().keys().hasOnly(['id', 'senderId', 'senderName', 'senderRole', 'body', 'createdAt'])
+          && incoming().id == messageId
+          && incoming().body is string && incoming().body.size() >= 1 && incoming().body.size() <= 1500
+          && (
+            (incoming().senderRole == 'SYSTEM' && incoming().senderId == 'system') ||
+            (incoming().senderRole == 'USER' && incoming().senderId == request.auth.uid
+              && getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid) ||
+            (incoming().senderRole == 'SERVICE_PROFESSIONAL' && incoming().senderId == request.auth.uid
+              && getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid)
+          )
+          && (
+            getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
+            getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid
+          );
+        allow update, delete: if false;
+      }
+
+      match /agreements/{version} {
+        allow list, get: if isSignedIn() && (
+          get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
+          get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid ||
+          isAdmin()
+        );
+        allow create: if isValidId(requestId) && isValidId(version) && isEmailVerified()
+          && isValidAgreement(incoming())
+          && isServerTimestamp(incoming().createdAt)
+          && isServerTimestamp(incoming().updatedAt)
+          && (
+            getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
+            getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid
+          );
+        allow update: if isValidId(requestId) && isValidId(version) && isEmailVerified()
+          && isServerTimestamp(incoming().updatedAt)
+          && (
+            isAdmin() ||
+            (existing().version == get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.agreementVersion
+              && (
+                (get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid
+                  && incoming().userConfirmed == true
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['userConfirmed', 'updatedAt'])) ||
+                (get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid
+                  && incoming().proConfirmed == true
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['proConfirmed', 'updatedAt']))
+              ))
+          );
+        allow delete: if false;
+      }
+
+      match /evidence/{evidenceId} {
+        allow list, get: if isSignedIn() && (
+          get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
+          get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid ||
+          isAdmin()
+        );
+        allow create: if isValidId(requestId) && isValidId(evidenceId) && isEmailVerified()
+          && isServerTimestamp(incoming().createdAt)
+          && incoming().keys().hasAll(['id', 'repairId', 'stage', 'uploaderId', 'mediaType', 'storageProvider', 'createdAt'])
+          && incoming().keys().hasOnly(['id', 'repairId', 'stage', 'uploaderId', 'mediaType', 'fileName', 'storageProvider', 'url', 'durationSec', 'skippedReason', 'createdAt'])
+          && incoming().id == evidenceId
+          && incoming().uploaderId == request.auth.uid
+          && incoming().stage in ['BEFORE', 'AFTER']
+          && (
+            get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
+            get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid
+          );
+        allow update, delete: if isAdmin();
+      }
+    }
+
+    match /repairCards/{cardId} {
+      allow get: if isValidId(cardId) && isSignedIn() && (
+        existing().userId == request.auth.uid ||
+        existing().proId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().userId == request.auth.uid ||
+        existing().proId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isValidId(cardId) && isEmailVerified()
+        && isValidRepairCard(incoming(), cardId)
+        && isServerTimestamp(incoming().createdAt)
+        && isServerTimestamp(incoming().updatedAt)
+        && (incoming().userId == request.auth.uid || isAdmin());
+      allow update: if isValidId(cardId) && isEmailVerified()
+        && isValidRepairCard(incoming(), cardId)
+        && isServerTimestamp(incoming().updatedAt)
+        && (
+          isAdmin() ||
+          (existing().userId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['resolutionStatus', 'feedback', 'complaintRef', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    match /complaints/{complaintId} {
+      allow get: if isValidId(complaintId) && isSignedIn() && (
+        existing().raisedBy == request.auth.uid ||
+        existing().againstProId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().raisedBy == request.auth.uid ||
+        existing().againstProId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isValidId(complaintId) && isEmailVerified()
+        && isValidComplaint(incoming(), complaintId)
+        && isServerTimestamp(incoming().createdAt)
+        && isServerTimestamp(incoming().updatedAt)
+        && incoming().raisedBy == request.auth.uid
+        && incoming().status == 'OPEN'
+        && !('adminNotes' in incoming())
+        && !('proResponse' in incoming());
+      allow update: if isValidId(complaintId) && isEmailVerified()
+        && isValidComplaint(incoming(), complaintId)
+        && isServerTimestamp(incoming().updatedAt)
+        && (
+          isAdmin() ||
+          (existing().againstProId == request.auth.uid
+            && existing().status in ['OPEN', 'UNDER_REVIEW']
+            && incoming().status == 'PRO_RESPONDED'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['proResponse', 'status', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isSignedIn() && (existing().recipientId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().recipientId == request.auth.uid || isAdmin());
+      allow create: if isValidId(notificationId) && isEmailVerified()
+        && isValidNotification(incoming(), notificationId)
+        && incoming().read == false
+        && (incoming().recipientRole != 'ADMIN' || isAdmin())
+        && isServerTimestamp(incoming().createdAt);
+      allow update: if isValidId(notificationId) && isEmailVerified()
+        && existing().recipientId == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isAdmin();
+    }
+
+    match /auditLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(logId) && isEmailVerified()
+        && isValidAuditLog(incoming(), logId)
+        && (incoming().actorRole != 'ADMIN' || isAdmin())
+        && isServerTimestamp(incoming().createdAt);
+      allow update, delete: if false;
+    }
+  }
+}

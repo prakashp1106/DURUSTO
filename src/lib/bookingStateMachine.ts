@@ -1,0 +1,140 @@
+import type { BookingStatus } from '../types';
+
+export const BOOKING_STATUS_ORDER: BookingStatus[] = [
+  'DRAFT',
+  'SUBMITTED',
+  'MATCHING',
+  'SENT_TO_PROVIDERS',
+  'PROVISIONALLY_ACCEPTED',
+  'CHAT_OPEN',
+  'MUTUAL_AGREEMENT_PENDING',
+  'CONFIRMED',
+  'PROVIDER_ARRIVED',
+  'START_OTP_VERIFIED',
+  'BEFORE_EVIDENCE_PENDING',
+  'INSPECTION',
+  'ESTIMATE_PENDING',
+  'ESTIMATE_APPROVED',
+  'IN_PROGRESS',
+  'AFTER_EVIDENCE_PENDING',
+  'COMPLETION_PENDING',
+  'COMPLETED_PROVIDER_REPORTED',
+  'USER_CONFIRMED_RESOLVED',
+  'PARTIALLY_RESOLVED',
+  'DISPUTED',
+  'CANCELLED',
+  'REOPENED',
+  'CLOSED',
+];
+
+export const ALLOWED_TRANSITIONS: Record<BookingStatus, BookingStatus[]> = {
+  DRAFT: ['SUBMITTED', 'CANCELLED'],
+  SUBMITTED: ['MATCHING', 'CANCELLED'],
+  MATCHING: ['SENT_TO_PROVIDERS', 'CANCELLED'],
+  SENT_TO_PROVIDERS: ['PROVISIONALLY_ACCEPTED', 'CANCELLED'],
+  PROVISIONALLY_ACCEPTED: ['CHAT_OPEN', 'MUTUAL_AGREEMENT_PENDING', 'SENT_TO_PROVIDERS', 'CANCELLED'],
+  CHAT_OPEN: ['MUTUAL_AGREEMENT_PENDING', 'CANCELLED', 'SENT_TO_PROVIDERS'],
+  MUTUAL_AGREEMENT_PENDING: ['CONFIRMED', 'CHAT_OPEN', 'CANCELLED', 'SENT_TO_PROVIDERS'],
+  CONFIRMED: ['PROVIDER_ARRIVED', 'CANCELLED', 'DISPUTED'],
+  PROVIDER_ARRIVED: ['START_OTP_VERIFIED', 'BEFORE_EVIDENCE_PENDING', 'CANCELLED', 'DISPUTED'],
+  START_OTP_VERIFIED: ['BEFORE_EVIDENCE_PENDING', 'DISPUTED'],
+  BEFORE_EVIDENCE_PENDING: ['INSPECTION', 'DISPUTED'],
+  INSPECTION: ['ESTIMATE_PENDING', 'CANCELLED', 'DISPUTED'],
+  ESTIMATE_PENDING: ['ESTIMATE_APPROVED', 'INSPECTION', 'CANCELLED', 'DISPUTED'],
+  ESTIMATE_APPROVED: ['IN_PROGRESS', 'ESTIMATE_PENDING', 'DISPUTED'],
+  IN_PROGRESS: ['AFTER_EVIDENCE_PENDING', 'COMPLETION_PENDING', 'ESTIMATE_PENDING', 'DISPUTED'],
+  AFTER_EVIDENCE_PENDING: ['COMPLETION_PENDING', 'DISPUTED'],
+  COMPLETION_PENDING: ['COMPLETED_PROVIDER_REPORTED', 'DISPUTED'],
+  COMPLETED_PROVIDER_REPORTED: ['USER_CONFIRMED_RESOLVED', 'PARTIALLY_RESOLVED', 'DISPUTED', 'REOPENED'],
+  USER_CONFIRMED_RESOLVED: ['CLOSED', 'REOPENED', 'DISPUTED'],
+  PARTIALLY_RESOLVED: ['REOPENED', 'DISPUTED', 'CLOSED'],
+  DISPUTED: ['REOPENED', 'CLOSED'],
+  CANCELLED: ['CLOSED'],
+  REOPENED: ['INSPECTION', 'IN_PROGRESS', 'DISPUTED', 'CLOSED'],
+  CLOSED: [],
+};
+
+export const ADDRESS_VISIBLE_STATUSES: ReadonlySet<BookingStatus> = new Set([
+  'CONFIRMED',
+  'PROVIDER_ARRIVED',
+  'START_OTP_VERIFIED',
+  'BEFORE_EVIDENCE_PENDING',
+  'INSPECTION',
+  'ESTIMATE_PENDING',
+  'ESTIMATE_APPROVED',
+  'IN_PROGRESS',
+  'AFTER_EVIDENCE_PENDING',
+  'COMPLETION_PENDING',
+  'COMPLETED_PROVIDER_REPORTED',
+  'USER_CONFIRMED_RESOLVED',
+  'PARTIALLY_RESOLVED',
+  'DISPUTED',
+  'REOPENED',
+]);
+
+export function canTransition(from: BookingStatus, to: BookingStatus): boolean {
+  return ALLOWED_TRANSITIONS[from]?.includes(to) ?? false;
+}
+
+export function canRevealExactAddress(status: BookingStatus, isAssignedPro: boolean, isOwnerOrAdmin: boolean): boolean {
+  if (isOwnerOrAdmin) return true;
+  if (!isAssignedPro) return false;
+  return ADDRESS_VISIBLE_STATUSES.has(status);
+}
+
+export function getStatusLabel(status: BookingStatus): string {
+  const map: Record<BookingStatus, string> = {
+    DRAFT: 'Draft',
+    SUBMITTED: 'Submitted',
+    MATCHING: 'Matching professionals',
+    SENT_TO_PROVIDERS: 'Sent to selected professionals',
+    PROVISIONALLY_ACCEPTED: 'Provisionally accepted',
+    CHAT_OPEN: 'Private conversation open',
+    MUTUAL_AGREEMENT_PENDING: 'Mutual agreement pending',
+    CONFIRMED: 'Booking confirmed',
+    PROVIDER_ARRIVED: 'Professional arrived',
+    START_OTP_VERIFIED: 'Start OTP verified',
+    BEFORE_EVIDENCE_PENDING: 'Before-service evidence pending',
+    INSPECTION: 'On-site inspection',
+    ESTIMATE_PENDING: 'Estimate awaiting approval',
+    ESTIMATE_APPROVED: 'Estimate approved',
+    IN_PROGRESS: 'Work in progress',
+    AFTER_EVIDENCE_PENDING: 'After-service evidence pending',
+    COMPLETION_PENDING: 'Completion OTP pending',
+    COMPLETED_PROVIDER_REPORTED: 'Reported complete by professional',
+    USER_CONFIRMED_RESOLVED: 'Confirmed resolved by customer',
+    PARTIALLY_RESOLVED: 'Partially resolved',
+    DISPUTED: 'Under dispute review',
+    CANCELLED: 'Cancelled',
+    REOPENED: 'Reopened',
+    CLOSED: 'Closed',
+  };
+  return map[status];
+}
+
+export function getProgressPercent(status: BookingStatus): number {
+  const milestones: Partial<Record<BookingStatus, number>> = {
+    DRAFT: 4,
+    SUBMITTED: 10,
+    MATCHING: 14,
+    SENT_TO_PROVIDERS: 20,
+    PROVISIONALLY_ACCEPTED: 32,
+    CHAT_OPEN: 40,
+    MUTUAL_AGREEMENT_PENDING: 48,
+    CONFIRMED: 56,
+    PROVIDER_ARRIVED: 62,
+    START_OTP_VERIFIED: 68,
+    BEFORE_EVIDENCE_PENDING: 72,
+    INSPECTION: 76,
+    ESTIMATE_PENDING: 80,
+    ESTIMATE_APPROVED: 84,
+    IN_PROGRESS: 88,
+    AFTER_EVIDENCE_PENDING: 92,
+    COMPLETION_PENDING: 95,
+    COMPLETED_PROVIDER_REPORTED: 97,
+    USER_CONFIRMED_RESOLVED: 100,
+    PARTIALLY_RESOLVED: 100,
+    CLOSED: 100,
+  };
+  return milestones[status] ?? 0;
+}

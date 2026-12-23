@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>DURUSTO</title>
+<meta name="claude:search" content="A demo home-services website prototype. Pick a language, describe a repair or service problem, choose sample professionals and click through booking to a repair card. Large, simple cards in teal and yellow.">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;600;800&family=Noto+Sans+Bengali:wght@400;700&family=Noto+Sans+Devanagari:wght@400;700&family=Noto+Sans+Gujarati:wght@400;700&family=Noto+Sans+Gurmukhi:wght@400;700&family=Noto+Sans+Kannada:wght@400;700&family=Noto+Sans+Malayalam:wght@400;700&family=Noto+Sans+Tamil:wght@400;700&family=Noto+Sans+Telugu:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#eef4f2;--card:#fff;--ink:#0c3234;--mute:#52696a;--line:#c9d9d6;--brand:#0f5c5a;--on:#fff;--hi:#ffc233}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#081c1d;--card:#10292a;--ink:#eaf5f3;--mute:#a3bcba;--line:#28494a;--brand:#5ccfc3;--on:#052020}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#081c1d;--card:#10292a;--ink:#eaf5f3;--mute:#a3bcba;--line:#28494a;--brand:#5ccfc3;--on:#052020}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.55 "Noto Sans","Noto Sans Devanagari","Noto Sans Bengali","Noto Sans Tamil","Noto Sans Telugu","Noto Sans Gujarati","Noto Sans Kannada","Noto Sans Malayalam","Noto Sans Gurmukhi",sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+header,main{max-width:620px;margin:auto;padding:14px 16px}
+header{display:flex;gap:8px;align-items:center}
+header b{flex:1;font-size:1.3rem;font-weight:800;color:var(--brand)}
+h1{font-size:1.7rem;line-height:1.3;margin:12px 0}
+p{color:var(--mute);margin:6px 0 14px}
+button,input,textarea{font:inherit;color:inherit;border-radius:12px;border:2px solid var(--line);background:var(--card);padding:12px 14px;min-height:52px}
+button{cursor:pointer;font-weight:600}
+button:hover{border-color:var(--brand)}
+:focus-visible{outline:3px solid var(--hi);outline-offset:2px}
+input,textarea{width:100%;margin:6px 0}
+.main{width:100%;background:var(--brand);border-color:var(--brand);color:var(--on);margin-top:12px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.on{border-color:var(--brand);box-shadow:inset 0 0 0 2px var(--brand)}
+.box{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin:10px 0}
+.pro{display:block;width:100%;text-align:left;margin:10px 0}
+.ticket{border-top:8px solid var(--hi);border-bottom:3px dashed var(--line);overflow-wrap:anywhere}
+.row{display:flex;justify-content:space-between;gap:12px;padding:5px 0}
+.msg{background:var(--bg);border-radius:12px;padding:10px 12px;margin:8px 0;overflow-wrap:anywhere}
+.bar{height:6px;background:var(--line);border-radius:6px}.bar i{display:block;height:6px;background:var(--hi);border-radius:6px}
+.demo{font-size:.85rem;text-align:center;margin-top:20px}
+.err{border-color:#d9480f}
+input[type=file]{font-size:.85rem;padding:8px;min-width:0}
+#in+.grid{grid-template-columns:1fr}
+
+/* premium layer */
+:root{--shadow:0 1px 2px #0c32340f,0 10px 28px -14px #0c323440}
+body{font-size:17px;-webkit-tap-highlight-color:transparent}
+header{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line)}
+header b{letter-spacing:.04em}
+header button{min-height:44px;width:48px;padding:0;border-radius:50%}
+main{padding-bottom:40px}
+h1{font-size:clamp(1.8rem,8vw,2.4rem);font-weight:800;letter-spacing:-.02em;line-height:1.2;margin:22px 0 8px}
+h3{margin:28px 0 12px}
+button,.box,input,textarea{transition:transform .12s,border-color .15s,box-shadow .15s}
+button,.grid .box{border-width:1px;border-radius:18px;box-shadow:var(--shadow)}
+button:active,.grid .box:active{transform:scale(.97)}
+textarea{border-radius:22px;padding:18px;box-shadow:var(--shadow);resize:none}
+textarea:focus{border-color:var(--brand);outline:4px solid #5ccfc340}
+.main{min-height:58px;font-size:1.1rem;border-radius:999px;margin-top:16px}
+#in+.grid{grid-template-columns:1fr 1fr;margin-top:8px}
+#in+.grid>*{margin:0;display:flex;align-items:center;justify-content:center;gap:6px;text-align:center;min-height:72px;padding:10px;font-weight:600;cursor:pointer}
+#media{position:absolute;opacity:0;width:1px;height:1px;min-height:0}
+label:focus-within{outline:3px solid var(--hi)}
+.grid[style]{grid-template-columns:repeat(3,1fr)}
+.grid[style] button{font-size:.82rem;line-height:1.3;padding:14px 4px;min-height:104px;overflow-wrap:anywhere}
+.grid[style] button::first-line{font-size:1.9rem;line-height:1.6}
+.pro{padding:16px;line-height:1.6}
+img,video{border-radius:18px;margin-top:10px}
+.box{border-radius:22px;box-shadow:var(--shadow)}
+.ticket{border-top:8px solid var(--hi)}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header><b>DURUSTO</b><button id="home" aria-label="Home">🏠</button><button id="lang" aria-label="Language">🌐</button></header>
+<main id="app"></main>
+<script>
+const L={
+en:["English","Repairs backed by records, not just ratings","What needs repair?","Plumber","Electrician","Describe your problem","Find professionals","Choose one or more","Visit charge","Send request","accepted your request","I can arrive in 30 minutes","Estimate","Agree","Reject","Your address","Continue","Start OTP","Video before repair (30 sec)","Video after repair (30 sec)","Unsafe to record? Skip","Completion OTP","Is the problem solved?","Yes","Partly","No","Repair Card","Amount paid (₹)","Cancel request","Demo only: sample data, no real booking","Documents checked","Send","Video"],
+hi:["हिन्दी","सिर्फ़ रेटिंग नहीं, रिकॉर्ड वाली मरम्मत","क्या ठीक करवाना है?","प्लंबर","इलेक्ट्रीशियन","अपनी समस्या लिखें","कारीगर खोजें","एक या ज़्यादा चुनें","विज़िट शुल्क","अनुरोध भेजें","ने आपका अनुरोध स्वीकार किया","मैं 30 मिनट में आ सकता हूँ","अनुमानित खर्च","सहमत","अस्वीकार","आपका पता","आगे बढ़ें","शुरू करने का OTP","मरम्मत से पहले का वीडियो (30 सेकंड)","मरम्मत के बाद का वीडियो (30 सेकंड)","रिकॉर्ड करना असुरक्षित? छोड़ें","काम पूरा होने का OTP","क्या समस्या हल हुई?","हाँ","थोड़ी","नहीं","रिपेयर कार्ड","दी गई रकम (₹)","अनुरोध रद्द करें","सिर्फ़ डेमो: नमूना डेटा, असली बुकिंग नहीं","दस्तावेज़ जाँचे गए","भेजें","वीडियो"],
+mr:["मराठी","फक्त रेटिंग नाही, नोंदी असलेली दुरुस्ती","काय दुरुस्त करायचे आहे?","प्लंबर","इलेक्ट्रीशियन","तुमची समस्या लिहा","कारागीर शोधा","एक किंवा अधिक निवडा","भेट शुल्क","विनंती पाठवा","यांनी तुमची विनंती स्वीकारली","मी 30 मिनिटांत येऊ शकतो","अंदाजे खर्च","मान्य","नाकारा","तुमचा पत्ता","पुढे जा","सुरू करण्याचा OTP","दुरुस्तीपूर्वीचा व्हिडिओ (30 सेकंद)","दुरुस्तीनंतरचा व्हिडिओ (30 सेकंद)","रेकॉर्ड करणे धोक्याचे? वगळा","काम पूर्ण OTP","समस्या सुटली का?","हो","अंशतः","नाही","रिपेअर कार्ड","दिलेली रक्कम (₹)","विनंती रद्द करा","फक्त डेमो: नमुना डेटा, खरे बुकिंग नाही","कागदपत्रे तपासली","पाठवा","व्हिडिओ"],
+bn:["বাংলা","শুধু রেটিং নয়, রেকর্ডসহ মেরামত","কী মেরামত দরকার?","প্লাম্বার","ইলেকট্রিশিয়ান","আপনার সমস্যা লিখুন","কারিগর খুঁজুন","এক বা একাধিক বাছুন","ভিজিট চার্জ","অনুরোধ পাঠান","আপনার অনুরোধ গ্রহণ করেছেন","আমি ৩০ মিনিটে আসতে পারি","আনুমানিক খরচ","রাজি","বাতিল","আপনার ঠিকানা","এগিয়ে যান","শুরুর OTP","মেরামতের আগের ভিডিও (৩০ সেকেন্ড)","মেরামতের পরের ভিডিও (৩০ সেকেন্ড)","রেকর্ড করা ঝুঁকির? বাদ দিন","কাজ শেষের OTP","সমস্যা মিটেছে?","হ্যাঁ","কিছুটা","না","রিপেয়ার কার্ড","দেওয়া টাকা (₹)","অনুরোধ বাতিল করুন","শুধু ডেমো: নমুনা তথ্য, আসল বুকিং নয়","নথি যাচাই করা","পাঠান","ভিডিও"],
+ta:["தமிழ்","மதிப்பீடு மட்டுமல்ல, பதிவுகளுடன் பழுதுபார்ப்பு","எதைச் சரிசெய்ய வேண்டும்?","பிளம்பர்","எலக்ட்ரீஷியன்","உங்கள் பிரச்சனையை எழுதுங்கள்","பணியாளரைத் தேடு","ஒன்று அல்லது பலரைத் தேர்வுசெய்க","வருகைக் கட்டணம்","கோரிக்கை அனுப்பு","உங்கள் கோரிக்கையை ஏற்றார்","30 நிமிடத்தில் வர முடியும்","மதிப்பிட்ட செலவு","ஒப்புக்கொள்","மறு","உங்கள் முகவரி","தொடரவும்","தொடக்க OTP","பழுதுக்கு முன் வீடியோ (30 விநாடி)","பழுதுக்குப் பின் வீடியோ (30 விநாடி)","பதிவு ஆபத்தா? தவிர்","பணி முடிவு OTP","பிரச்சனை தீர்ந்ததா?","ஆம்","ஓரளவு","இல்லை","பழுது அட்டை","செலுத்திய தொகை (₹)","கோரிக்கையை ரத்துசெய்","டெமோ மட்டும்: மாதிரித் தரவு, உண்மையான முன்பதிவு அல்ல","ஆவணங்கள் சரிபார்க்கப்பட்டன","அனுப்பு","வீடியோ"],
+te:["తెలుగు","రేటింగ్ మాత్రమే కాదు, రికార్డులతో మరమ్మతు","ఏది బాగుచేయాలి?","ప్లంబర్","ఎలక్ట్రీషియన్","మీ సమస్యను రాయండి","పనివారిని వెతకండి","ఒకరు లేదా ఎక్కువ మందిని ఎంచుకోండి","విజిట్ ఛార్జీ","అభ్యర్థన పంపండి","మీ అభ్యర్థనను అంగీకరించారు","30 నిమిషాల్లో రాగలను","అంచనా ఖర్చు","అంగీకరిస్తున్నాను","తిరస్కరించు","మీ చిరునామా","కొనసాగించు","ప్రారంభ OTP","మరమ్మతుకు ముందు వీడియో (30 సెకన్లు)","మరమ్మతు తర్వాత వీడియో (30 సెకన్లు)","రికార్డ్ ప్రమాదమా? దాటవేయి","పని పూర్తి OTP","సమస్య తీరిందా?","అవును","కొంత","లేదు","రిపేర్ కార్డ్","చెల్లించిన మొత్తం (₹)","అభ్యర్థన రద్దు","డెమో మాత్రమే: నమూనా డేటా, నిజమైన బుకింగ్ కాదు","పత్రాలు తనిఖీ అయ్యాయి","పంపు","వీడియో"],
+gu:["ગુજરાતી","માત્ર રેટિંગ નહીં, રેકોર્ડ સાથે રિપેર","શું રિપેર કરવું છે?","પ્લમ્બર","ઇલેક્ટ્રિશિયન","તમારી સમસ્યા લખો","કારીગર શોધો","એક કે વધુ પસંદ કરો","વિઝિટ ચાર્જ","વિનંતી મોકલો","એ તમારી વિનંતી સ્વીકારી","હું 30 મિનિટમાં આવી શકું","અંદાજિત ખર્ચ","સંમત","નકારો","તમારું સરનામું","આગળ વધો","શરૂઆત OTP","રિપેર પહેલાંનો વીડિયો (30 સેકન્ડ)","રિપેર પછીનો વીડિયો (30 સેકન્ડ)","રેકોર્ડ કરવું જોખમી? છોડો","કામ પૂર્ણ OTP","સમસ્યા ઉકેલાઈ?","હા","થોડી","ના","રિપેર કાર્ડ","ચૂકવેલી રકમ (₹)","વિનંતી રદ કરો","ફક્ત ડેમો: નમૂના ડેટા, સાચું બુકિંગ નથી","દસ્તાવેજ તપાસ્યા","મોકલો","વીડિયો"],
+kn:["ಕನ್ನಡ","ರೇಟಿಂಗ್ ಮಾತ್ರವಲ್ಲ, ದಾಖಲೆಯೊಂದಿಗೆ ದುರಸ್ತಿ","ಏನು ದುರಸ್ತಿ ಆಗಬೇಕು?","ಪ್ಲಂಬರ್","ಎಲೆಕ್ಟ್ರಿಷಿಯನ್","ನಿಮ್ಮ ಸಮಸ್ಯೆ ಬರೆಯಿರಿ","ಕೆಲಸಗಾರರನ್ನು ಹುಡುಕಿ","ಒಬ್ಬರು ಅಥವಾ ಹೆಚ್ಚು ಆಯ್ಕೆಮಾಡಿ","ಭೇಟಿ ಶುಲ್ಕ","ವಿನಂತಿ ಕಳುಹಿಸಿ","ನಿಮ್ಮ ವಿನಂತಿ ಒಪ್ಪಿದ್ದಾರೆ","30 ನಿಮಿಷದಲ್ಲಿ ಬರಬಲ್ಲೆ","ಅಂದಾಜು ವೆಚ್ಚ","ಒಪ್ಪಿಗೆ","ತಿರಸ್ಕರಿಸಿ","ನಿಮ್ಮ ವಿಳಾಸ","ಮುಂದುವರಿಸಿ","ಆರಂಭ OTP","ದುರಸ್ತಿ ಮೊದಲಿನ ವೀಡಿಯೊ (30 ಸೆಕೆಂಡ್)","ದುರಸ್ತಿ ನಂತರದ ವೀಡಿಯೊ (30 ಸೆಕೆಂಡ್)","ರೆಕಾರ್ಡ್ ಅಪಾಯವೇ? ಬಿಟ್ಟುಬಿಡಿ","ಕೆಲಸ ಮುಗಿದ OTP","ಸಮಸ್ಯೆ ಬಗೆಹರಿದಿದೆಯೇ?","ಹೌದು","ಭಾಗಶಃ","ಇಲ್ಲ","ರಿಪೇರಿ ಕಾರ್ಡ್","ಪಾವತಿಸಿದ ಹಣ (₹)","ವಿನಂತಿ ರದ್ದುಮಾಡಿ","ಡೆಮೊ ಮಾತ್ರ: ಮಾದರಿ ಡೇಟಾ, ನಿಜವಾದ ಬುಕಿಂಗ್ ಅಲ್ಲ","ದಾಖಲೆ ಪರಿಶೀಲಿಸಲಾಗಿದೆ","ಕಳುಹಿಸಿ","ವೀಡಿಯೊ"],
+ml:["മലയാളം","റേറ്റിംഗ് മാത്രമല്ല, രേഖകളോടെ റിപ്പയർ","എന്താണ് ശരിയാക്കേണ്ടത്?","പ്ലംബർ","ഇലക്ട്രീഷ്യൻ","നിങ്ങളുടെ പ്രശ്നം എഴുതൂ","തൊഴിലാളിയെ കണ്ടെത്തൂ","ഒന്നോ അതിലധികമോ തിരഞ്ഞെടുക്കൂ","സന്ദർശന ഫീസ്","അഭ്യർത്ഥന അയയ്ക്കൂ","നിങ്ങളുടെ അഭ്യർത്ഥന സ്വീകരിച്ചു","30 മിനിറ്റിൽ വരാം","ഏകദേശ ചെലവ്","സമ്മതം","നിരസിക്കുക","നിങ്ങളുടെ വിലാസം","തുടരുക","തുടക്ക OTP","റിപ്പയറിന് മുമ്പുള്ള വീഡിയോ (30 സെക്കൻഡ്)","റിപ്പയറിന് ശേഷമുള്ള വീഡിയോ (30 സെക്കൻഡ്)","റെക്കോർഡ് അപകടമോ? ഒഴിവാക്കൂ","പണി തീർന്ന OTP","പ്രശ്നം പരിഹരിച്ചോ?","അതെ","ഭാഗികം","ഇല്ല","റിപ്പയർ കാർഡ്","നൽകിയ തുക (₹)","അഭ്യർത്ഥന റദ്ദാക്കൂ","ഡെമോ മാത്രം: സാമ്പിൾ ഡാറ്റ, യഥാർത്ഥ ബുക്കിംഗ് അല്ല","രേഖകൾ പരിശോധിച്ചു","അയയ്ക്കൂ","വീഡിയോ"],
+pa:["ਪੰਜਾਬੀ","ਸਿਰਫ਼ ਰੇਟਿੰਗ ਨਹੀਂ, ਰਿਕਾਰਡ ਵਾਲੀ ਮੁਰੰਮਤ","ਕੀ ਠੀਕ ਕਰਵਾਉਣਾ ਹੈ?","ਪਲੰਬਰ","ਇਲੈਕਟ੍ਰੀਸ਼ੀਅਨ","ਆਪਣੀ ਸਮੱਸਿਆ ਲਿਖੋ","ਕਾਰੀਗਰ ਲੱਭੋ","ਇੱਕ ਜਾਂ ਵੱਧ ਚੁਣੋ","ਵਿਜ਼ਿਟ ਫ਼ੀਸ","ਬੇਨਤੀ ਭੇਜੋ","ਨੇ ਤੁਹਾਡੀ ਬੇਨਤੀ ਮੰਨ ਲਈ","ਮੈਂ 30 ਮਿੰਟ ਵਿੱਚ ਆ ਸਕਦਾ ਹਾਂ","ਅੰਦਾਜ਼ਨ ਖਰਚ","ਸਹਿਮਤ","ਨਾਮਨਜ਼ੂਰ","ਤੁਹਾਡਾ ਪਤਾ","ਅੱਗੇ ਵਧੋ","ਸ਼ੁਰੂ ਕਰਨ ਦਾ OTP","ਮੁਰੰਮਤ ਤੋਂ ਪਹਿਲਾਂ ਵੀਡੀਓ (30 ਸਕਿੰਟ)","ਮੁਰੰਮਤ ਤੋਂ ਬਾਅਦ ਵੀਡੀਓ (30 ਸਕਿੰਟ)","ਰਿਕਾਰਡ ਖ਼ਤਰਨਾਕ? ਛੱਡੋ","ਕੰਮ ਪੂਰਾ OTP","ਸਮੱਸਿਆ ਹੱਲ ਹੋਈ?","ਹਾਂ","ਕੁਝ ਹੱਦ ਤੱਕ","ਨਹੀਂ","ਰਿਪੇਅਰ ਕਾਰਡ","ਦਿੱਤੀ ਰਕਮ (₹)","ਬੇਨਤੀ ਰੱਦ ਕਰੋ","ਸਿਰਫ਼ ਡੈਮੋ: ਨਮੂਨਾ ਡਾਟਾ, ਅਸਲ ਬੁਕਿੰਗ ਨਹੀਂ","ਦਸਤਾਵੇਜ਼ ਜਾਂਚੇ ਗਏ","ਭੇਜੋ","ਵੀਡੀਓ"]};
+const PROS=[{n:"Demo Pro A",km:.8,fee:150,r:4.5,y:6,j:120},{n:"Demo Pro B",km:1.4,fee:120,r:4.8,y:9,j:210},{n:"Demo Pro C",km:2.1,fee:100,r:4.2,y:2,j:25}];
+// [phase, icon, English, Hindi, keywords, common problems]
+const CATS=[
+[1,"🚰","Plumbing","प्लंबिंग","tap|leak|pipe|drain|flush|shower|tank|motor|paani|पानी|नल","Tap leaking|Drain blocked|Flush not working|Water motor problem|Pipeline installation"],
+[1,"💡","Electrical","बिजली","switch|socket|wir|short|mcb|fan|light|inverter|earthing|bijli|current|बिजली|पंखा","Switch or socket problem|Short circuit|MCB tripping|Fan or light installation|Inverter or battery"],
+[1,"❄️","AC & cooling","AC और कूलिंग","\\bac\\b|cooler|thanda|ventilat|एसी|ठंडा","AC not cooling|AC not turning on|AC leaking water|AC making noise|AC service or installation"],
+[1,"🧺","Home appliances","घरेलू उपकरण","washing|fridge|refrigerator|microwave|oven|dishwasher|purifier|\\bro\\b|geyser|mixer|grinder|television","Washing machine not starting|Fridge not cooling|RO purifier problem|Geyser not heating|TV not working"],
+[2,"🪚","Carpentry","बढ़ई","door|window|furniture|bed|table|chair|wardrobe|cupboard|hinge|darwaza|दरवाज़ा","Door or window repair|Furniture assembly|Wardrobe repair|Modular kitchen repair"],
+[2,"🎨","Painting & walls","पेंट और दीवार","paint|wall|crack|damp|seepage|wallpaper|ceiling|deewar|दीवार","Wall needs painting|Wall crack|Seepage or dampness|Waterproofing"],
+[2,"🧹","Cleaning & pest","सफ़ाई और पेस्ट","clean|sofa|carpet|cockroach|mosquito|termite|rat|rodent|safai|सफ़ाई","Home deep cleaning|Sofa or carpet cleaning|Water tank cleaning|Cockroach or termite control"],
+[2,"🧱","Civil work","निर्माण कार्य","tile|floor|plaster|brick|renovat|false ceiling|grout","Tile or flooring work|Plaster or brickwork|Bathroom or kitchen renovation|False ceiling"],
+[3,"🔐","Locks & security","ताला और सुरक्षा","lock|key|cctv|doorbell|tala|chaabi|ताला","Door lock stuck|Duplicate key|CCTV installation|Video doorbell"],
+[3,"💻","Electronics & tech","कंप्यूटर और टेक","laptop|computer|printer|wifi|wi-fi|router|software|smart tv|theatre|network","Laptop or PC repair|Printer repair|Wi-Fi setup|Software installation"],
+[3,"🔧","Installation & handyman","इंस्टॉलेशन","mount|curtain|blind|install|solar|fix","TV wall mounting|Curtain or blind fitting|Solar panel maintenance|Small fixing job"],
+[4,"🚗","Vehicle","वाहन","car\\b|bike|scooter|puncture|battery|gaadi|गाड़ी|roadside","Puncture|Battery help|Car or bike repair|Car washing"],
+[4,"👕","Laundry","लॉन्ड्री","laundry|iron|dry clean|kapde|कपड़े","Laundry pickup|Ironing|Dry cleaning"],
+[4,"🌿","Gardening","बागवानी","garden|plant|lawn|landscap","Garden upkeep|Landscaping"],
+[4,"📦","Shifting","शिफ्टिंग","shift|packing|moving|movers","Home shifting|Packing and moving|Furniture shifting"],
+[4,"🏬","Shop & office","दुकान और ऑफ़िस","shop|office|commercial|dukaan","Shop maintenance|Office maintenance|Commercial repair"]];
+const ST={en:{voice:"Speak",media:"Add photo or video",pick:"Or pick a service",which:"Which is closest to your problem?",got:"We understood your problem",may:"You may need this service. A professional has to inspect to be sure.",yes:"Yes, find professionals",edit:"Edit my problem",no:"Voice input is not available here. Please type.",near:"Nearest",top:"Top rated",info:"yrs experience, jobs done",reset:"Reset demo data",ok:"Professional also agreed (demo)",unsure:"We could not tell the service. Please pick one below."},
+hi:{voice:"बोलकर बताएँ",media:"फ़ोटो या वीडियो जोड़ें",pick:"या सेवा चुनें",which:"आपकी समस्या इनमें से किसके सबसे करीब है?",got:"हमने आपकी समस्या समझी",may:"आपको शायद यह सेवा चाहिए। पक्का कारीगर जाँच के बाद बताएगा।",yes:"हाँ, कारीगर खोजें",edit:"समस्या बदलें",no:"यहाँ आवाज़ से लिखना उपलब्ध नहीं है। कृपया टाइप करें।",near:"सबसे पास",top:"बेहतर रेटिंग",info:"साल अनुभव, काम पूरे",reset:"डेमो डेटा मिटाएँ",ok:"कारीगर भी सहमत (डेमो)",unsure:"सेवा समझ नहीं आई। कृपया नीचे से चुनें।"}};
+const x=k=>(ST[lang]||ST.en)[k];
+const cn=i=>CATS[i][lang==="hi"?3:2];
+// Demo keyword matcher. Replace with a backend AI call later.
+function classify(text){let best=-1,score=0;CATS.forEach((c,i)=>{const n=(text.match(new RegExp(c[4],"gi"))||[]).length;if(n>score){score=n;best=i}});return best}
+const save=()=>{try{localStorage.setItem("durusto",JSON.stringify({lang,cards}))}catch(e){}};
+const app=document.getElementById("app"),cards=[];
+let lang=null,view="lang",job={},timer;
+const t=i=>L[lang||"en"][i];
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const otp=()=>String(Math.floor(1000+Math.random()*9000));
+const btn=(a,label,cls="main")=>`<button class="${cls}" data-a="${a}">${label}</button>`;
+const row=(k,v)=>`<div class="row"><span>${k}</span><b>${v}</b></div>`;
+const card=c=>`<div class="box ticket"><h3>${t(26)} ${c.id}</h3>${row(cn(c.cat),esc(c.pro.n))}<p>${esc(c.text)}</p>${row(t(8),"₹"+c.pro.fee)}${row(t(12),"₹400")}${row(t(27),"₹"+esc(c.paid)+(+c.paid!==400+c.pro.fee?" ⚠️":""))}${row(t(32),(c.v1?"✅":"⚠️")+" "+(c.v2?"✅":"⚠️"))}${row(t(22),t(c.result))}<small>${c.when}</small></div>`;
+const STEPS=["home","pros","wait","chat","addr","start","before","after","end","result"];
+const V={
+lang:()=>`<h1>Choose your language<br>अपनी भाषा चुनें</h1><div class="grid">${Object.keys(L).map(k=>`<button data-a="set" data-v="${k}" lang="${k}">${L[k][0]}</button>`).join("")}</div>`,
+home:()=>`<h1>${t(2)}</h1><p>${t(1)}</p><textarea id="in" rows="3" placeholder="${t(5)}">${esc(job.text||"")}</textarea><div class="grid"><button data-a="voice">🎤 ${x("voice")}</button><label class="box">📷 ${x("media")}<input id="media" type="file" accept="image/*,video/*"></label></div><p id="vs" role="status"></p>${job.media?(job.media.video?`<video controls width="100%" src="${job.media.url}"></video>`:`<img alt="" style="max-width:100%" src="${job.media.url}">`):""}${btn("find",t(6))}<h3>${x("pick")}</h3>${[1,2,3,4].map(p=>`<div class="grid" style="margin-bottom:14px">${CATS.map((c,i)=>c[0]===p?`<button data-a="cat" data-v="${i}">${c[1]}<br>${cn(i)}</button>`:"").join("")}</div>`).join("")}${cards.map(card).join("")}`,
+ask:()=>`<h1>${job.cat<0?x("unsure"):x("which")}</h1>${job.cat<0?CATS.map((c,i)=>`<button class="pro" data-a="cat" data-v="${i}">${c[1]} ${cn(i)}</button>`).join(""):CATS[job.cat][5].split("|").map(q=>`<button class="pro" data-a="sub" data-v="${q}">${q}</button>`).join("")}`,
+confirm:()=>`<h1>${x("got")}</h1><div class="box"><h3>${CATS[job.cat][1]} ${cn(job.cat)}</h3><p>${esc(job.text)}</p><p>${x("may")}</p></div>${btn("yes",x("yes"))}${btn("edit",x("edit"),"pro")}`,
+pros:()=>`<h1>${t(7)}</h1><div class="grid"><button data-a="sort" data-v="km">${x("near")}</button><button data-a="sort" data-v="r">${x("top")}</button></div>${PROS.map((p,i)=>[p,i]).sort((a,b)=>job.sort==="r"?b[0].r-a[0].r:a[0].km-b[0].km).map(([p,i])=>`<button class="pro ${job.sel.includes(i)?"on":""}" data-a="pick" data-v="${i}" aria-pressed="${job.sel.includes(i)}">${job.sel.includes(i)?"✅":"⬜"} ${p.n}, ${cn(job.cat)}<br><small>⭐ ${p.r} (demo), ${p.km} km, ${p.y}/${p.j} ${x("info")}<br>${t(30)} (demo). ${t(8)}: ₹${p.fee}</small></button>`).join("")}${btn("send",t(9))}`,
+wait:()=>`<h1>⏳ …</h1>${btn("cancel",t(28))}`,
+chat:()=>`<h1>${job.pro.n} ${t(10)}</h1><div class="box"><div class="msg">${t(11)}</div><div class="msg">${t(12)}: ₹400 + ${t(8)} ₹${job.pro.fee}</div>${job.msgs.map(m=>`<div class="msg">🙂 ${esc(m)}</div>`).join("")}<input id="in" aria-label="${t(31)}">${btn("msg",t(31),"")}</div>${btn("go",t(13))}${btn("reject",t(14),"pro")}`,
+addr:()=>`<p>✅ ${x("ok")}</p><h1>${t(15)}</h1><textarea id="in" rows="3"></textarea>${btn("addr",t(16))}`,
+start:()=>code(17),
+end:()=>code(21),
+before:()=>video(18),
+after:()=>video(19),
+result:()=>`<h1>${t(22)}</h1><input id="in" type="number" min="0" inputmode="numeric" placeholder="${t(27)}">${[23,24,25].map(i=>`<button class="pro" data-a="done" data-v="${i}">${t(i)}</button>`).join("")}`};
+function code(i){return `<h1>${t(i)}</h1><p>Demo OTP: <b>${job.otp}</b></p><input id="in" inputmode="numeric" maxlength="4" aria-label="OTP">${btn("otp",t(16))}`}
+function video(i){return `<h1>${t(i)}</h1><input id="vid" type="file" accept="video/*" capture="environment">${btn("skip",t(20),"pro")}`}
+function render(){
+ const n=STEPS.indexOf(view);
+ document.documentElement.lang=lang||"en";
+ app.innerHTML=(n>0?`<div class="bar"><i style="width:${n*11}%"></i></div>`:"")+V[view]()+(view==="home"?btn("reset",x("reset"),"pro"):"")+(lang?`<p class="demo">${t(29)}</p>`:"");
+}
+function go(v){clearTimeout(timer);view=v;render();scrollTo(0,0)}
+const next=()=>{if(view==="before")go("after");else{job.otp=otp();go("end")}};
+function bad(el){el.classList.add("err");el.focus()}
+app.addEventListener("click",e=>{
+ const b=e.target.closest("[data-a]");if(!b)return;
+ const a=b.dataset.a,v=b.dataset.v,el=document.getElementById("in"),val=el?el.value.trim():"";
+ if(view==="home"&&el)job.text=el.value;
+ if(a==="set"){lang=v;save();const back=job.back||"home";delete job.back;go(back)}
+ if(a==="cat"){job.cat=+v;go("ask")}
+ if(a==="sub"){job.text=job.text?job.text+", "+v:v;go("confirm")}
+ if(a==="yes"){job.sel=[];go("pros")}
+ if(a==="edit")go("home");
+ if(a==="sort"){job.sort=v;render()}
+ if(a==="voice"){const say=m=>{const p=document.getElementById("vs");if(p)p.textContent=m};const hi=lang==="hi";
+  if(!/^https:$/.test(location.protocol)&&location.hostname!=="localhost"){const i=document.getElementById("in");if(i)i.focus();say(hi?"फ़ाइल से खोलने पर यह माइक नहीं चलता। अभी कीबोर्ड वाला 🎤 दबाकर बोलें।":"This mic button does not work from a downloaded file. Tap the 🎤 on your keyboard and speak.");return}
+ const R=window.SpeechRecognition||window.webkitSpeechRecognition;
+  const help=hi?" कीबोर्ड वाला 🎤 दबाकर भी बोल सकते हैं।":" You can also tap the 🎤 on your keyboard.";
+  if(!R){say((hi?"इस ब्राउज़र में आवाज़ पहचान नहीं है। Chrome में खोलें।":"This browser has no speech recognition. Open the page in Chrome.")+help);return}
+  if(!window.isSecureContext){say((hi?"माइक के लिए पेज https पर खोलें।":"The mic needs the page to be opened over https.")+help);return}
+  try{const r=new R();r.lang=lang==="en"?"en-IN":lang+"-IN";let done=false;
+   r.onstart=()=>say(hi?"सुन रहा हूँ, बोलिए…":"Listening, speak now…");
+   r.onresult=ev=>{done=true;job.text=ev.results[0][0].transcript;const i=document.getElementById("in");if(view==="home"&&i)i.value=job.text;say("✅")};
+   r.onerror=ev=>{done=true;const why={"not-allowed":hi?"माइक की अनुमति बंद है। ब्राउज़र सेटिंग में चालू करें।":"Mic permission is blocked. Allow it in browser site settings.","no-speech":hi?"कुछ सुनाई नहीं दिया। फिर दबाएँ।":"I heard nothing. Tap and try again.","network":hi?"आवाज़ पहचान के लिए इंटरनेट चाहिए।":"Speech recognition needs internet."}[ev.error];say((why||"Mic error: "+ev.error)+help)};
+   r.onend=()=>{if(!done)say((hi?"आवाज़ नहीं मिली।":"No speech captured.")+help)};
+   r.start()}catch(err){say("Mic error: "+err.name+"."+help)}}
+ if(a==="reset"){cards.length=0;job={};save();go("home")}
+ if(a==="find"){if(!val)bad(el);else{job.cat=classify(val);go(job.cat<0?"ask":"confirm")}}
+ if(a==="pick"){const i=+v;job.sel=job.sel.includes(i)?job.sel.filter(x=>x!==i):[...job.sel,i];render()}
+ if(a==="send"&&job.sel.length){go("wait");timer=setTimeout(()=>{job.pro=PROS[job.sel[Math.floor(Math.random()*job.sel.length)]];job.msgs=[];go("chat")},1800)}
+ if(a==="cancel")go("pros");
+ if(a==="reject"){job.sel=[];go("pros")}
+ if(a==="msg"&&val){job.msgs.push(val);render()}
+ if(a==="go")go("addr");
+ if(a==="addr"){if(!val)bad(el);else{job.otp=otp();go("start")}}
+ if(a==="otp"){if(val!==job.otp)bad(el);else go(view==="start"?"before":"result")}
+ if(a==="skip")next();
+ if(a==="done"){if(val===""||+val<0)bad(el);else{cards.unshift({...job,paid:val,result:+v,id:"DR-"+otp(),when:new Date().toLocaleString()});delete job.media;save();job={};go("home")}}
+});
+app.addEventListener("change",e=>{
+ if(e.target.id==="media"&&e.target.files[0]){const f=e.target.files[0];job.text=document.getElementById("in").value;job.media={url:URL.createObjectURL(f),video:f.type.startsWith("video")};render();return}
+ if(e.target.id!=="vid"||!e.target.files[0])return;
+ const input=e.target,m=document.createElement("video"),step=view;
+ m.preload="metadata";
+ m.onloadedmetadata=()=>{URL.revokeObjectURL(m.src);if(view!==step)return;if(m.duration>=30){job[step==="before"?"v1":"v2"]=true;next()}else{input.value="";bad(input)}};
+ m.onerror=()=>bad(input);
+ m.src=URL.createObjectURL(input.files[0]);
+});
+document.getElementById("home").onclick=()=>{if(lang){job={};go("home")}};
+document.getElementById("lang").onclick=()=>{
+ if(view==="lang"){if(lang)go(job.back)}else{job.back=view==="wait"?"pros":view;go("lang")}
+};
+try{const d=JSON.parse(localStorage.getItem("durusto"));if(d&&L[d.lang]){lang=d.lang;cards.push(...d.cards.filter(c=>CATS[c.cat]));view="home"}}catch(e){}
+render();
+</script>
+</body>
+</html>

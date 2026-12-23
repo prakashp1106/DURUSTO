@@ -1,0 +1,73 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg: #f5f7f6;
+  --surface: #ffffff;
+  --surface-subtle: #edf2f1;
+  --ink: #0d2a2b;
+  --muted: #4b6163;
+  --line: #d4dfdd;
+  --brand: #0f5c5a;
+  --brand-hover: #0b4947;
+  --brand-ink: #ffffff;
+  --amber: #d99400;
+  --amber-soft: #fff5db;
+  --amber-ink: #6e4a00;
+  --danger: #c2410c;
+  --success: #157347;
+}
+
+.dark {
+  --bg: #0a1617;
+  --surface: #112224;
+  --surface-subtle: #172d30;
+  --ink: #eaf3f2;
+  --muted: #9eb4b4;
+  --line: #233b3e;
+  --brand: #5ccfc3;
+  --brand-hover: #7adbd1;
+  --brand-ink: #062120;
+  --amber: #ffc233;
+  --amber-soft: #2c2410;
+  --amber-ink: #ffd875;
+  --danger: #fb923c;
+  --success: #4ade80;
+}
+
+@layer base {
+  html {
+    background-color: var(--bg);
+    color: var(--ink);
+    font-family: "DM Sans", "Noto Sans Devanagari", "Noto Sans Bengali", "Noto Sans Tamil", "Noto Sans Telugu", "Noto Sans Gujarati", "Noto Sans Kannada", "Noto Sans Malayalam", "Noto Sans Gurmukhi", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: "Plus Jakarta Sans", "Noto Sans Devanagari", "Noto Sans Bengali", "Noto Sans Tamil", "Noto Sans Telugu", "Noto Sans Gujarati", "Noto Sans Kannada", "Noto Sans Malayalam", "Noto Sans Gurmukhi", sans-serif;
+  }
+
+  .font-mono-data {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  button, a, input, select, textarea {
+    outline-color: var(--amber);
+  }
+}
+
+.leaflet-container {
+  font-family: inherit;
+  z-index: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

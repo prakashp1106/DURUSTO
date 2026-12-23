@@ -1,0 +1,1412 @@
+import {
+  collection,
+  collectionGroup,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import type { User as FirebaseUser } from 'firebase/auth';
+import { ADMIN_EMAIL, db, handleFirestoreError, OperationType } from './firebase';
+import { canTransition } from './bookingStateMachine';
+import type {
+  AccountRole,
+  AgreementVersion,
+  AuditLogRecord,
+  BookingStatus,
+  ChatMessage,
+  ComplaintRecord,
+  EvidenceRecord,
+  NotificationRecord,
+  ProfessionalProfile,
+  ProfessionalVerificationStatus,
+  ProviderInvitation,
+  RepairCardRecord,
+  SavedAddress,
+  ServiceRequestRecord,
+  TimelineEntry,
+  UserProfile,
+  VerificationDocumentRecord,
+} from '../types';
+
+function toIso(val: unknown): string {
+  if (!val) return new Date().toISOString();
+  if (val instanceof Timestamp) return val.toDate().toISOString();
+  if (typeof val === 'object' && val !== null && 'toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
+    return (val as { toDate: () => Date }).toDate().toISOString();
+  }
+  if (typeof val === 'string') return val;
+  return new Date().toISOString();
+}
+
+export interface HydratedAccountSession {
+  role: AccountRole;
+  userProfile: UserProfile | null;
+  proProfile: ProfessionalProfile | null;
+  isAuthorizedAdmin: boolean;
+}
+
+/**
+ * Checks whether the verified Firebase user is independently authorized as ADMIN
+ * via either the verified bootstrap email or an existing /admins/{uid} document.
+ */
+export async function checkAdminAuthorization(fbUser: FirebaseUser): Promise<boolean> {
+  if (!fbUser.emailVerified) return false;
+  if (fbUser.email === ADMIN_EMAIL) return true;
+  try {
+    const snap = await getDoc(doc(db, 'admins', fbUser.uid));
+    return snap.exists();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * First-time creation or returning-user hydration for USER, SERVICE_PROFESSIONAL, and ADMIN.
+ * Never treats Google authentication as identity or professional verification.
+ */
+export async function ensureAndHydrateAccount(
+  fbUser: FirebaseUser,
+  intendedRole: AccountRole | null,
+  preferredLang: string
+): Promise<HydratedAccountSession> {
+  const userRef = doc(db, 'users', fbUser.uid);
+  const privateRef = doc(db, 'users', fbUser.uid, 'private', 'info');
+  const proRef = doc(db, 'professionals', fbUser.uid);
+  const proPrivRef = doc(db, 'professionals', fbUser.uid, 'private', 'verification');
+
+  const isAdmin = await checkAdminAuthorization(fbUser);
+
+  try {
+    const userSnap = await getDoc(userRef);
+
+    // Returning user
+    if (userSnap.exists()) {
+      const uData = userSnap.data();
+      const storedRole = (uData.role as AccountRole) || 'USER';
+      const effectiveRole: AccountRole =
+        intendedRole === 'ADMIN' && isAdmin ? 'ADMIN' : storedRole === 'ADMIN' && !isAdmin ? 'USER' : storedRole;
+
+      const privSnap = await getDoc(privateRef);
+      const priv = privSnap.exists() ? privSnap.data() : {};
+
+      const userProfile: UserProfile = {
+        uid: fbUser.uid,
+        role: effectiveRole,
+        displayName: uData.displayName || fbUser.displayName || 'DURUSTO Member',
+        email: priv.email || fbUser.email || '',
+        mobile: priv.mobile || '',
+        preferredLanguage: uData.preferredLanguage || preferredLang,
+        preferredLocality: priv.preferredLocality || '',
+        photoUrl: uData.photoUrl || fbUser.photoURL || '',
+        verificationStatus: uData.verificationStatus || (fbUser.emailVerified ? 'Email Verified' : 'Email Verification Pending'),
+        savedAddresses: Array.isArray(priv.savedAddresses) ? (priv.savedAddresses as SavedAddress[]) : [],
+        termsAcceptedAt: priv.termsAcceptedAt || toIso(uData.createdAt),
+        isDemo: false,
+        createdAt: toIso(uData.createdAt),
+        updatedAt: toIso(uData.updatedAt),
+      };
+
+      let proProfile: ProfessionalProfile | null = null;
+      if (effectiveRole === 'SERVICE_PROFESSIONAL') {
+        const proSnap = await getDoc(proRef);
+        if (proSnap.exists()) {
+          const pData = proSnap.data();
+          const ppSnap = await getDoc(proPrivRef);
+          const pp = ppSnap.exists() ? ppSnap.data() : {};
+          proProfile = mapProDoc(fbUser.uid, pData, pp);
+        } else {
+          // Recover incomplete professional onboarding without auto-verifying
+          proProfile = await createInitialProfessionalDocs(fbUser, preferredLang);
+        }
+      }
+
+      return { role: effectiveRole, userProfile, proProfile, isAuthorizedAdmin: isAdmin };
+    }
+
+    // No account document yet and no explicit role chosen (boot check only)
+    if (!intendedRole) {
+      return { role: isAdmin ? 'ADMIN' : 'USER', userProfile: null, proProfile: null, isAuthorizedAdmin: isAdmin };
+    }
+
+    // Prevent unauthorized ADMIN self-assignment
+    const finalRole: AccountRole =
+      intendedRole === 'ADMIN' ? (isAdmin ? 'ADMIN' : 'USER') : intendedRole;
+
+    const batch = writeBatch(db);
+    const displayName = fbUser.displayName || fbUser.email?.split('@')[0] || 'DURUSTO Member';
+    const userVerificationStatus =
+      finalRole === 'SERVICE_PROFESSIONAL'
+        ? 'Registration Incomplete'
+        : fbUser.emailVerified
+          ? 'Email Verified'
+          : 'Email Verification Pending';
+
+    batch.set(userRef, {
+      uid: fbUser.uid,
+      role: finalRole === 'ADMIN' ? 'USER' : finalRole, // /users role stays USER unless /admins/{uid} exists
+      displayName,
+      preferredLanguage: preferredLang,
+      photoUrl: fbUser.photoURL || '',
+      verificationStatus: userVerificationStatus,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.set(privateRef, {
+      uid: fbUser.uid,
+      email: fbUser.email || '',
+      mobile: '',
+      preferredLocality: '',
+      savedAddresses: [],
+      termsAcceptedAt: new Date().toISOString(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+
+    let proProfile: ProfessionalProfile | null = null;
+    if (finalRole === 'SERVICE_PROFESSIONAL') {
+      proProfile = await createInitialProfessionalDocs(fbUser, preferredLang);
+    }
+
+    const now = new Date().toISOString();
+    const userProfile: UserProfile = {
+      uid: fbUser.uid,
+      role: finalRole,
+      displayName,
+      email: fbUser.email || '',
+      mobile: '',
+      preferredLanguage: preferredLang,
+      preferredLocality: '',
+      photoUrl: fbUser.photoURL || '',
+      verificationStatus: userVerificationStatus as UserProfile['verificationStatus'],
+      savedAddresses: [],
+      termsAcceptedAt: now,
+      isDemo: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    return { role: finalRole, userProfile, proProfile, isAuthorizedAdmin: isAdmin };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `users/${fbUser.uid}`);
+  }
+}
+
+async function createInitialProfessionalDocs(fbUser: FirebaseUser, _lang: string): Promise<ProfessionalProfile> {
+  const proRef = doc(db, 'professionals', fbUser.uid);
+  const proPrivRef = doc(db, 'professionals', fbUser.uid, 'private', 'verification');
+  const displayName = fbUser.displayName || fbUser.email?.split('@')[0] || 'Service Professional';
+  const batch = writeBatch(db);
+
+  batch.set(proRef, {
+    uid: fbUser.uid,
+    displayName,
+    photoUrl: fbUser.photoURL || '',
+    primaryCategory: 'plumbing',
+    secondaryCategories: [],
+    subcategories: [],
+    skills: [],
+    specializations: [],
+    yearsExperience: 0,
+    description: '',
+    serviceAreas: [],
+    locality: 'Location not set',
+    lat: 12.9716,
+    lng: 77.6412,
+    distanceKm: 0,
+    visitCharge: 150,
+    expectedArrivalMin: 40,
+    availability: 'OFFLINE',
+    workingDays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+    workingHours: '09:00 – 19:00',
+    verificationStatus: 'Registration Incomplete',
+    verificationSnapshotLabel: 'Registration Incomplete — Not eligible for requests yet',
+    isEligible: false, // STRICT: Google Sign-In never grants eligibility
+    completedJobs: 0,
+    confirmedResolutions: 0,
+    rating: 0,
+    responseRate: 0,
+    cancellationRate: 0,
+    disputeCount: 0,
+    isDemo: false,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  batch.set(proPrivRef, {
+    uid: fbUser.uid,
+    legalName: displayName,
+    email: fbUser.email || '',
+    mobile: '',
+    residentialAddress: '',
+    policeCheckStatus: 'NOT_SUBMITTED',
+    licenseRef: '',
+    documents: [],
+    reviewNotes: '',
+    updatedAt: serverTimestamp(),
+  });
+
+  await batch.commit();
+  const now = new Date().toISOString();
+  return {
+    uid: fbUser.uid,
+    displayName,
+    legalName: displayName,
+    email: fbUser.email || '',
+    mobile: '',
+    photoUrl: fbUser.photoURL || '',
+    primaryCategory: 'plumbing',
+    secondaryCategories: [],
+    subcategories: [],
+    skills: [],
+    specializations: [],
+    yearsExperience: 0,
+    description: '',
+    serviceAreas: [],
+    locality: 'Location not set',
+    lat: 12.9716,
+    lng: 77.6412,
+    distanceKm: 0,
+    visitCharge: 150,
+    expectedArrivalMin: 40,
+    availability: 'OFFLINE',
+    workingDays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+    workingHours: '09:00 – 19:00',
+    verificationStatus: 'Registration Incomplete',
+    verificationSnapshotLabel: 'Registration Incomplete — Not eligible for requests yet',
+    isEligible: false,
+    completedJobs: 0,
+    confirmedResolutions: 0,
+    rating: 0,
+    responseRate: 0,
+    cancellationRate: 0,
+    disputeCount: 0,
+    documents: [],
+    isDemo: false,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function mapProDoc(uid: string, d: Record<string, unknown>, priv?: Record<string, unknown>): ProfessionalProfile {
+  return {
+    uid,
+    displayName: String(d.displayName || 'Professional'),
+    legalName: priv?.legalName ? String(priv.legalName) : undefined,
+    email: priv?.email ? String(priv.email) : undefined,
+    mobile: priv?.mobile ? String(priv.mobile) : undefined,
+    photoUrl: String(d.photoUrl || ''),
+    primaryCategory: String(d.primaryCategory || 'plumbing'),
+    secondaryCategories: Array.isArray(d.secondaryCategories) ? (d.secondaryCategories as string[]) : [],
+    subcategories: Array.isArray(d.subcategories) ? (d.subcategories as string[]) : [],
+    skills: Array.isArray(d.skills) ? (d.skills as string[]) : [],
+    specializations: Array.isArray(d.specializations) ? (d.specializations as string[]) : [],
+    yearsExperience: Number(d.yearsExperience || 0),
+    description: String(d.description || ''),
+    serviceAreas: Array.isArray(d.serviceAreas) ? (d.serviceAreas as string[]) : [],
+    locality: String(d.locality || 'Unspecified'),
+    lat: Number(d.lat || 12.9716),
+    lng: Number(d.lng || 77.6412),
+    distanceKm: Number(d.distanceKm || 1.5),
+    visitCharge: Number(d.visitCharge || 150),
+    expectedArrivalMin: Number(d.expectedArrivalMin || 35),
+    availability: (d.availability as ProfessionalProfile['availability']) || 'OFFLINE',
+    workingDays: Array.isArray(d.workingDays) ? (d.workingDays as string[]) : [],
+    workingHours: String(d.workingHours || '09:00 – 19:00'),
+    verificationStatus: (d.verificationStatus as ProfessionalVerificationStatus) || 'Registration Incomplete',
+    verificationSnapshotLabel: String(d.verificationSnapshotLabel || d.verificationStatus || 'Pending review'),
+    isEligible: Boolean(d.isEligible),
+    completedJobs: Number(d.completedJobs || 0),
+    confirmedResolutions: Number(d.confirmedResolutions || 0),
+    rating: Number(d.rating || 0),
+    responseRate: Number(d.responseRate || 0),
+    cancellationRate: Number(d.cancellationRate || 0),
+    disputeCount: Number(d.disputeCount || 0),
+    residentialAddress: priv?.residentialAddress ? String(priv.residentialAddress) : undefined,
+    documents: Array.isArray(priv?.documents) ? (priv.documents as VerificationDocumentRecord[]) : undefined,
+    isDemo: Boolean(d.isDemo),
+    createdAt: toIso(d.createdAt),
+    updatedAt: toIso(d.updatedAt),
+  };
+}
+
+function mapRequestDoc(id: string, d: Record<string, unknown>): ServiceRequestRecord {
+  return {
+    id,
+    repairId: String(d.repairId || id),
+    userId: String(d.userId || ''),
+    userName: String(d.userName || 'Customer'),
+    assignedProId: d.assignedProId ? String(d.assignedProId) : null,
+    assignedProName: d.assignedProName ? String(d.assignedProName) : null,
+    categoryId: String(d.categoryId || 'plumbing'),
+    subcategory: String(d.subcategory || ''),
+    problemText: String(d.problemText || ''),
+    discoveryMediaName: d.discoveryMediaName ? String(d.discoveryMediaName) : undefined,
+    aiSummary: d.aiSummary ? String(d.aiSummary) : undefined,
+    aiRecommendedCategory: d.aiRecommendedCategory ? String(d.aiRecommendedCategory) : undefined,
+    status: (d.status as BookingStatus) || 'DRAFT',
+    visitCharge: Number(d.visitCharge || 0),
+    initialEstimate: Number(d.initialEstimate || 0),
+    approvedEstimate: Number(d.approvedEstimate || 0),
+    additionalWork: Array.isArray(d.additionalWork) ? (d.additionalWork as ServiceRequestRecord['additionalWork']) : [],
+    finalReportedPrice: d.finalReportedPrice !== undefined ? Number(d.finalReportedPrice) : undefined,
+    customerConfirmedPaid: d.customerConfirmedPaid !== undefined ? Number(d.customerConfirmedPaid) : undefined,
+    agreementVersion: Number(d.agreementVersion || 0),
+    userAgreedVersion: Number(d.userAgreedVersion || 0),
+    proAgreedVersion: Number(d.proAgreedVersion || 0),
+    agreements: [],
+    invitations: [],
+    messages: [],
+    startOtp: d.startOtp ? String(d.startOtp) : undefined,
+    completionOtp: d.completionOtp ? String(d.completionOtp) : undefined,
+    evidence: [],
+    resolution: d.resolution as ServiceRequestRecord['resolution'],
+    warrantyNote: d.warrantyNote ? String(d.warrantyNote) : undefined,
+    feedback: d.feedback as ServiceRequestRecord['feedback'],
+    complaintRef: d.complaintRef ? String(d.complaintRef) : undefined,
+    timeline: Array.isArray(d.timeline) ? (d.timeline as TimelineEntry[]) : [],
+    isDemo: Boolean(d.isDemo),
+    createdAt: toIso(d.createdAt),
+    updatedAt: toIso(d.updatedAt),
+  };
+}
+
+// ---- Profile Updates ----
+export async function updateUserProfileFs(
+  uid: string,
+  patch: Partial<Pick<UserProfile, 'displayName' | 'preferredLanguage' | 'photoUrl' | 'mobile' | 'preferredLocality' | 'savedAddresses'>>,
+  emailFallback: string
+): Promise<void> {
+  const pubFields: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  if (patch.displayName !== undefined) pubFields.displayName = patch.displayName.slice(0, 120);
+  if (patch.preferredLanguage !== undefined) pubFields.preferredLanguage = patch.preferredLanguage;
+  if (patch.photoUrl !== undefined) pubFields.photoUrl = patch.photoUrl;
+
+  try {
+    if (Object.keys(pubFields).length > 1) {
+      await updateDoc(doc(db, 'users', uid), pubFields);
+    }
+    const privFields: Record<string, unknown> = { uid, email: emailFallback, updatedAt: serverTimestamp() };
+    if (patch.mobile !== undefined) privFields.mobile = patch.mobile;
+    if (patch.preferredLocality !== undefined) privFields.preferredLocality = patch.preferredLocality;
+    if (patch.savedAddresses !== undefined) privFields.savedAddresses = patch.savedAddresses.slice(0, 10);
+    await setDoc(doc(db, 'users', uid, 'private', 'info'), privFields, { merge: true });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function updateProProfileFs(uid: string, patch: Partial<ProfessionalProfile>): Promise<void> {
+  const allowed: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  const keys = [
+    'displayName', 'photoUrl', 'primaryCategory', 'secondaryCategories', 'subcategories',
+    'skills', 'specializations', 'yearsExperience', 'description', 'serviceAreas',
+    'locality', 'visitCharge', 'availability', 'workingDays', 'workingHours',
+  ] as const;
+  keys.forEach((k) => {
+    if (patch[k] !== undefined) allowed[k] = patch[k];
+  });
+  try {
+    await updateDoc(doc(db, 'professionals', uid), allowed);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `professionals/${uid}`);
+  }
+}
+
+export async function submitProVerificationDocFs(
+  uid: string,
+  legalName: string,
+  existingDocs: VerificationDocumentRecord[],
+  newDoc: VerificationDocumentRecord,
+  isCurrentlyEligible = false,
+  currentStatus: ProfessionalVerificationStatus = 'Registration Incomplete'
+): Promise<void> {
+  const updatedDocs = [...existingDocs, newDoc].slice(0, 15);
+  try {
+    const batch = writeBatch(db);
+    batch.set(
+      doc(db, 'professionals', uid, 'private', 'verification'),
+      {
+        uid,
+        legalName: legalName.slice(0, 160),
+        documents: updatedDocs,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    const canAdvanceStatus =
+      !isCurrentlyEligible &&
+      (currentStatus === 'Registration Incomplete' ||
+        currentStatus === 'Documents Submitted' ||
+        currentStatus === 'Reverification Required');
+    if (canAdvanceStatus) {
+      batch.update(doc(db, 'professionals', uid), {
+        verificationStatus: 'Documents Submitted',
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `professionals/${uid}/private/verification`);
+  }
+}
+
+// ---- Admin Governance ----
+export async function adminUpdateProVerificationFs(
+  proId: string,
+  status: ProfessionalVerificationStatus,
+  isEligible: boolean,
+  note: string,
+  actorUid: string
+): Promise<void> {
+  try {
+    const proRef = doc(db, 'professionals', proId);
+    const batch = writeBatch(db);
+    batch.update(proRef, {
+      verificationStatus: status,
+      isEligible,
+      verificationSnapshotLabel: `${status}${isEligible ? ' · Eligible for matching' : ' · Restricted from new requests'}`,
+      updatedAt: serverTimestamp(),
+    });
+    const logId = `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    batch.set(doc(db, 'auditLogs', logId), {
+      id: logId,
+      actorId: actorUid,
+      actorRole: 'ADMIN',
+      action: 'PRO_VERIFICATION_UPDATED',
+      targetType: 'PROFESSIONAL',
+      targetId: proId,
+      summary: `Status set to ${status}, isEligible=${isEligible}. ${note || ''}`.slice(0, 500),
+      createdAt: serverTimestamp(),
+    });
+    const notifId = `ntf_${Date.now()}`;
+    batch.set(doc(db, 'notifications', notifId), {
+      id: notifId,
+      recipientId: proId,
+      recipientRole: 'SERVICE_PROFESSIONAL',
+      title: `Verification status: ${status}`,
+      body: (note || (isEligible ? 'Your profile is now eligible to receive service requests.' : 'New requests remain paused.')).slice(0, 500),
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `professionals/${proId}`);
+  }
+}
+
+export async function adminUpdateComplaintFs(
+  complaintId: string,
+  status: ComplaintRecord['status'],
+  adminNotes: string,
+  actorUid: string
+): Promise<void> {
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'complaints', complaintId), {
+      status,
+      adminNotes: adminNotes.slice(0, 1000),
+      updatedAt: serverTimestamp(),
+    });
+    const logId = `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    batch.set(doc(db, 'auditLogs', logId), {
+      id: logId,
+      actorId: actorUid,
+      actorRole: 'ADMIN',
+      action: 'COMPLAINT_REVIEWED',
+      targetType: 'COMPLAINT',
+      targetId: complaintId,
+      summary: `Complaint marked ${status}. ${adminNotes}`.slice(0, 500),
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `complaints/${complaintId}`);
+  }
+}
+
+// ---- Service Request Dispatch & Atomic First-Eligible Acceptance ----
+export async function createAndDispatchRequestFs(params: {
+  requestId: string;
+  repairId: string;
+  userId: string;
+  userName: string;
+  categoryId: string;
+  subcategory: string;
+  problemText: string;
+  aiSummary?: string;
+  aiRecommendedCategory?: string;
+  discoveryMediaName?: string;
+  invitedPros: Array<{ uid: string; displayName: string; visitCharge: number }>;
+}): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const batch = writeBatch(db);
+  const reqRef = doc(db, 'serviceRequests', params.requestId);
+  const invitedProIds = params.invitedPros.map((p) => p.uid);
+
+  batch.set(reqRef, {
+    id: params.requestId,
+    repairId: params.repairId,
+    userId: params.userId,
+    userName: params.userName,
+    assignedProId: null,
+    assignedProName: null,
+    categoryId: params.categoryId,
+    subcategory: params.subcategory,
+    problemText: params.problemText.slice(0, 2000),
+    discoveryMediaName: params.discoveryMediaName || '',
+    aiSummary: params.aiSummary || '',
+    aiRecommendedCategory: params.aiRecommendedCategory || '',
+    status: 'SENT_TO_PROVIDERS',
+    visitCharge: params.invitedPros[0]?.visitCharge ?? 150,
+    initialEstimate: 0,
+    approvedEstimate: 0,
+    additionalWork: [],
+    agreementVersion: 0,
+    userAgreedVersion: 0,
+    proAgreedVersion: 0,
+    invitedProIds,
+    timeline: [
+      {
+        at: nowIso,
+        actor: params.userName,
+        label: `Confirmed recommendation & sent to ${params.invitedPros.length} eligible professional(s)`,
+        status: 'SENT_TO_PROVIDERS',
+      },
+    ],
+    isDemo: false,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  params.invitedPros.forEach((pro) => {
+    const invRef = doc(db, 'serviceRequests', params.requestId, 'invitations', pro.uid);
+    batch.set(invRef, {
+      proId: pro.uid,
+      proName: pro.displayName,
+      requestId: params.requestId,
+      userId: params.userId,
+      visitCharge: pro.visitCharge,
+      status: 'PENDING',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    const ntfId = `ntf_${Date.now()}_${pro.uid.slice(0, 6)}`;
+    batch.set(doc(db, 'notifications', ntfId), {
+      id: ntfId,
+      recipientId: pro.uid,
+      recipientRole: 'SERVICE_PROFESSIONAL',
+      title: 'New eligible service request',
+      body: `${params.subcategory} — ${params.problemText.slice(0, 90)}`,
+      refId: params.requestId,
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+  });
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `serviceRequests/${params.requestId}`);
+  }
+}
+
+/**
+ * Concurrency-safe first-eligible-provider provisional acceptance using a Firestore transaction.
+ * Atomically checks eligibility, prevents double assignment, proposes agreement v1,
+ * and marks all competing PENDING invitations CLOSED_OTHER_ACCEPTED.
+ */
+export async function acceptInvitationTx(
+  requestId: string,
+  proId: string,
+  proName: string,
+  expectedArrivalMin: number,
+  proVisitCharge: number
+): Promise<{ ok: boolean; reason?: string }> {
+  const reqRef = doc(db, 'serviceRequests', requestId);
+  const myInvRef = doc(db, 'serviceRequests', requestId, 'invitations', proId);
+  const proRef = doc(db, 'professionals', proId);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const [reqSnap, invSnap, proSnap] = await Promise.all([tx.get(reqRef), tx.get(myInvRef), tx.get(proRef)]);
+      if (!reqSnap.exists()) throw new Error('REQUEST_NOT_FOUND');
+      if (!proSnap.exists() || proSnap.data().isEligible !== true) throw new Error('PRO_NOT_ELIGIBLE');
+      if (!invSnap.exists() || invSnap.data().status !== 'PENDING') throw new Error('INVITATION_CLOSED');
+
+      const data = reqSnap.data();
+      if (data.assignedProId !== null && data.assignedProId !== undefined) throw new Error('ALREADY_ASSIGNED');
+      if (data.status !== 'SENT_TO_PROVIDERS') throw new Error('INVALID_STATE');
+
+      const nowIso = new Date().toISOString();
+      const prevTimeline = Array.isArray(data.timeline) ? data.timeline : [];
+
+      tx.update(reqRef, {
+        assignedProId: proId,
+        assignedProName: proName,
+        visitCharge: proVisitCharge,
+        status: 'MUTUAL_AGREEMENT_PENDING',
+        agreementVersion: 1,
+        proAgreedVersion: 1,
+        userAgreedVersion: 0,
+        timeline: [
+          ...prevTimeline,
+          { at: nowIso, actor: proName, label: 'Provisionally accepted (atomic reservation)', status: 'PROVISIONALLY_ACCEPTED' },
+          { at: nowIso, actor: proName, label: 'Proposed agreement v1 — pending customer confirmation', status: 'MUTUAL_AGREEMENT_PENDING' },
+        ],
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.update(myInvRef, {
+        status: 'ACCEPTED',
+        respondedAt: nowIso,
+        updatedAt: serverTimestamp(),
+      });
+
+      const agrRef = doc(db, 'serviceRequests', requestId, 'agreements', 'v1');
+      tx.set(agrRef, {
+        version: 1,
+        proposedBy: proId,
+        proposedByRole: 'SERVICE_PROFESSIONAL',
+        visitCharge: proVisitCharge,
+        inspectionTerms: 'Visit charge covers on-site inspection and diagnosis. Repair work begins only after estimate approval.',
+        initialEstimate: 0,
+        expectedArrival: `Approx. ${expectedArrivalMin} mins after mutual confirmation`,
+        materialPartsTerms: 'Parts billed transparently with prior approval.',
+        additionalRequirements: 'Ensure safe access to service area.',
+        additionalConditions: 'Exact address is released only after both parties confirm this version.',
+        notes: '',
+        userConfirmed: false,
+        proConfirmed: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      const sysMsgId = `msg_sys_${Date.now()}`;
+      tx.set(doc(db, 'serviceRequests', requestId, 'messages', sysMsgId), {
+        id: sysMsgId,
+        senderId: 'system',
+        senderName: 'DURUSTO',
+        senderRole: 'SYSTEM',
+        body: `${proName} won a provisional reservation. Exact customer address stays protected until both parties confirm agreement v1.`,
+        createdAt: serverTimestamp(),
+      });
+    });
+
+    return { ok: true };
+  } catch (err) {
+    const code = err instanceof Error ? err.message : String(err);
+    if (code === 'ALREADY_ASSIGNED') return { ok: false, reason: 'Another eligible professional already accepted first.' };
+    if (code === 'PRO_NOT_ELIGIBLE') return { ok: false, reason: 'Only verified, eligible professionals may accept requests.' };
+    if (code === 'INVITATION_CLOSED') return { ok: false, reason: 'This invitation is no longer open.' };
+    return { ok: false, reason: `Transaction rejected: ${code}` };
+  }
+}
+
+export async function rejectInvitationFs(requestId: string, proId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'serviceRequests', requestId, 'invitations', proId), {
+      status: 'REJECTED',
+      respondedAt: new Date().toISOString(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `serviceRequests/${requestId}/invitations/${proId}`);
+  }
+}
+
+// ---- Messaging ----
+export async function sendChatMessageFs(
+  requestId: string,
+  senderId: string,
+  senderName: string,
+  senderRole: 'USER' | 'SERVICE_PROFESSIONAL',
+  body: string
+): Promise<void> {
+  const msgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  try {
+    await setDoc(doc(db, 'serviceRequests', requestId, 'messages', msgId), {
+      id: msgId,
+      senderId,
+      senderName,
+      senderRole,
+      body: body.slice(0, 1500),
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `serviceRequests/${requestId}/messages/${msgId}`);
+  }
+}
+
+// ---- Persistent Versioned Mutual Agreements ----
+export async function proposeAgreementTx(
+  requestId: string,
+  actorId: string,
+  actorName: string,
+  byRole: 'USER' | 'SERVICE_PROFESSIONAL',
+  terms: Pick<
+    AgreementVersion,
+    | 'visitCharge'
+    | 'inspectionTerms'
+    | 'initialEstimate'
+    | 'expectedArrival'
+    | 'materialPartsTerms'
+    | 'additionalRequirements'
+    | 'additionalConditions'
+    | 'notes'
+  >
+): Promise<void> {
+  const reqRef = doc(db, 'serviceRequests', requestId);
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(reqRef);
+      if (!snap.exists()) throw new Error('REQUEST_NOT_FOUND');
+      const d = snap.data();
+      const nextVer = Number(d.agreementVersion || 0) + 1;
+      const nowIso = new Date().toISOString();
+      const prevTimeline = Array.isArray(d.timeline) ? d.timeline : [];
+
+      tx.set(doc(db, 'serviceRequests', requestId, 'agreements', `v${nextVer}`), {
+        version: nextVer,
+        proposedBy: actorId,
+        proposedByRole: byRole,
+        visitCharge: terms.visitCharge,
+        inspectionTerms: terms.inspectionTerms.slice(0, 1000),
+        initialEstimate: terms.initialEstimate,
+        expectedArrival: terms.expectedArrival.slice(0, 200),
+        materialPartsTerms: (terms.materialPartsTerms || '').slice(0, 500),
+        additionalRequirements: (terms.additionalRequirements || '').slice(0, 500),
+        additionalConditions: (terms.additionalConditions || '').slice(0, 500),
+        notes: (terms.notes || '').slice(0, 500),
+        userConfirmed: byRole === 'USER',
+        proConfirmed: byRole === 'SERVICE_PROFESSIONAL',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.update(reqRef, {
+        agreementVersion: nextVer,
+        userAgreedVersion: byRole === 'USER' ? nextVer : 0,
+        proAgreedVersion: byRole === 'SERVICE_PROFESSIONAL' ? nextVer : 0,
+        visitCharge: terms.visitCharge,
+        initialEstimate: terms.initialEstimate,
+        status: 'MUTUAL_AGREEMENT_PENDING',
+        timeline: [
+          ...prevTimeline,
+          { at: nowIso, actor: actorName, label: `Proposed agreement v${nextVer} — prior confirmations invalidated`, status: 'MUTUAL_AGREEMENT_PENDING' },
+        ],
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `serviceRequests/${requestId}/agreements`);
+  }
+}
+
+export async function confirmAgreementTx(
+  requestId: string,
+  version: number,
+  actorName: string,
+  byRole: 'USER' | 'SERVICE_PROFESSIONAL',
+  generatedStartOtp: string
+): Promise<void> {
+  const reqRef = doc(db, 'serviceRequests', requestId);
+  const agrRef = doc(db, 'serviceRequests', requestId, 'agreements', `v${version}`);
+  try {
+    await runTransaction(db, async (tx) => {
+      const [reqSnap, agrSnap] = await Promise.all([tx.get(reqRef), tx.get(agrRef)]);
+      if (!reqSnap.exists() || !agrSnap.exists()) throw new Error('AGREEMENT_NOT_FOUND');
+      const d = reqSnap.data();
+      if (Number(d.agreementVersion) !== version) throw new Error('STALE_AGREEMENT_VERSION');
+
+      const userAgreed = byRole === 'USER' ? version : Number(d.userAgreedVersion || 0);
+      const proAgreed = byRole === 'SERVICE_PROFESSIONAL' ? version : Number(d.proAgreedVersion || 0);
+      const bothAgreed = userAgreed === version && proAgreed === version;
+      const nextStatus: BookingStatus = bothAgreed ? 'CONFIRMED' : 'MUTUAL_AGREEMENT_PENDING';
+      const nowIso = new Date().toISOString();
+      const prevTimeline = Array.isArray(d.timeline) ? d.timeline : [];
+
+      tx.update(agrRef, {
+        ...(byRole === 'USER' ? { userConfirmed: true } : { proConfirmed: true }),
+        updatedAt: serverTimestamp(),
+      });
+
+      const patch: Record<string, unknown> = {
+        ...(byRole === 'USER' ? { userAgreedVersion: version } : { proAgreedVersion: version }),
+        status: nextStatus,
+        timeline: [
+          ...prevTimeline,
+          {
+            at: nowIso,
+            actor: actorName,
+            label: bothAgreed
+              ? `Mutual agreement v${version} confirmed by both parties — booking CONFIRMED`
+              : `${byRole === 'USER' ? 'Customer' : 'Professional'} confirmed agreement v${version}`,
+            status: nextStatus,
+          },
+        ],
+        updatedAt: serverTimestamp(),
+      };
+      if (bothAgreed && !d.startOtp) {
+        patch.startOtp = generatedStartOtp;
+      }
+      tx.update(reqRef, patch);
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `serviceRequests/${requestId}/agreements/v${version}`);
+  }
+}
+
+// ---- Gated Private Address ----
+export async function savePrivateAddressFs(
+  requestId: string,
+  addr: { fullAddress: string; landmark?: string; contactPhone?: string }
+): Promise<void> {
+  try {
+    await setDoc(doc(db, 'serviceRequests', requestId, 'private', 'address'), {
+      fullAddress: addr.fullAddress.slice(0, 500),
+      landmark: (addr.landmark || '').slice(0, 160),
+      contactPhone: (addr.contactPhone || '').slice(0, 24),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `serviceRequests/${requestId}/private/address`);
+  }
+}
+
+export async function getPrivateAddressFs(
+  requestId: string
+): Promise<{ fullAddress: string; landmark?: string; contactPhone?: string } | null> {
+  try {
+    const snap = await getDoc(doc(db, 'serviceRequests', requestId, 'private', 'address'));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return {
+      fullAddress: String(d.fullAddress || ''),
+      landmark: d.landmark ? String(d.landmark) : undefined,
+      contactPhone: d.contactPhone ? String(d.contactPhone) : undefined,
+    };
+  } catch {
+    // Expected PERMISSION_DENIED before CONFIRMED for assigned pro
+    return null;
+  }
+}
+
+// ---- State Machine Transition Helper ----
+export async function transitionBookingTx(
+  requestId: string,
+  nextStatus: BookingStatus,
+  actorLabel: string,
+  timelineLabel: string,
+  extraFields: Record<string, unknown> = {}
+): Promise<void> {
+  const reqRef = doc(db, 'serviceRequests', requestId);
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(reqRef);
+      if (!snap.exists()) throw new Error('REQUEST_NOT_FOUND');
+      const d = snap.data();
+      const current = d.status as BookingStatus;
+      if (current !== nextStatus && !canTransition(current, nextStatus)) {
+        throw new Error(`INVALID_TRANSITION:${current}->${nextStatus}`);
+      }
+      const prevTimeline = Array.isArray(d.timeline) ? d.timeline : [];
+      tx.update(reqRef, {
+        ...extraFields,
+        status: nextStatus,
+        timeline: [...prevTimeline, { at: new Date().toISOString(), actor: actorLabel, label: timelineLabel, status: nextStatus }],
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `serviceRequests/${requestId}`);
+  }
+}
+
+export async function addEvidenceMetadataFs(
+  requestId: string,
+  ev: EvidenceRecord
+): Promise<void> {
+  try {
+    await setDoc(doc(db, 'serviceRequests', requestId, 'evidence', ev.id), {
+      id: ev.id,
+      repairId: ev.repairId,
+      stage: ev.stage,
+      uploaderId: ev.uploaderId,
+      mediaType: ev.mediaType,
+      fileName: ev.fileName || '',
+      durationSec: ev.durationSec || 0,
+      storageProvider: ev.storageProvider,
+      url: ev.url && !ev.url.startsWith('blob:') ? ev.url : '',
+      skippedReason: ev.skippedReason || '',
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `serviceRequests/${requestId}/evidence/${ev.id}`);
+  }
+}
+
+export async function saveRepairCardFs(card: RepairCardRecord): Promise<void> {
+  try {
+    await setDoc(doc(db, 'repairCards', card.id), {
+      id: card.id,
+      requestId: card.requestId,
+      userId: card.userId,
+      proId: card.proId,
+      proName: card.proName,
+      proVerificationSnapshot: card.proVerificationSnapshot,
+      categoryId: card.categoryId,
+      subcategory: card.subcategory,
+      problemText: card.problemText.slice(0, 2000),
+      aiRecommendedCategory: card.aiRecommendedCategory || '',
+      visitCharge: card.visitCharge,
+      initialEstimate: card.initialEstimate,
+      approvedEstimate: card.approvedEstimate,
+      additionalWorkTotal: card.additionalWorkTotal,
+      finalReportedPrice: card.finalReportedPrice,
+      customerConfirmedPaid: card.customerConfirmedPaid,
+      hasPriceDiscrepancy: card.hasPriceDiscrepancy,
+      beforeEvidenceSummary: card.beforeEvidenceSummary,
+      afterEvidenceSummary: card.afterEvidenceSummary,
+      completionStatus: card.completionStatus,
+      resolutionStatus: card.resolutionStatus,
+      warrantyNote: card.warrantyNote || '',
+      feedback: card.feedback || null,
+      complaintRef: card.complaintRef || '',
+      timeline: card.timeline.slice(0, 60),
+      isDemo: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `repairCards/${card.id}`);
+  }
+}
+
+export async function createComplaintFs(cmp: ComplaintRecord): Promise<void> {
+  try {
+    await setDoc(doc(db, 'complaints', cmp.id), {
+      id: cmp.id,
+      requestId: cmp.requestId,
+      repairId: cmp.repairId,
+      raisedBy: cmp.raisedBy,
+      raisedByName: cmp.raisedByName,
+      againstProId: cmp.againstProId,
+      againstProName: cmp.againstProName,
+      status: cmp.status,
+      reason: cmp.reason.slice(0, 200),
+      details: cmp.details.slice(0, 2000),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `complaints/${cmp.id}`);
+  }
+}
+
+export async function linkComplaintToRepairCardFs(repairId: string, complaintId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'repairCards', repairId), {
+      complaintRef: complaintId,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    console.warn('Could not link complaintRef to repair card:', err);
+  }
+}
+
+export async function closeCompetingInvitationsFs(requestId: string, winningProId: string): Promise<void> {
+  try {
+    const invsSnap = await getDocs(collection(db, 'serviceRequests', requestId, 'invitations'));
+    const batch = writeBatch(db);
+    const nowIso = new Date().toISOString();
+    let changed = 0;
+    invsSnap.docs.forEach((d) => {
+      if (d.id !== winningProId && d.data().status === 'PENDING') {
+        batch.update(d.ref, { status: 'CLOSED_OTHER_ACCEPTED', respondedAt: nowIso, updatedAt: serverTimestamp() });
+        changed += 1;
+      }
+    });
+    if (changed > 0) await batch.commit();
+  } catch (err) {
+    console.warn('Competing invitations sync deferred:', err);
+  }
+}
+
+export async function respondToComplaintFs(complaintId: string, proResponse: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'complaints', complaintId), {
+      proResponse: proResponse.slice(0, 2000),
+      status: 'PRO_RESPONDED',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `complaints/${complaintId}`);
+  }
+}
+
+export async function markNotificationReadFs(id: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'notifications', id), { read: true });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `notifications/${id}`);
+  }
+}
+
+export async function appendAuditLogFs(log: AuditLogRecord): Promise<void> {
+  try {
+    await setDoc(doc(db, 'auditLogs', log.id), {
+      id: log.id,
+      actorId: log.actorId,
+      actorRole: log.actorRole,
+      action: log.action,
+      targetType: log.targetType,
+      targetId: log.targetId,
+      summary: log.summary.slice(0, 500),
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    console.warn('Audit log write skipped:', err);
+  }
+}
+
+// ---- Scoped Real-Time Subscriptions ----
+export function subscribeProfessionals(cb: (pros: ProfessionalProfile[]) => void): Unsubscribe {
+  const q = query(collection(db, 'professionals'), limit(50));
+  return onSnapshot(
+    q,
+    (snap) => cb(snap.docs.map((d) => mapProDoc(d.id, d.data()))),
+    (err) => console.warn('professionals listener error:', err)
+  );
+}
+
+export function subscribeUserRequests(uid: string, cb: (reqs: ServiceRequestRecord[]) => void): Unsubscribe {
+  const q = query(collection(db, 'serviceRequests'), where('userId', '==', uid), limit(30));
+  return onSnapshot(
+    q,
+    (snap) => cb(snap.docs.map((d) => mapRequestDoc(d.id, d.data()))),
+    (err) => handleFirestoreError(err, OperationType.LIST, 'serviceRequests')
+  );
+}
+
+export function subscribeProAssignedRequests(uid: string, cb: (reqs: ServiceRequestRecord[]) => void): Unsubscribe {
+  const q = query(collection(db, 'serviceRequests'), where('assignedProId', '==', uid), limit(30));
+  return onSnapshot(
+    q,
+    (snap) => cb(snap.docs.map((d) => mapRequestDoc(d.id, d.data()))),
+    (err) => handleFirestoreError(err, OperationType.LIST, 'serviceRequests')
+  );
+}
+
+export function subscribeProInvitedRequests(uid: string, cb: (reqs: ServiceRequestRecord[]) => void): Unsubscribe {
+  const q = query(collection(db, 'serviceRequests'), where('invitedProIds', 'array-contains', uid), limit(30));
+  return onSnapshot(
+    q,
+    (snap) => cb(snap.docs.map((d) => mapRequestDoc(d.id, d.data()))),
+    (err) => console.warn('invited requests listener error:', err)
+  );
+}
+
+export function subscribeProInvitationGroup(uid: string, cb: (invs: ProviderInvitation[]) => void): Unsubscribe {
+  const q = query(collectionGroup(db, 'invitations'), where('proId', '==', uid), limit(40));
+  return onSnapshot(
+    q,
+    (snap) =>
+      cb(
+        snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            proId: String(data.proId || uid),
+            proName: String(data.proName || ''),
+            requestId: String(data.requestId || ''),
+            userId: String(data.userId || ''),
+            status: (data.status as ProviderInvitation['status']) || 'PENDING',
+            visitCharge: Number(data.visitCharge || 0),
+            respondedAt: data.respondedAt ? String(data.respondedAt) : undefined,
+          };
+        })
+      ),
+    (err) => console.warn('invitations collectionGroup listener:', err)
+  );
+}
+
+export function subscribeAllRequestsAdmin(cb: (reqs: ServiceRequestRecord[]) => void): Unsubscribe {
+  const q = query(collection(db, 'serviceRequests'), limit(50));
+  return onSnapshot(
+    q,
+    (snap) => cb(snap.docs.map((d) => mapRequestDoc(d.id, d.data()))),
+    (err) => handleFirestoreError(err, OperationType.LIST, 'serviceRequests')
+  );
+}
+
+export function subscribeRepairCards(role: AccountRole, uid: string, cb: (cards: RepairCardRecord[]) => void): Unsubscribe {
+  const base = collection(db, 'repairCards');
+  const q =
+    role === 'ADMIN'
+      ? query(base, limit(50))
+      : role === 'SERVICE_PROFESSIONAL'
+        ? query(base, where('proId', '==', uid), limit(50))
+        : query(base, where('userId', '==', uid), limit(50));
+  return onSnapshot(
+    q,
+    (snap) =>
+      cb(
+        snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            requestId: String(data.requestId || ''),
+            userId: String(data.userId || ''),
+            proId: String(data.proId || ''),
+            proName: String(data.proName || ''),
+            proVerificationSnapshot: String(data.proVerificationSnapshot || ''),
+            categoryId: String(data.categoryId || ''),
+            subcategory: String(data.subcategory || ''),
+            problemText: String(data.problemText || ''),
+            aiRecommendedCategory: data.aiRecommendedCategory ? String(data.aiRecommendedCategory) : undefined,
+            visitCharge: Number(data.visitCharge || 0),
+            initialEstimate: Number(data.initialEstimate || 0),
+            approvedEstimate: Number(data.approvedEstimate || 0),
+            additionalWorkTotal: Number(data.additionalWorkTotal || 0),
+            finalReportedPrice: Number(data.finalReportedPrice || 0),
+            customerConfirmedPaid: Number(data.customerConfirmedPaid || 0),
+            hasPriceDiscrepancy: Boolean(data.hasPriceDiscrepancy),
+            beforeEvidenceSummary: String(data.beforeEvidenceSummary || 'Not recorded'),
+            afterEvidenceSummary: String(data.afterEvidenceSummary || 'Not recorded'),
+            completionStatus: String(data.completionStatus || ''),
+            resolutionStatus: (data.resolutionStatus as RepairCardRecord['resolutionStatus']) || 'RESOLVED',
+            warrantyNote: data.warrantyNote ? String(data.warrantyNote) : undefined,
+            feedback: data.feedback || undefined,
+            complaintRef: data.complaintRef ? String(data.complaintRef) : undefined,
+            timeline: Array.isArray(data.timeline) ? (data.timeline as TimelineEntry[]) : [],
+            isDemo: false,
+            createdAt: toIso(data.createdAt),
+            updatedAt: toIso(data.updatedAt),
+          };
+        })
+      ),
+    (err) => console.warn('repairCards listener error:', err)
+  );
+}
+
+export function subscribeComplaints(role: AccountRole, uid: string, cb: (list: ComplaintRecord[]) => void): Unsubscribe {
+  const base = collection(db, 'complaints');
+  const q =
+    role === 'ADMIN'
+      ? query(base, limit(50))
+      : role === 'SERVICE_PROFESSIONAL'
+        ? query(base, where('againstProId', '==', uid), limit(50))
+        : query(base, where('raisedBy', '==', uid), limit(50));
+  return onSnapshot(
+    q,
+    (snap) =>
+      cb(
+        snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            requestId: String(data.requestId || ''),
+            repairId: String(data.repairId || ''),
+            raisedBy: String(data.raisedBy || ''),
+            raisedByName: String(data.raisedByName || ''),
+            againstProId: String(data.againstProId || ''),
+            againstProName: String(data.againstProName || ''),
+            status: (data.status as ComplaintRecord['status']) || 'OPEN',
+            reason: String(data.reason || ''),
+            details: String(data.details || ''),
+            proResponse: data.proResponse ? String(data.proResponse) : undefined,
+            adminNotes: data.adminNotes ? String(data.adminNotes) : undefined,
+            createdAt: toIso(data.createdAt),
+            updatedAt: toIso(data.updatedAt),
+          };
+        })
+      ),
+    (err) => console.warn('complaints listener error:', err)
+  );
+}
+
+export function subscribeNotifications(uid: string, cb: (list: NotificationRecord[]) => void): Unsubscribe {
+  const q = query(collection(db, 'notifications'), where('recipientId', '==', uid), limit(40));
+  return onSnapshot(
+    q,
+    (snap) =>
+      cb(
+        snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            recipientId: String(data.recipientId || uid),
+            recipientRole: (data.recipientRole as AccountRole) || 'USER',
+            title: String(data.title || ''),
+            body: String(data.body || ''),
+            read: Boolean(data.read),
+            refId: data.refId ? String(data.refId) : undefined,
+            createdAt: toIso(data.createdAt),
+          };
+        })
+      ),
+    (err) => console.warn('notifications listener error:', err)
+  );
+}
+
+export function subscribeAuditLogsAdmin(cb: (logs: AuditLogRecord[]) => void): Unsubscribe {
+  const q = query(collection(db, 'auditLogs'), limit(60));
+  return onSnapshot(
+    q,
+    (snap) =>
+      cb(
+        snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            actorId: String(data.actorId || ''),
+            actorRole: (data.actorRole as AccountRole) || 'USER',
+            action: String(data.action || ''),
+            targetType: String(data.targetType || ''),
+            targetId: String(data.targetId || ''),
+            summary: String(data.summary || ''),
+            createdAt: toIso(data.createdAt),
+          };
+        })
+      ),
+    (err) => console.warn('auditLogs listener error:', err)
+  );
+}
+
+export function subscribeRequestSubcollections(
+  requestId: string,
+  options: { canViewPrivateThread: boolean; canListInvitations: boolean },
+  callbacks: {
+    onMessages: (msgs: ChatMessage[]) => void;
+    onAgreements: (agrs: AgreementVersion[]) => void;
+    onInvitations: (invs: ProviderInvitation[]) => void;
+    onEvidence: (evs: EvidenceRecord[]) => void;
+  }
+): () => void {
+  const unsubs: Unsubscribe[] = [];
+
+  if (options.canViewPrivateThread) {
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'serviceRequests', requestId, 'messages'), limit(80)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => {
+              const data = d.data();
+              return {
+                id: d.id,
+                senderId: String(data.senderId || ''),
+                senderName: String(data.senderName || ''),
+                senderRole: (data.senderRole as ChatMessage['senderRole']) || 'USER',
+                body: String(data.body || ''),
+                createdAt: toIso(data.createdAt),
+              };
+            })
+            .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+          callbacks.onMessages(list);
+        },
+        (err) => console.warn('messages listener error:', err)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'serviceRequests', requestId, 'agreements'), limit(30)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => {
+              const data = d.data();
+              return {
+                version: Number(data.version || 1),
+                proposedBy: String(data.proposedBy || ''),
+                proposedByRole: (data.proposedByRole as AgreementVersion['proposedByRole']) || 'SERVICE_PROFESSIONAL',
+                visitCharge: Number(data.visitCharge || 0),
+                inspectionTerms: String(data.inspectionTerms || ''),
+                initialEstimate: Number(data.initialEstimate || 0),
+                expectedArrival: String(data.expectedArrival || ''),
+                materialPartsTerms: data.materialPartsTerms ? String(data.materialPartsTerms) : undefined,
+                additionalRequirements: String(data.additionalRequirements || ''),
+                additionalConditions: data.additionalConditions ? String(data.additionalConditions) : undefined,
+                notes: String(data.notes || ''),
+                userConfirmed: Boolean(data.userConfirmed),
+                proConfirmed: Boolean(data.proConfirmed),
+                createdAt: toIso(data.createdAt),
+                updatedAt: toIso(data.updatedAt),
+              };
+            })
+            .sort((a, b) => b.version - a.version);
+          callbacks.onAgreements(list);
+        },
+        (err) => console.warn('agreements listener error:', err)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'serviceRequests', requestId, 'evidence'), limit(30)),
+        (snap) => {
+          callbacks.onEvidence(
+            snap.docs.map((d) => {
+              const data = d.data();
+              return {
+                id: d.id,
+                repairId: String(data.repairId || ''),
+                stage: (data.stage as EvidenceRecord['stage']) || 'BEFORE',
+                uploaderId: String(data.uploaderId || ''),
+                mediaType: (data.mediaType as EvidenceRecord['mediaType']) || 'skipped',
+                fileName: data.fileName ? String(data.fileName) : undefined,
+                durationSec: data.durationSec !== undefined ? Number(data.durationSec) : undefined,
+                storageProvider: (data.storageProvider as EvidenceRecord['storageProvider']) || 'LOCAL_PREVIEW_ONLY',
+                url: data.url ? String(data.url) : undefined,
+                skippedReason: data.skippedReason ? String(data.skippedReason) : undefined,
+                createdAt: toIso(data.createdAt),
+              };
+            })
+          );
+        },
+        (err) => console.warn('evidence listener error:', err)
+      )
+    );
+  }
+
+  if (options.canListInvitations) {
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'serviceRequests', requestId, 'invitations'), limit(20)),
+        (snap) => {
+          callbacks.onInvitations(
+            snap.docs.map((d) => {
+              const data = d.data();
+              return {
+                proId: String(data.proId || d.id),
+                proName: String(data.proName || ''),
+                requestId: String(data.requestId || requestId),
+                userId: String(data.userId || ''),
+                status: (data.status as ProviderInvitation['status']) || 'PENDING',
+                visitCharge: Number(data.visitCharge || 0),
+                respondedAt: data.respondedAt ? String(data.respondedAt) : undefined,
+              };
+            })
+          );
+        },
+        (err) => console.warn('invitations listener error:', err)
+      )
+    );
+  }
+
+  return () => {
+    unsubs.forEach((u) => u());
+  };
+}

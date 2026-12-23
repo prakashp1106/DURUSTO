@@ -1,0 +1,221 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "User Account",
+      "description": "Public-safe role routing and profile metadata for a DURUSTO account.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["USER", "SERVICE_PROFESSIONAL", "ADMIN"] },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "preferredLanguage": { "type": "string", "minLength": 2, "maxLength": 12 },
+        "photoUrl": { "type": "string", "maxLength": 500 },
+        "verificationStatus": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "displayName", "preferredLanguage", "verificationStatus", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "User Private Info",
+      "description": "Strictly isolated PII for an account owner or admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "mobile": { "type": "string", "maxLength": 24 },
+        "preferredLocality": { "type": "string", "maxLength": 160 },
+        "savedAddresses": { "type": "array" },
+        "termsAcceptedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "ProfessionalProfile": {
+      "title": "Service Professional Public Profile",
+      "description": "Customer-visible professional profile excluding sensitive verification documents.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "primaryCategory": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "subcategories": { "type": "array" },
+        "skills": { "type": "array" },
+        "yearsExperience": { "type": "number" },
+        "description": { "type": "string", "maxLength": 1000 },
+        "locality": { "type": "string", "maxLength": 160 },
+        "visitCharge": { "type": "number" },
+        "availability": { "type": "string", "enum": ["AVAILABLE", "BUSY", "OFFLINE"] },
+        "verificationStatus": { "type": "string", "maxLength": 80 },
+        "isEligible": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "primaryCategory", "locality", "visitCharge", "availability", "verificationStatus", "isEligible", "updatedAt"]
+    },
+    "ProfessionalPrivateVerification": {
+      "title": "Professional Private Verification",
+      "description": "Restricted verification records and metadata accessible only to the professional and admins.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "legalName": { "type": "string", "maxLength": 160 },
+        "residentialAddress": { "type": "string", "maxLength": 400 },
+        "policeCheckStatus": { "type": "string", "maxLength": 64 },
+        "licenseRef": { "type": "string", "maxLength": 120 },
+        "documents": { "type": "array" },
+        "reviewNotes": { "type": "string", "maxLength": 1000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "legalName", "updatedAt"]
+    },
+    "ServiceRequest": {
+      "title": "Service Request / Booking",
+      "description": "State-machine-controlled booking lifecycle without raw private address.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assignedProId": { "type": "string", "maxLength": 128 },
+        "categoryId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "subcategory": { "type": "string", "maxLength": 160 },
+        "problemText": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "status": { "type": "string", "maxLength": 48 },
+        "visitCharge": { "type": "number" },
+        "initialEstimate": { "type": "number" },
+        "approvedEstimate": { "type": "number" },
+        "finalReportedPrice": { "type": "number" },
+        "agreementVersion": { "type": "number" },
+        "userAgreedVersion": { "type": "number" },
+        "proAgreedVersion": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "categoryId", "problemText", "status", "agreementVersion", "createdAt", "updatedAt"]
+    },
+    "RepairCard": {
+      "title": "Repair Card",
+      "description": "Structured long-term trust record of completed repair service.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "proId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "categoryId": { "type": "string", "maxLength": 64 },
+        "resolutionStatus": { "type": "string", "maxLength": 64 },
+        "finalReportedPrice": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "requestId", "userId", "proId", "categoryId", "resolutionStatus", "createdAt"]
+    },
+    "Complaint": {
+      "title": "Complaint",
+      "description": "Dispute or concern linked to a service request and Repair Card.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestId": { "type": "string", "maxLength": 128 },
+        "raisedBy": { "type": "string", "maxLength": 128 },
+        "againstProId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["OPEN", "UNDER_REVIEW", "PRO_RESPONDED", "RESOLVED", "APPEALED", "CLOSED"] },
+        "reason": { "type": "string", "maxLength": 200 },
+        "details": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "requestId", "raisedBy", "status", "reason", "createdAt", "updatedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Targeted notification for a User, Professional, or Admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 160 },
+        "body": { "type": "string", "maxLength": 500 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "recipientId", "title", "body", "read", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "Audit Log",
+      "description": "Append-only operational and security record visible to Admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorId": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "maxLength": 120 },
+        "targetType": { "type": "string", "maxLength": 80 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorId", "action", "targetType", "targetId", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Server/console managed admin allowlist."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Role-aware account metadata."
+    },
+    "/users/{uid}/private/info": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated customer PII and saved addresses."
+    },
+    "/professionals/{uid}": {
+      "schema": { "$ref": "#/entities/ProfessionalProfile" },
+      "description": "Public professional directory record."
+    },
+    "/professionals/{uid}/private/verification": {
+      "schema": { "$ref": "#/entities/ProfessionalPrivateVerification" },
+      "description": "Restricted professional onboarding and document records."
+    },
+    "/serviceRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/ServiceRequest" },
+      "description": "Core booking state machine documents."
+    },
+    "/serviceRequests/{requestId}/private/address": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Gated exact customer address exposed only after mutual agreement confirmation."
+    },
+    "/serviceRequests/{requestId}/invitations/{proId}": {
+      "schema": { "$ref": "#/entities/ServiceRequest" },
+      "description": "Per-professional request dispatch and concurrency-safe provisional acceptance records."
+    },
+    "/serviceRequests/{requestId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ServiceRequest" },
+      "description": "Private conversation messages between customer and provisionally assigned professional."
+    },
+    "/serviceRequests/{requestId}/agreements/{version}": {
+      "schema": { "$ref": "#/entities/ServiceRequest" },
+      "description": "Versioned mutual agreement proposals requiring independent confirmation by both sides."
+    },
+    "/serviceRequests/{requestId}/evidence/{evidenceId}": {
+      "schema": { "$ref": "#/entities/ServiceRequest" },
+      "description": "Before/after evidence metadata linked to Cloudinary/local preview refs."
+    },
+    "/repairCards/{cardId}": {
+      "schema": { "$ref": "#/entities/RepairCard" },
+      "description": "Customer and professional long-term repair records."
+    },
+    "/complaints/{complaintId}": {
+      "schema": { "$ref": "#/entities/Complaint" },
+      "description": "Fair evidence-based complaint and appeal records."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Account-scoped notifications."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Admin-readable append-only audit trail."
+    }
+  }
+}
