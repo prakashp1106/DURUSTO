@@ -693,6 +693,7 @@ async function main() {
     await assertSucceeds(getDoc(doc(userA, 'complaints', 'cmp_ok', 'messages', 'cm_pub')));
     await assertSucceeds(getDoc(doc(pro1, 'complaints', 'cmp_ok', 'messages', 'cm_pub')));
     await assertFails(getDoc(doc(userB, 'complaints', 'cmp_ok', 'messages', 'cm_pub')));
+    await assertFails(getDoc(doc(pro2, 'complaints', 'cmp_ok', 'messages', 'cm_pub')));
     await assertFails(getDoc(doc(userA, 'complaints', 'cmp_ok', 'messages', 'cm_priv')));
     await assertFails(getDoc(doc(pro1, 'complaints', 'cmp_ok', 'messages', 'cm_priv')));
     await assertSucceeds(getDoc(doc(admin, 'complaints', 'cmp_ok', 'messages', 'cm_priv')));
@@ -703,8 +704,38 @@ async function main() {
     await assertSucceeds(getDoc(doc(userA, 'complaints', 'cmp_ok', 'evidence', 'cev_1')));
     await assertSucceeds(getDoc(doc(pro1, 'complaints', 'cmp_ok', 'evidence', 'cev_1')));
     await assertFails(getDoc(doc(userB, 'complaints', 'cmp_ok', 'evidence', 'cev_1')));
+    await assertFails(getDoc(doc(pro2, 'complaints', 'cmp_ok', 'evidence', 'cev_1')));
     await assertFails(setDoc(doc(userA, 'complaints', 'cmp_ok', 'evidence', 'cev_write'), {
       id: 'cev_write', fileName: 'x.jpg', mediaType: 'image',
+    }));
+    // Server-schema complaint (explicit customerUid + assignedProId) & missing againstProId safety
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'complaints', 'cmp_srv'), {
+        id: 'cmp_srv', requestId: 'req_1', raisedBy: 'user_a',
+        customerUid: 'user_a', assignedProId: 'pro_1', againstProId: 'pro_1',
+        status: 'OPEN', reason: 'Server-created complaint', createdAt: new Date(), updatedAt: new Date(),
+      });
+      await setDoc(doc(db, 'complaints', 'cmp_srv', 'messages', 'cm_srv_pub'), {
+        id: 'cm_srv_pub', complaintId: 'cmp_srv', senderId: 'admin_uid', senderRole: 'ADMIN',
+        visibility: 'PARTICIPANTS', body: 'Update', createdAt: new Date(),
+      });
+      await setDoc(doc(db, 'complaints', 'cmp_srv', 'messages', 'cm_srv_priv'), {
+        id: 'cm_srv_priv', complaintId: 'cmp_srv', senderId: 'admin_uid', senderRole: 'ADMIN',
+        visibility: 'INTERNAL_ADMIN', body: 'Internal', createdAt: new Date(),
+      });
+      await setDoc(doc(db, 'complaints', 'cmp_no_pro'), {
+        id: 'cmp_no_pro', requestId: 'req_race', raisedBy: 'user_a',
+        status: 'OPEN', reason: 'Unassigned complaint', createdAt: new Date(), updatedAt: new Date(),
+      });
+    });
+    await assertSucceeds(getDoc(doc(userA, 'complaints', 'cmp_srv', 'messages', 'cm_srv_pub')));
+    await assertSucceeds(getDoc(doc(pro1, 'complaints', 'cmp_srv', 'messages', 'cm_srv_pub')));
+    await assertFails(getDoc(doc(pro2, 'complaints', 'cmp_srv', 'messages', 'cm_srv_pub')));
+    await assertFails(getDoc(doc(userA, 'complaints', 'cmp_srv', 'messages', 'cm_srv_priv')));
+    await assertFails(getDoc(doc(pro1, 'complaints', 'cmp_srv', 'messages', 'cm_srv_priv')));
+    await assertFails(updateDoc(doc(pro1, 'complaints', 'cmp_no_pro'), {
+      status: 'PRO_RESPONDED', proResponse: 'Should fail cleanly', updatedAt: serverTimestamp(),
     }));
     // booking evidence allows mediaType 'image'
     await assertSucceeds(setDoc(doc(pro1, 'serviceRequests', 'req_1', 'evidence', 'ev_image_ok'), {

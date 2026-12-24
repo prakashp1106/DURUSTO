@@ -275,8 +275,8 @@ service cloud.firestore {
         // Block client-written OTP fields on live (non-demo) bookings
         && (resData.get('isDemo', false) == true || !changed.hasAny(['startOtp', 'completionOtp']))
         && (reqData.status != 'CONFIRMED' || (
-          reqData.userAgreedVersion == reqData.agreementVersion &&
-          resData.proAgreedVersion == reqData.agreementVersion &&
+          reqData.get('userAgreedVersion', 0) == reqData.agreementVersion &&
+          resData.get('proAgreedVersion', 0) == reqData.agreementVersion &&
           reqData.agreementVersion > 0
         ))
         // Customer cannot modify proAgreedVersion except resetting to 0 on agreementVersion + 1
@@ -320,8 +320,8 @@ service cloud.firestore {
         // Block client-written OTP fields on live (non-demo) bookings
         && (resData.get('isDemo', false) == true || !changed.hasAny(['startOtp', 'completionOtp']))
         && (reqData.status != 'CONFIRMED' || (
-          reqData.proAgreedVersion == reqData.agreementVersion &&
-          resData.userAgreedVersion == reqData.agreementVersion &&
+          reqData.get('proAgreedVersion', 0) == reqData.agreementVersion &&
+          resData.get('userAgreedVersion', 0) == reqData.agreementVersion &&
           reqData.agreementVersion > 0
         ))
         // Assigned pro cannot modify userAgreedVersion except resetting to 0 on agreementVersion + 1
@@ -344,9 +344,9 @@ service cloud.firestore {
         && (
           (resData.userId == request.auth.uid
             && canCustomerUpdateRequest(reqData, resData, changed)) ||
-          (resData.assignedProId == request.auth.uid
+          (resData.get('assignedProId', null) == request.auth.uid
             && canAssignedProUpdateRequest(reqData, resData, changed)) ||
-          (resData.assignedProId == null
+          (resData.get('assignedProId', null) == null
             && resData.status == 'SENT_TO_PROVIDERS'
             && canProAcceptRequest(requestId, reqData, resData, changed))
         );
@@ -556,6 +556,23 @@ service cloud.firestore {
         && data.heldForLegalException is number && data.heldForLegalException >= 0
         && data.summary is string && data.summary.size() <= 500
         && data.executedBy == request.auth.uid;
+    }
+
+    // Null-safe complaint participant check supporting both client-created complaints
+    // (raisedBy, againstProId) and server-created complaints (customerUid, assignedProId).
+    function isComplaintParticipantData(data, uid) {
+      return data.get('raisedBy', '') == uid
+        || data.get('customerUid', '') == uid
+        || data.get('assignedProId', '') == uid
+        || data.get('againstProId', '') == uid;
+    }
+
+    function isComplaintParticipant(complaintId) {
+      return exists(/databases/$(database)/documents/complaints/$(complaintId))
+        && isComplaintParticipantData(
+          get(/databases/$(database)/documents/complaints/$(complaintId)).data,
+          request.auth.uid
+        );
     }
 
     // ---- Collection Rules ----
@@ -943,7 +960,7 @@ service cloud.firestore {
         && isServerTimestamp(incoming().updatedAt)
         && (
           isAdmin() ||
-          (existing().againstProId == request.auth.uid
+          (existing().get('againstProId', '') == request.auth.uid
             && existing().status in ['OPEN', 'UNDER_REVIEW', 'WAITING_FOR_PROFESSIONAL']
             && incoming().status == 'PRO_RESPONDED'
             && incoming().diff(existing()).affectedKeys().hasOnly(['proResponse', 'status', 'updatedAt']))
@@ -953,11 +970,7 @@ service cloud.firestore {
       match /messages/{msgId} {
         allow get, list: if isValidId(complaintId) && isSignedIn() && (
           isAdmin() ||
-          (existing().visibility == 'PARTICIPANTS' && (
-            get(/databases/$(database)/documents/complaints/$(complaintId)).data.raisedBy == request.auth.uid ||
-            get(/databases/$(database)/documents/complaints/$(complaintId)).data.customerUid == request.auth.uid ||
-            get(/databases/$(database)/documents/complaints/$(complaintId)).data.assignedProId == request.auth.uid
-          ))
+          (existing().get('visibility', '') == 'PARTICIPANTS' && isComplaintParticipant(complaintId))
         );
         allow create, update, delete: if false;
       }
@@ -965,9 +978,7 @@ service cloud.firestore {
       match /evidence/{evId} {
         allow get, list: if isValidId(complaintId) && isSignedIn() && (
           isAdmin() ||
-          get(/databases/$(database)/documents/complaints/$(complaintId)).data.raisedBy == request.auth.uid ||
-          get(/databases/$(database)/documents/complaints/$(complaintId)).data.customerUid == request.auth.uid ||
-          get(/databases/$(database)/documents/complaints/$(complaintId)).data.assignedProId == request.auth.uid
+          isComplaintParticipant(complaintId)
         );
         allow create, update, delete: if false;
       }
