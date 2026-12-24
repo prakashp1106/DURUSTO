@@ -60,11 +60,22 @@ jobs:
       - name: Run core logic and rules-parity tests
         run: npm run test:core
 
-      - name: Run Mappls integration verification
-        run: npm run test:mappls
-
+      # Build MUST precede all HTTP verification suites (test:mappls, test:prod,
+      # test:security, test:trust) because they spawn compiled server.js serving dist/index.html.
       - name: Build production bundle and server
-        run: npm run build
+        run: |
+          npm run build
+          test -f server.js && test -f dist/index.html
+
+      - name: Run Mappls integration verification (deterministic unconfigured/auth contract; no live Mappls API)
+        env:
+          MAPPLS_TEST_PORT: "3098"
+          MAPPLS_TEST_TIMEOUT_MS: "20000"
+          MAPPLS_CLIENT_ID: ""
+          MAPPLS_CLIENT_SECRET: ""
+          MAPPLS_REST_KEY: ""
+          MAPPLS_AUTH_MODE: "auto"
+        run: npm run test:mappls
 
       - name: Run production server smoke tests
         run: npm run test:prod

@@ -10,7 +10,9 @@
  *   npm run test:mappls
  */
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   computeFairLocationMatchScore,
   decodePolyline,
@@ -22,8 +24,19 @@ import {
 } from '../src/lib/geo';
 import { getMapplsServerConfig } from '../server/mappls';
 
-const PORT = 3098;
+const parsedPort = Number(process.env.MAPPLS_TEST_PORT || 3098);
+const PORT = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 3098;
 const BASE = `http://127.0.0.1:${PORT}`;
+const parsedTimeout = Number(process.env.MAPPLS_TEST_TIMEOUT_MS || 15_000);
+const STARTUP_TIMEOUT_MS = Number.isFinite(parsedTimeout) && parsedTimeout >= 3_000 ? parsedTimeout : 15_000;
+const SERVER_ENTRY = path.resolve(process.cwd(), 'server.js');
+const DIST_INDEX = path.resolve(process.cwd(), 'dist', 'index.html');
+const MAX_LOG_CHARS = 4_000;
+
+function appendLog(buf: string, chunk: unknown): string {
+  const next = buf + String(chunk);
+  return next.length > MAX_LOG_CHARS ? next.slice(-MAX_LOG_CHARS) : next;
+}
 
 function testPureGeoHelpers() {
   // Coordinate bounds
@@ -112,40 +125,136 @@ function testPureGeoHelpers() {
   console.log('PASS [geo] Pure geospatial helpers, polyline decoding & eligibility-gated match scoring');
 }
 
-async function waitForServer(timeoutMs = 8000): Promise<void> {
+interface ServerTracker {
+  child: ChildProcess;
+  getStdout: () => string;
+  getStderr: () => string;
+  getExitInfo: () => { exited: boolean; code: number | null; signal: NodeJS.Signals | null; spawnError: Error | null };
+  waitForExit: (timeoutMs?: number) => Promise<number | null>;
+}
+
+function formatDiagnostics(tracker: ServerTracker, extra?: string): string {
+  const { exited, code, signal, spawnError } = tracker.getExitInfo();
+  return [
+    extra ? `reason=${extra}` : '',
+    `url=${BASE}/api/health`,
+    `exited=${exited} code=${code ?? 'null'} signal=${signal ?? 'null'}`,
+    spawnError ? `spawnError=${spawnError.message}` : '',
+    `stdout=${tracker.getStdout().trim() || '<empty>'}`,
+    `stderr=${tracker.getStderr().trim() || '<empty>'}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+async function waitForServer(tracker: ServerTracker, timeoutMs = STARTUP_TIMEOUT_MS): Promise<void> {
   const start = Date.now();
+  let lastError = 'no response yet';
+  let attempt = 0;
+
   while (Date.now() - start < timeoutMs) {
-    try {
-      const r = await fetch(`${BASE}/api/health`);
-      if (r.ok) return;
-    } catch {
-      // retry
+    const info = tracker.getExitInfo();
+    if (info.spawnError) {
+      throw new Error(`Failed to spawn server.js for Mappls verification.\n${formatDiagnostics(tracker, info.spawnError.message)}`);
     }
+    if (info.exited) {
+      throw new Error(`Server exited prematurely before becoming ready for Mappls verification.\n${formatDiagnostics(tracker)}`);
+    }
+
+    attempt += 1;
+    const remainingMs = timeoutMs - (Date.now() - start);
+    const reqTimeoutMs = Math.max(250, Math.min(2_000, remainingMs));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), reqTimeoutMs);
+    try {
+      const r = await fetch(`${BASE}/api/health`, { signal: controller.signal });
+      if (r.ok) return;
+      lastError = `HTTP ${r.status}`;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    } finally {
+      clearTimeout(timer);
+    }
+
     await new Promise((r) => setTimeout(r, 150));
   }
-  throw new Error('Server did not start in time for Mappls verification.');
+
+  throw new Error(
+    `Server did not start in time (${timeoutMs}ms, ${attempt} attempts) for Mappls verification.\n${formatDiagnostics(tracker, `lastHealthError=${lastError}`)}`
+  );
 }
 
 async function testBackendMapplsEndpoints() {
-  const child = spawn(process.execPath, ['server.js'], {
+  if (!fs.existsSync(SERVER_ENTRY) || !fs.existsSync(DIST_INDEX)) {
+    throw new Error(
+      `Missing production build artifact(s) required for Mappls HTTP verification (server.js=${fs.existsSync(SERVER_ENTRY)}, dist/index.html=${fs.existsSync(DIST_INDEX)}). Run "npm run build" before "npm run test:mappls".`
+    );
+  }
+
+  const child = spawn(process.execPath, [SERVER_ENTRY], {
     env: {
       ...process.env,
       NODE_ENV: 'production',
       PORT: String(PORT),
-      // Explicitly clear any Mappls env vars to verify honest unconfigured contract
+      STRICT_PROD_STARTUP: 'false',
+      ALLOW_DEMO_OTP: 'false',
+      FIREBASE_APP_CHECK_ENFORCED: 'false',
+      FIREBASE_CHECK_REVOKED: 'false',
+      REQUIRE_REDIS_RATE_LIMIT: 'false',
+      DATA_RETENTION_DRY_RUN: 'true',
+      // Explicitly clear any Mappls env vars to verify deterministic unconfigured contract
       MAPPLS_CLIENT_ID: '',
       MAPPLS_CLIENT_SECRET: '',
       MAPPLS_REST_KEY: '',
       MAPPLS_AUTH_MODE: 'auto',
+      APP_URL: BASE,
+      CORS_ALLOWED_ORIGINS: BASE,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
+  let stdout = '';
   let stderr = '';
-  child.stderr?.on('data', (chunk) => { stderr += String(chunk); });
+  let exited = false;
+  let exitCode: number | null = null;
+  let exitSignal: NodeJS.Signals | null = null;
+  let spawnError: Error | null = null;
+
+  child.stdout?.on('data', (chunk) => {
+    stdout = appendLog(stdout, chunk);
+  });
+  child.stderr?.on('data', (chunk) => {
+    stderr = appendLog(stderr, chunk);
+  });
+  child.once('error', (err) => {
+    spawnError = err;
+  });
+
+  const exitPromise = new Promise<number | null>((resolve) => {
+    child.once('exit', (code, signal) => {
+      exited = true;
+      exitCode = code;
+      exitSignal = signal;
+      resolve(code);
+    });
+  });
+
+  const tracker: ServerTracker = {
+    child,
+    getStdout: () => stdout,
+    getStderr: () => stderr,
+    getExitInfo: () => ({ exited, code: exitCode, signal: exitSignal, spawnError }),
+    waitForExit: async (timeoutMs = 5_000) => {
+      if (exited) return exitCode;
+      return await Promise.race([
+        exitPromise,
+        new Promise<number | null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
+      ]);
+    },
+  };
 
   try {
-    await waitForServer();
+    await waitForServer(tracker);
 
     // 1. /api/health returns minimal public status without leaking Mappls internals or secret names
     const healthRes = await fetch(`${BASE}/api/health`);
@@ -229,15 +338,19 @@ async function testBackendMapplsEndpoints() {
     }
 
     // 4. Graceful shutdown
-    const exitPromise = new Promise<number | null>((resolve) => child.once('exit', resolve));
     child.kill('SIGTERM');
-    const code = await exitPromise;
-    assert.equal(code, 0, `Expected graceful exit 0, got ${code}. stderr=${stderr}`);
+    const code = await tracker.waitForExit(5_000);
+    assert.equal(code, 0, `Expected graceful exit 0.\n${formatDiagnostics(tracker)}`);
 
-    console.log('PASS [api] Hardened /api/mappls/* auth enforcement (401), minimal /status & /health, rate limits');
+    console.log('PASS [api] Deterministic unconfigured/auth /api/mappls/* contract (401 fail-closed, minimal /status & /health, rate limits; NOT live Mappls API verification)');
   } finally {
-    if (!child.killed) {
-      child.kill('SIGKILL');
+    if (!exited) {
+      child.kill('SIGTERM');
+      const graceful = await tracker.waitForExit(3_000);
+      if (graceful === null && !exited) {
+        child.kill('SIGKILL');
+        await tracker.waitForExit(2_000);
+      }
     }
   }
 }
