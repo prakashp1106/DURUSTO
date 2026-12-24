@@ -1,10 +1,39 @@
-import React, { useState } from 'react';
-import { ClipboardCheck, FileWarning, History, LogOut, Moon, ShieldCheck, Sun } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ClipboardCheck,
+  FileWarning,
+  HelpCircle,
+  History,
+  LogOut,
+  Moon,
+  ShieldCheck,
+  Sun,
+} from 'lucide-react';
 import { useDurusto } from '../context/DurustoContext';
 import { getCategoryName } from '../data/categories';
 import { getStatusLabel } from '../lib/bookingStateMachine';
+import { authorizedFetch } from '../lib/apiClient';
+import type { ComplaintRecord, ComplaintSeverity, ComplaintStatus } from '../types';
+import { AdminCompliancePanel } from './AdminCompliancePanel';
+import { COMPLAINT_CATEGORY_LIST, HelpSupportPanel } from './HelpSupportPanel';
 
-type AdminTab = 'verifications' | 'bookings' | 'complaints' | 'audit';
+type AdminTab = 'verifications' | 'bookings' | 'complaints' | 'audit' | 'compliance' | 'support';
+
+const COMPLAINT_STATUS_OPTIONS: ComplaintStatus[] = [
+  'SUBMITTED',
+  'ACKNOWLEDGED',
+  'UNDER_REVIEW',
+  'WAITING_FOR_CUSTOMER',
+  'WAITING_FOR_PROFESSIONAL',
+  'ACTION_REQUIRED',
+  'RESOLVED',
+  'REJECTED',
+  'APPEALED',
+  'CLOSED',
+  'OPEN',
+  'PRO_RESPONDED',
+];
 
 export const AdminDashboard: React.FC = () => {
   const {
@@ -26,6 +55,124 @@ export const AdminDashboard: React.FC = () => {
 
   const [tab, setTab] = useState<AdminTab>('verifications');
   const [adminNotes, setAdminNotes] = useState<Record<string, string>>({});
+
+  // Complaint governance state
+  const [serverComplaints, setServerComplaints] = useState<ComplaintRecord[] | null>(null);
+  const [cmpStatusFilter, setCmpStatusFilter] = useState<string>('ALL');
+  const [cmpCategoryFilter, setCmpCategoryFilter] = useState<string>('ALL');
+  const [cmpSeverityFilter, setCmpSeverityFilter] = useState<string>('ALL');
+  const [cmpDateFrom, setCmpDateFrom] = useState<string>('');
+  const [cmpReasonDrafts, setCmpReasonDrafts] = useState<Record<string, string>>({});
+  const [cmpInternalNotes, setCmpInternalNotes] = useState<Record<string, string>>({});
+  const [cmpFeedback, setCmpFeedback] = useState<string>('');
+  const [cmpBusyId, setCmpBusyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isSandboxMode || !isAuthorizedAdmin || tab !== 'complaints') return;
+    let cancelled = false;
+    authorizedFetch('/api/complaints')
+      .then(async (res) => {
+        if (!res.ok) return;
+        const body = (await res.json()) as { complaints?: ComplaintRecord[] };
+        if (!cancelled && Array.isArray(body.complaints)) {
+          setServerComplaints(body.complaints);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isSandboxMode, isAuthorizedAdmin, tab]);
+
+  const effectiveComplaints = serverComplaints ?? complaints;
+
+  const filteredComplaints = useMemo(() => {
+    return effectiveComplaints.filter((c) => {
+      if (cmpStatusFilter !== 'ALL' && c.status !== cmpStatusFilter) return false;
+      if (cmpCategoryFilter !== 'ALL' && (c.category || 'Other') !== cmpCategoryFilter) return false;
+      if (cmpSeverityFilter !== 'ALL' && (c.severity || 'MEDIUM') !== cmpSeverityFilter) return false;
+      if (cmpDateFrom) {
+        const created = new Date(c.createdAt).getTime();
+        const minTime = new Date(`${cmpDateFrom}T00:00:00.000Z`).getTime();
+        if (Number.isFinite(minTime) && created < minTime) return false;
+      }
+      return true;
+    });
+  }, [effectiveComplaints, cmpStatusFilter, cmpCategoryFilter, cmpSeverityFilter, cmpDateFrom]);
+
+  const handleComplaintTransition = async (
+    complaint: ComplaintRecord,
+    nextStatus: ComplaintStatus,
+    defaultReason: string
+  ) => {
+    const reasonText = (cmpReasonDrafts[complaint.id] || '').trim() || defaultReason;
+    if ((nextStatus === 'RESOLVED' || nextStatus === 'REJECTED') && reasonText.length < 5) {
+      setCmpFeedback('Please enter a clear resolution or rejection reason (at least 5 characters).');
+      return;
+    }
+    setCmpBusyId(complaint.id);
+    setCmpFeedback('');
+    try {
+      if (isSandboxMode) {
+        adminUpdateComplaint(complaint.id, nextStatus, reasonText);
+        setCmpFeedback(`${complaint.id} updated to ${nextStatus.replace(/_/g, ' ')} (Sandbox).`);
+        return;
+      }
+      const res = await authorizedFetch(`/api/complaints/${encodeURIComponent(complaint.id)}/transition`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nextStatus,
+          reason: reasonText,
+        }),
+      });
+      const body = (await res.json()) as { complaint?: ComplaintRecord; error?: string; message?: string };
+      if (!res.ok || !body.complaint) {
+        setCmpFeedback(body.message || body.error || 'Could not transition complaint status.');
+        return;
+      }
+      setServerComplaints((prev) =>
+        prev ? prev.map((item) => (item.id === complaint.id ? body.complaint! : item)) : [body.complaint!]
+      );
+      setCmpReasonDrafts((prev) => ({ ...prev, [complaint.id]: '' }));
+      setCmpFeedback(`${complaint.id} transitioned to ${nextStatus.replace(/_/g, ' ')}.`);
+    } catch {
+      setCmpFeedback('Network error updating complaint status.');
+    } finally {
+      setCmpBusyId(null);
+    }
+  };
+
+  const handleAddInternalNote = async (complaintId: string) => {
+    const note = (cmpInternalNotes[complaintId] || '').trim();
+    if (!note) return;
+    setCmpBusyId(complaintId);
+    setCmpFeedback('');
+    try {
+      if (isSandboxMode) {
+        adminUpdateComplaint(complaintId, effectiveComplaints.find((c) => c.id === complaintId)?.status || 'UNDER_REVIEW', `[Internal] ${note}`);
+        setCmpInternalNotes((prev) => ({ ...prev, [complaintId]: '' }));
+        setCmpFeedback(`Internal admin note recorded for ${complaintId} (Sandbox).`);
+        return;
+      }
+      const res = await authorizedFetch(`/api/complaints/${encodeURIComponent(complaintId)}/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ body: note, internalOnly: true }),
+      });
+      const body = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setCmpFeedback(body.error || 'Could not save internal admin note.');
+        return;
+      }
+      setCmpInternalNotes((prev) => ({ ...prev, [complaintId]: '' }));
+      setCmpFeedback(`Internal admin-only note saved on ${complaintId} (hidden from customers & professionals).`);
+    } catch {
+      setCmpFeedback('Network error saving internal note.');
+    } finally {
+      setCmpBusyId(null);
+    }
+  };
 
   if (!isSandboxMode && !isAuthorizedAdmin) {
     return (
@@ -53,12 +200,14 @@ export const AdminDashboard: React.FC = () => {
             {isSandboxMode && <span className="text-xs text-[var(--muted)]">· Sandbox</span>}
           </div>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
+          <nav className="hidden md:flex items-center gap-5 text-sm font-medium">
             {([
               { id: 'verifications', label: 'Verifications' },
               { id: 'bookings', label: 'Bookings' },
               { id: 'complaints', label: 'Complaints' },
               { id: 'audit', label: 'Audit Logs' },
+              { id: 'compliance', label: 'Compliance' },
+              { id: 'support', label: 'Help & Support' },
             ] as const).map((item) => (
               <button
                 key={item.id}
@@ -99,6 +248,8 @@ export const AdminDashboard: React.FC = () => {
             { id: 'bookings', label: 'Bookings', icon: ShieldCheck },
             { id: 'complaints', label: 'Complaints', icon: FileWarning },
             { id: 'audit', label: 'Audit', icon: History },
+            { id: 'compliance', label: 'Compliance', icon: ShieldCheck },
+            { id: 'support', label: 'Support', icon: HelpCircle },
           ] as const).map((t) => (
             <button
               key={t.id}
@@ -130,7 +281,7 @@ export const AdminDashboard: React.FC = () => {
           <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-4">
             <p className="text-xs text-[var(--muted)]">Open complaints</p>
             <p className="font-mono-data mt-1 text-2xl font-bold text-[var(--ink)]">
-              {complaints.filter((c) => c.status !== 'CLOSED' && c.status !== 'RESOLVED').length}
+              {effectiveComplaints.filter((c) => c.status !== 'CLOSED' && c.status !== 'RESOLVED' && c.status !== 'REJECTED').length}
             </p>
           </div>
           <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-4">
@@ -247,26 +398,248 @@ export const AdminDashboard: React.FC = () => {
         {/* COMPLAINTS */}
         {tab === 'complaints' && (
           <section className="space-y-4">
-            <h1 className="font-display text-2xl font-bold text-[var(--ink)]">Complaints &amp; disputes</h1>
-            {complaints.map((c) => (
-              <div key={c.id} className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5 space-y-2 text-sm">
-                <div className="flex justify-between">
-                  <span className="font-mono-data font-semibold">{c.id} · {c.repairId}</span>
-                  <span className="text-xs font-medium text-[var(--brand)]">{c.status}</span>
-                </div>
-                <p className="font-medium">{c.reason} — against {c.againstProName}</p>
-                <p className="text-xs text-[var(--muted)]">{c.details}</p>
-                {c.proResponse && <p className="rounded-lg bg-[var(--surface-subtle)] p-2.5 text-xs">Pro response: {c.proResponse}</p>}
-                <div className="flex flex-wrap gap-2 pt-2">
-                  <button type="button" onClick={() => adminUpdateComplaint(c.id, 'UNDER_REVIEW', 'Opened for evidence review')} className="min-h-[36px] rounded-lg border border-[var(--line)] px-3 text-xs cursor-pointer">
-                    Mark Under Review
-                  </button>
-                  <button type="button" onClick={() => adminUpdateComplaint(c.id, 'RESOLVED', 'Reviewed and resolved fairly')} className="min-h-[36px] rounded-lg bg-[var(--brand)] px-3 text-xs font-semibold text-[var(--brand-ink)] cursor-pointer">
-                    Resolve
-                  </button>
-                </div>
+            <div>
+              <h1 className="font-display text-2xl font-bold text-[var(--ink)]">Complaints &amp; fair dispute governance</h1>
+              <p className="mt-1 text-xs text-[var(--muted)]">
+                Every complaint is reviewed neutrally with evidence from both parties. Active complaints automatically place a legal hold blocking customer media erasure.
+              </p>
+            </div>
+
+            {/* Filters */}
+            <div className="grid gap-3 rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-4 sm:grid-cols-4 text-xs">
+              <label className="space-y-1">
+                <span className="text-[var(--muted)]">Status</span>
+                <select
+                  value={cmpStatusFilter}
+                  onChange={(e) => setCmpStatusFilter(e.target.value)}
+                  className="min-h-[38px] w-full rounded-lg border border-[var(--line)] bg-[var(--bg)] px-2.5"
+                >
+                  <option value="ALL">All statuses</option>
+                  {COMPLAINT_STATUS_OPTIONS.map((st) => (
+                    <option key={st} value={st}>{st.replace(/_/g, ' ')}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-[var(--muted)]">Category</span>
+                <select
+                  value={cmpCategoryFilter}
+                  onChange={(e) => setCmpCategoryFilter(e.target.value)}
+                  className="min-h-[38px] w-full rounded-lg border border-[var(--line)] bg-[var(--bg)] px-2.5"
+                >
+                  <option value="ALL">All categories</option>
+                  {COMPLAINT_CATEGORY_LIST.map((cat) => (
+                    <option key={cat} value={cat}>{cat}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-[var(--muted)]">Severity</span>
+                <select
+                  value={cmpSeverityFilter}
+                  onChange={(e) => setCmpSeverityFilter(e.target.value)}
+                  className="min-h-[38px] w-full rounded-lg border border-[var(--line)] bg-[var(--bg)] px-2.5"
+                >
+                  <option value="ALL">All severities</option>
+                  {(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'] as ComplaintSeverity[]).map((sev) => (
+                    <option key={sev} value={sev}>{sev}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-[var(--muted)]">Created from</span>
+                <input
+                  type="date"
+                  value={cmpDateFrom}
+                  onChange={(e) => setCmpDateFrom(e.target.value)}
+                  className="min-h-[38px] w-full rounded-lg border border-[var(--line)] bg-[var(--bg)] px-2.5"
+                />
+              </label>
+            </div>
+
+            {cmpFeedback && (
+              <p className="rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] px-4 py-2.5 text-xs font-medium text-[var(--ink)]" role="status">
+                {cmpFeedback}
+              </p>
+            )}
+
+            {filteredComplaints.length === 0 ? (
+              <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-8 text-center text-sm text-[var(--muted)]">
+                No complaints match the current filters.
               </div>
-            ))}
+            ) : (
+              filteredComplaints.map((c) => {
+                const isBusy = cmpBusyId === c.id;
+                const isPriority = c.priorityReview || c.severity === 'HIGH' || c.severity === 'CRITICAL';
+                return (
+                  <article key={c.id} className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5 space-y-3 text-sm">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <span className="font-mono-data font-semibold text-[var(--ink)]">{c.id} · {c.repairId}</span>
+                        <p className="mt-0.5 text-xs text-[var(--muted)]">
+                          {c.category || 'General'} · Raised by {c.raisedByName} · Against {c.againstProName} · {new Date(c.createdAt).toLocaleString()}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        {isPriority && (
+                          <span className="inline-flex items-center gap-1 rounded-md border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-2 py-0.5 font-semibold text-[var(--danger)]">
+                            <AlertTriangle className="h-3 w-3" /> Priority Review ({c.severity || 'HIGH'})
+                          </span>
+                        )}
+                        <span className="font-medium text-[var(--brand)]">{c.status.replace(/_/g, ' ')}</span>
+                        {typeof c.evidenceCount === 'number' && (
+                          <span className="font-mono-data text-[var(--muted)]">{c.evidenceCount} evidence</span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div>
+                      <p className="font-medium text-[var(--ink)]">{c.subject || c.reason}</p>
+                      <p className="mt-1 text-xs text-[var(--muted)]">{c.details}</p>
+                    </div>
+
+                    {c.proResponse && (
+                      <p className="rounded-lg bg-[var(--surface-subtle)] p-2.5 text-xs text-[var(--ink)]">
+                        <strong>Professional response:</strong> {c.proResponse}
+                      </p>
+                    )}
+                    {c.appealReason && (
+                      <p className="rounded-lg border border-[var(--amber)]/40 bg-[var(--amber-soft)] p-2.5 text-xs text-[var(--amber-ink)]">
+                        <strong>Appeal submitted:</strong> {c.appealReason}
+                      </p>
+                    )}
+                    {c.resolutionNote && (
+                      <p className="rounded-lg border border-[var(--success)]/30 bg-[var(--success)]/10 p-2.5 text-xs text-[var(--success)]">
+                        <strong>Resolution:</strong> {c.resolutionNote}
+                      </p>
+                    )}
+                    {c.rejectionReason && (
+                      <p className="rounded-lg border border-[var(--danger)]/30 bg-[var(--danger)]/10 p-2.5 text-xs text-[var(--danger)]">
+                        <strong>Rejection reason:</strong> {c.rejectionReason}
+                      </p>
+                    )}
+                    {c.adminNotes && (
+                      <p className="rounded-lg border border-[var(--line)] bg-[var(--bg)] p-2.5 text-xs text-[var(--muted)]">
+                        <strong>Internal admin notes:</strong> {c.adminNotes}
+                      </p>
+                    )}
+
+                    {/* Transition reason + action buttons */}
+                    <div className="space-y-2 border-t border-[var(--line)] pt-3">
+                      <input
+                        value={cmpReasonDrafts[c.id] || ''}
+                        onChange={(e) => setCmpReasonDrafts((p) => ({ ...p, [c.id]: e.target.value }))}
+                        placeholder="Decision / status transition reason (required for Resolve or Reject)"
+                        className="min-h-[38px] w-full rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 text-xs"
+                      />
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleComplaintTransition(c, 'ACKNOWLEDGED', 'Complaint acknowledged for queue triage')}
+                          className="min-h-[34px] rounded-lg border border-[var(--line)] px-3 text-xs cursor-pointer disabled:opacity-50"
+                        >
+                          Acknowledge
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleComplaintTransition(c, 'UNDER_REVIEW', 'Opened for evidence-based review')}
+                          className="min-h-[34px] rounded-lg border border-[var(--line)] px-3 text-xs cursor-pointer disabled:opacity-50"
+                        >
+                          Under Review
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleComplaintTransition(c, 'WAITING_FOR_CUSTOMER', 'Awaiting additional details from customer')}
+                          className="min-h-[34px] rounded-lg border border-[var(--line)] px-3 text-xs cursor-pointer disabled:opacity-50"
+                        >
+                          Wait: Customer
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleComplaintTransition(c, 'WAITING_FOR_PROFESSIONAL', 'Awaiting factual response from professional')}
+                          className="min-h-[34px] rounded-lg border border-[var(--line)] px-3 text-xs cursor-pointer disabled:opacity-50"
+                        >
+                          Wait: Professional
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleComplaintTransition(c, 'ACTION_REQUIRED', 'Follow-up corrective action required')}
+                          className="min-h-[34px] rounded-lg border border-[var(--amber)] px-3 text-xs text-[var(--amber-ink)] cursor-pointer disabled:opacity-50"
+                        >
+                          Action Required
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleComplaintTransition(c, 'RESOLVED', '')}
+                          className="min-h-[34px] rounded-lg bg-[var(--brand)] px-3 text-xs font-semibold text-[var(--brand-ink)] cursor-pointer disabled:opacity-50"
+                        >
+                          Resolve
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleComplaintTransition(c, 'REJECTED', '')}
+                          className="min-h-[34px] rounded-lg border border-[var(--danger)] px-3 text-xs text-[var(--danger)] cursor-pointer disabled:opacity-50"
+                        >
+                          Reject
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleComplaintTransition(c, 'CLOSED', 'Case closed and legal hold released')}
+                          className="min-h-[34px] rounded-lg bg-[var(--ink)] px-3 text-xs font-semibold text-[var(--surface)] cursor-pointer disabled:opacity-50"
+                        >
+                          Close
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Internal admin note */}
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <input
+                        value={cmpInternalNotes[c.id] || ''}
+                        onChange={(e) => setCmpInternalNotes((p) => ({ ...p, [c.id]: e.target.value }))}
+                        placeholder="Add internal admin-only note (never visible to participants)..."
+                        className="min-h-[36px] flex-1 rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 text-xs"
+                      />
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleAddInternalNote(c.id)}
+                        className="min-h-[36px] rounded-lg border border-[var(--line)] px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        Save Internal Note
+                      </button>
+                    </div>
+
+                    {/* Audit history timeline */}
+                    {c.auditHistory && c.auditHistory.length > 0 && (
+                      <details className="rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-xs">
+                        <summary className="cursor-pointer font-semibold text-[var(--ink)]">
+                          Case audit history ({c.auditHistory.length})
+                        </summary>
+                        <ul className="mt-2 space-y-1.5 text-[var(--muted)]">
+                          {c.auditHistory.map((entry, idx) => (
+                            <li key={`${c.id}_tl_${idx}`} className="flex flex-wrap justify-between gap-2">
+                              <span>
+                                <strong className="text-[var(--ink)]">{entry.action}</strong> — {entry.note} ({entry.actorRole})
+                              </span>
+                              <span className="font-mono-data text-[11px]">{new Date(entry.at).toLocaleString()}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
+                  </article>
+                );
+              })
+            )}
           </section>
         )}
 
@@ -288,6 +661,12 @@ export const AdminDashboard: React.FC = () => {
             </div>
           </section>
         )}
+
+        {/* COMPLIANCE & INDIA REGULATORY GOVERNANCE */}
+        {tab === 'compliance' && <AdminCompliancePanel />}
+
+        {/* HELP & SUPPORT */}
+        {tab === 'support' && <HelpSupportPanel role="ADMIN" />}
       </main>
     </div>
   );

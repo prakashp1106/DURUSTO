@@ -51,7 +51,7 @@ export const RepairCardView: React.FC<RepairCardViewProps> = ({ card, compact = 
         <div className="mt-4 space-y-2.5 text-sm">
           <p className="text-[var(--ink)]">{card.problemText}</p>
           <p className="text-xs text-[var(--muted)]">
-            Verification snapshot: {card.proVerificationSnapshot}
+            Booking Ref: <span className="font-mono-data text-[var(--ink)]">{card.requestId}</span> · Verification snapshot: {card.proVerificationSnapshot}
           </p>
         </div>
 
@@ -83,6 +83,30 @@ export const RepairCardView: React.FC<RepairCardViewProps> = ({ card, compact = 
 
         {!compact && (
           <>
+            <dl className="mt-4 grid gap-3 border-t border-[var(--line)] pt-4 text-xs sm:grid-cols-3">
+              <div>
+                <dt className="font-semibold text-[var(--ink)]">Start Verification</dt>
+                <dd className="mt-0.5 text-[var(--muted)]">
+                  {card.startVerificationStatus || 'RECORDED'}
+                  {card.startVerifiedAt ? ` · ${new Date(card.startVerifiedAt).toLocaleString()}` : ''}
+                </dd>
+              </div>
+              <div>
+                <dt className="font-semibold text-[var(--ink)]">Completion Handover Code</dt>
+                <dd className="mt-0.5 text-[var(--muted)]">
+                  {card.completionVerificationStatus || 'RECORDED'}
+                  {card.completionVerifiedAt ? ` · ${new Date(card.completionVerifiedAt).toLocaleString()}` : ''}
+                </dd>
+              </div>
+              <div>
+                <dt className="font-semibold text-[var(--ink)]">Customer Resolution</dt>
+                <dd className="mt-0.5 text-[var(--muted)]">
+                  {resolutionLabel}
+                  {card.proReportedCompletionAt ? ` (Pro reported ${new Date(card.proReportedCompletionAt).toLocaleDateString()})` : ''}
+                </dd>
+              </div>
+            </dl>
+
             <div className="mt-4 grid gap-3 border-t border-[var(--line)] pt-4 text-xs text-[var(--muted)] sm:grid-cols-2">
               <div className="flex items-start gap-2">
                 <FileCheck2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--brand)]" aria-hidden="true" />
@@ -100,11 +124,11 @@ export const RepairCardView: React.FC<RepairCardViewProps> = ({ card, compact = 
               </div>
             </div>
 
-            {(card.warrantyNote || card.feedback?.comment || card.complaintRef) && (
+            {(card.warrantyNote || card.feedback?.comment || card.complaintRef || card.complaintResolution) && (
               <div className="mt-4 space-y-2 border-t border-[var(--line)] pt-4 text-xs text-[var(--muted)]">
                 {card.warrantyNote && (
                   <p>
-                    <strong className="text-[var(--ink)]">Warranty noted:</strong> {card.warrantyNote}
+                    <strong className="text-[var(--ink)]">Warranty offered:</strong> {card.warrantyNote}
                   </p>
                 )}
                 {card.feedback?.comment && (
@@ -115,13 +139,14 @@ export const RepairCardView: React.FC<RepairCardViewProps> = ({ card, compact = 
                 {card.complaintRef && (
                   <p className="text-[var(--danger)]">
                     <strong>Complaint reference:</strong> {card.complaintRef}
+                    {card.complaintResolution ? ` — ${card.complaintResolution}` : ''}
                   </p>
                 )}
               </div>
             )}
 
             <div className="mt-4 border-t border-[var(--line)] pt-4">
-              <p className="mb-2 text-xs font-semibold text-[var(--ink)]">Service Timeline</p>
+              <p className="mb-2 text-xs font-semibold text-[var(--ink)]">Service Audit Timeline</p>
               <ol className="space-y-1.5 text-xs text-[var(--muted)]">
                 {card.timeline.map((step, idx) => (
                   <li key={`${step.at}-${idx}`} className="flex flex-wrap items-baseline justify-between gap-2">

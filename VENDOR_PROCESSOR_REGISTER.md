@@ -1,0 +1,22 @@
+# DURUSTO — Third-Party Vendor & Processor Register
+
+> **Honesty notice:** DURUSTO does **not** claim executed DPAs or verified India-only data residency for any vendor until the founder verifies the actual console region and signs the applicable contract/DPA.
+
+| Vendor | Legal Role (To Confirm w/ Counsel) | Services Used | Data Shared / Minimisation | Hosting Region | Cross-Border Status | Integration Status | DPA / Contract Status |
+|---|---|---|---|---|---|---|---|
+| **Google Firebase (Auth & Firestore)** | Processor | Google Sign-In, named Firestore DB `ai-studio-34a4a074-c3a0-43b7-bf9c-1061ff40eec9` | UID, email, profiles, bookings, gated exact addresses, Repair Cards, consent/privacy records, audit logs | **Verify in Firebase Console (`wise-leaf-ljp90`)** | Potential cross-border if DB is multi-region/non-India | `IMPLEMENTED BUT NOT LIVE-VERIFIED` | `REQUIRES_REVIEW_AND_EXECUTION` |
+| **Google Gemini API (`@google/genai`)** | Processor | Backend problem discovery (`/api/ai/classify`, `gemini-helium`, `store: false`) | User problem text, follow-ups, optional photo (**never exact address or ID docs**; gated by `AI_PROBLEM_CLASSIFICATION` consent) | Google Cloud (global / multi-region) | **Likely leaves India** | `IMPLEMENTED` (server key present in AI Studio; verify separately on Render) | `REQUIRES_REVIEW_AND_EXECUTION` |
+| **Mappls (MapmyIndia)** | Processor | Autosuggest, Geocode, Rev-Geocode, Distance Matrix, Route ADV/ETA, POI, Web SDK v3 | Search text, coordinates (exact customer pin only post-`CONFIRMED`), eLoc | India (MapmyIndia) | Primarily India-hosted (verify MSA) | `REQUIRES CREDENTIALS` | `REQUIRES_REVIEW_AND_EXECUTION` |
+| **Cloudinary** | Future / Processor | Signed `type=authenticated` upload signature, `private_download_url` delivery, authorized destroy (`server/media.ts`) | Direct browser `FormData` upload wired (`503 CLOUDINARY_NOT_CONFIGURED` in prod until keys + SHA-256 signing enabled; `LOCAL_PREVIEW_ONLY` in local dev only) | TBD upon account creation | Unknown / verify regional bucket | `REQUIRES CREDENTIALS` + live SHA-256 test | `REQUIRES_REVIEW_AND_EXECUTION` |
+| **Render** | Infrastructure / Sub-processor | Node/Express web hosting, TLS termination, stdout logs (`render.yaml`) | HTTP requests, IP addresses, transient payloads, stdout logs | **Verify Render service region** (Oregon/Singapore/Frankfurt/etc.) | **Likely leaves India** — stdout does NOT satisfy CERT-In 180-day India retention | `REQUIRES DEPLOYMENT` | `REQUIRES_REVIEW_AND_EXECUTION` |
+| **Redis / Upstash / Render Key Value** | Future / Infrastructure | Optional shared rate-limit store (`REDIS_URL`) | Hashed/namespaced IP + UID + route counters only (OTP cooldown/replay caches remain process-local Maps) | TBD if enabled | Select India region if enabled | `NOT CONFIGURED` (single-instance in-memory active) | `NOT_APPLICABLE_UNCONFIGURED` |
+| **India-Region SIEM / Log Archive** | Future / Processor | CERT-In 180-day immutable ICT log sink (`CERTIN_LOG_SINK_URL`) | Redacted structured JSON logs (UTC + IST) | **Must be India jurisdiction** | None if India-hosted | `NOT CONFIGURED` (`EXTERNAL ACTION REQUIRED`) | `REQUIRED BEFORE LAUNCH` |
+| **SMS / OTP Vendor (TRAI DLT)** | Future / Processor | Server-authoritative HMAC OTP delivery (`503 SMS_PROVIDER_NOT_CONFIGURED` / `SMS_ADAPTER_NOT_IMPLEMENTED` in prod; demo OTP blocked in prod) | Mobile number (HMAC-hashed in memory), OTP dispatch metadata | India (required for TRAI DLT) | None if India-hosted | `SERVER ENGINE READY — ADAPTER NOT IMPLEMENTED` | `NOT_APPLICABLE_UNCONFIGURED` |
+| **Transactional Email Vendor** | Future / Processor | Grievance receipts, consent notices, breach alerts (`durusto00@gmail.com` shown via safe `mailto:` only) | Email address, template params | TBD | Check DPA + SPF/DKIM/DMARC | `NOT_IMPLEMENTED_MAILTO_ONLY` | `NOT_APPLICABLE_UNCONFIGURED` |
+
+## Vendor Onboarding Checklist (Before Enabling Any New Processor)
+1. Confirm legal role (Processor vs Independent Data Fiduciary vs Infrastructure).
+2. Confirm exact physical data region, sub-processor list, and cross-border terms.
+3. Verify retention/deletion SLAs, encryption in transit/at rest, and breach notification clause (< 24h to allow CERT-In 6h / DPDP 72h reporting).
+4. Execute Data Processing Agreement (DPA) / MSA reviewed by Indian counsel.
+5. Add minimal necessary scopes/keys only in server environment variables (never `VITE_` for secrets).

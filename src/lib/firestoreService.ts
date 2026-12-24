@@ -26,8 +26,12 @@ import type {
   BookingStatus,
   ChatMessage,
   ComplaintRecord,
+  ConsentRecord,
+  DataRetentionRunRecord,
   EvidenceRecord,
+  IncidentRegisterRecord,
   NotificationRecord,
+  PrivacyRequestRecord,
   ProfessionalProfile,
   ProfessionalVerificationStatus,
   ProviderInvitation,
@@ -371,6 +375,11 @@ function mapRequestDoc(id: string, d: Record<string, unknown>): ServiceRequestRe
     messages: [],
     startOtp: d.startOtp ? String(d.startOtp) : undefined,
     completionOtp: d.completionOtp ? String(d.completionOtp) : undefined,
+    startCodeVerifiedAt: d.startCodeVerifiedAt ? toIso(d.startCodeVerifiedAt) : undefined,
+    startCodeVerifiedByProId: d.startCodeVerifiedByProId ? String(d.startCodeVerifiedByProId) : undefined,
+    completionCodeVerifiedAt: d.completionCodeVerifiedAt ? toIso(d.completionCodeVerifiedAt) : undefined,
+    completionCodeVerifiedByProId: d.completionCodeVerifiedByProId ? String(d.completionCodeVerifiedByProId) : undefined,
+    proReportedCompletionAt: d.proReportedCompletionAt ? toIso(d.proReportedCompletionAt) : undefined,
     evidence: [],
     resolution: d.resolution as ServiceRequestRecord['resolution'],
     warrantyNote: d.warrantyNote ? String(d.warrantyNote) : undefined,
@@ -657,6 +666,10 @@ export async function acceptInvitationTx(
       const [reqSnap, invSnap, proSnap] = await Promise.all([tx.get(reqRef), tx.get(myInvRef), tx.get(proRef)]);
       if (!reqSnap.exists()) throw new Error('REQUEST_NOT_FOUND');
       if (!proSnap.exists() || proSnap.data().isEligible !== true) throw new Error('PRO_NOT_ELIGIBLE');
+      const proStatus = String(proSnap.data().verificationStatus || '');
+      if (['Temporarily Suspended', 'Deactivated', 'Verification Rejected'].includes(proStatus)) {
+        throw new Error('PRO_NOT_ELIGIBLE');
+      }
       if (!invSnap.exists() || invSnap.data().status !== 'PENDING') throw new Error('INVITATION_CLOSED');
 
       const data = reqSnap.data();
@@ -825,8 +838,7 @@ export async function confirmAgreementTx(
   requestId: string,
   version: number,
   actorName: string,
-  byRole: 'USER' | 'SERVICE_PROFESSIONAL',
-  generatedStartOtp: string
+  byRole: 'USER' | 'SERVICE_PROFESSIONAL'
 ): Promise<void> {
   const reqRef = doc(db, 'serviceRequests', requestId);
   const agrRef = doc(db, 'serviceRequests', requestId, 'agreements', `v${version}`);
@@ -865,9 +877,7 @@ export async function confirmAgreementTx(
         ],
         updatedAt: serverTimestamp(),
       };
-      if (bothAgreed && !d.startOtp) {
-        patch.startOtp = generatedStartOtp;
-      }
+      // Handover OTPs are strictly server-authoritative and never written by clients.
       tx.update(reqRef, patch);
     });
   } catch (err) {
@@ -1034,6 +1044,12 @@ export async function saveRepairCardFs(card: RepairCardRecord): Promise<void> {
       afterEvidenceSummary: card.afterEvidenceSummary,
       completionStatus: card.completionStatus,
       resolutionStatus: card.resolutionStatus,
+      ...(card.startVerificationStatus ? { startVerificationStatus: card.startVerificationStatus } : {}),
+      ...(card.startVerifiedAt ? { startVerifiedAt: card.startVerifiedAt } : {}),
+      ...(card.completionVerificationStatus ? { completionVerificationStatus: card.completionVerificationStatus } : {}),
+      ...(card.completionVerifiedAt ? { completionVerifiedAt: card.completionVerifiedAt } : {}),
+      ...(card.proReportedCompletionAt ? { proReportedCompletionAt: card.proReportedCompletionAt } : {}),
+      ...(card.complaintResolution ? { complaintResolution: card.complaintResolution } : {}),
       warrantyNote: card.warrantyNote || '',
       feedback: card.feedback || null,
       complaintRef: card.complaintRef || '',
@@ -1239,6 +1255,12 @@ export function subscribeRepairCards(role: AccountRole, uid: string, cb: (cards:
             afterEvidenceSummary: String(data.afterEvidenceSummary || 'Not recorded'),
             completionStatus: String(data.completionStatus || ''),
             resolutionStatus: (data.resolutionStatus as RepairCardRecord['resolutionStatus']) || 'RESOLVED',
+            startVerificationStatus: data.startVerificationStatus as RepairCardRecord['startVerificationStatus'],
+            startVerifiedAt: data.startVerifiedAt ? toIso(data.startVerifiedAt) : undefined,
+            completionVerificationStatus: data.completionVerificationStatus as RepairCardRecord['completionVerificationStatus'],
+            completionVerifiedAt: data.completionVerifiedAt ? toIso(data.completionVerifiedAt) : undefined,
+            proReportedCompletionAt: data.proReportedCompletionAt ? toIso(data.proReportedCompletionAt) : undefined,
+            complaintResolution: data.complaintResolution ? String(data.complaintResolution) : undefined,
             warrantyNote: data.warrantyNote ? String(data.warrantyNote) : undefined,
             feedback: data.feedback || undefined,
             complaintRef: data.complaintRef ? String(data.complaintRef) : undefined,
@@ -1276,10 +1298,23 @@ export function subscribeComplaints(role: AccountRole, uid: string, cb: (list: C
             againstProId: String(data.againstProId || ''),
             againstProName: String(data.againstProName || ''),
             status: (data.status as ComplaintRecord['status']) || 'OPEN',
+            category: data.category as ComplaintRecord['category'],
+            subject: data.subject ? String(data.subject) : undefined,
+            severity: data.severity as ComplaintRecord['severity'],
+            preferredContactMethod: data.preferredContactMethod as ComplaintRecord['preferredContactMethod'],
+            priorityReview: Boolean(data.priorityReview),
             reason: String(data.reason || ''),
             details: String(data.details || ''),
             proResponse: data.proResponse ? String(data.proResponse) : undefined,
-            adminNotes: data.adminNotes ? String(data.adminNotes) : undefined,
+            adminNotes: role === 'ADMIN' && data.adminNotes ? String(data.adminNotes) : undefined,
+            resolutionNote: data.resolutionNote ? String(data.resolutionNote) : undefined,
+            rejectionReason: data.rejectionReason ? String(data.rejectionReason) : undefined,
+            appealReason: data.appealReason ? String(data.appealReason) : undefined,
+            appealEligible: Boolean(data.appealEligible),
+            nextExpectedAction: data.nextExpectedAction ? String(data.nextExpectedAction) : undefined,
+            legalHold: Boolean(data.legalHold),
+            evidenceCount: data.evidenceCount !== undefined ? Number(data.evidenceCount) : undefined,
+            auditHistory: Array.isArray(data.auditHistory) ? (data.auditHistory as ComplaintRecord['auditHistory']) : undefined,
             createdAt: toIso(data.createdAt),
             updatedAt: toIso(data.updatedAt),
           };
@@ -1462,3 +1497,252 @@ export function subscribeRequestSubcollections(
     unsubs.forEach((u) => u());
   };
 }
+
+// ---- Privacy, Consent & India Regulatory Compliance Persistence ----
+export async function saveConsentRecordFs(rec: ConsentRecord): Promise<void> {
+  try {
+    await setDoc(doc(db, 'consentRecords', rec.id), {
+      id: rec.id,
+      userId: rec.userId,
+      purposeId: rec.purposeId,
+      granted: rec.granted,
+      noticeVersion: rec.noticeVersion,
+      source: rec.source,
+      recordedAt: serverTimestamp(),
+      ...(rec.withdrawnAt ? { withdrawnAt: rec.withdrawnAt } : {}),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `consentRecords/${rec.id}`);
+  }
+}
+
+export function subscribeUserConsents(uid: string, cb: (items: ConsentRecord[]) => void): Unsubscribe {
+  const q = query(collection(db, 'consentRecords'), where('userId', '==', uid), limit(50));
+  return onSnapshot(
+    q,
+    (snap) => {
+      cb(
+        snap.docs
+          .map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              userId: String(data.userId || uid),
+              purposeId: data.purposeId as ConsentRecord['purposeId'],
+              granted: Boolean(data.granted),
+              noticeVersion: String(data.noticeVersion || ''),
+              source: (data.source as ConsentRecord['source']) || 'PRIVACY_CENTER',
+              recordedAt: toIso(data.recordedAt),
+              ...(data.withdrawnAt ? { withdrawnAt: toIso(data.withdrawnAt) } : {}),
+            };
+          })
+          .sort((a, b) => b.recordedAt.localeCompare(a.recordedAt))
+      );
+    },
+    (err) => console.warn('consentRecords listener error:', err)
+  );
+}
+
+export async function createPrivacyRequestFs(req: PrivacyRequestRecord): Promise<void> {
+  const payload: Record<string, unknown> = {
+    id: req.id,
+    userId: req.userId,
+    userRole: req.userRole,
+    requestType: req.requestType,
+    status: 'RECEIVED',
+    subject: req.subject.slice(0, 180),
+    details: req.details.slice(0, 2000),
+    acknowledgementDueAt: req.acknowledgementDueAt,
+    resolutionDueAt: req.resolutionDueAt,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (req.nomineeName) payload.nomineeName = req.nomineeName.slice(0, 120);
+  if (req.nomineeContact) payload.nomineeContact = req.nomineeContact.slice(0, 160);
+  try {
+    await setDoc(doc(db, 'privacyRequests', req.id), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `privacyRequests/${req.id}`);
+  }
+}
+
+export async function adminUpdatePrivacyRequestFs(
+  requestId: string,
+  status: PrivacyRequestRecord['status'],
+  responseNote: string
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'privacyRequests', requestId), {
+      status,
+      responseNote: responseNote.slice(0, 1000),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `privacyRequests/${requestId}`);
+  }
+}
+
+export function subscribePrivacyRequests(
+  role: AccountRole,
+  uid: string,
+  cb: (items: PrivacyRequestRecord[]) => void
+): Unsubscribe {
+  const base = collection(db, 'privacyRequests');
+  const q = role === 'ADMIN' ? query(base, limit(50)) : query(base, where('userId', '==', uid), limit(30));
+  return onSnapshot(
+    q,
+    (snap) => {
+      cb(
+        snap.docs
+          .map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              userId: String(data.userId || ''),
+              userRole: (data.userRole as AccountRole) || 'USER',
+              requestType: data.requestType as PrivacyRequestRecord['requestType'],
+              status: (data.status as PrivacyRequestRecord['status']) || 'RECEIVED',
+              subject: String(data.subject || ''),
+              details: String(data.details || ''),
+              nomineeName: data.nomineeName ? String(data.nomineeName) : undefined,
+              nomineeContact: data.nomineeContact ? String(data.nomineeContact) : undefined,
+              acknowledgementDueAt: String(data.acknowledgementDueAt || ''),
+              resolutionDueAt: String(data.resolutionDueAt || ''),
+              responseNote: data.responseNote ? String(data.responseNote) : undefined,
+              createdAt: toIso(data.createdAt),
+              updatedAt: toIso(data.updatedAt),
+            };
+          })
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      );
+    },
+    (err) => console.warn('privacyRequests listener error:', err)
+  );
+}
+
+export async function createIncidentRegisterFs(item: IncidentRegisterRecord): Promise<void> {
+  try {
+    await setDoc(doc(db, 'incidentRegisters', item.id), {
+      id: item.id,
+      title: item.title.slice(0, 200),
+      framework: item.framework,
+      severity: item.severity,
+      category: item.category.slice(0, 120),
+      status: item.status,
+      detectedAt: item.detectedAt,
+      certInRequired: item.certInRequired,
+      ...(item.certInDueAt ? { certInDueAt: item.certInDueAt } : {}),
+      dpdpBreachRequired: item.dpdpBreachRequired,
+      ...(item.dpdpInitialNoticeStatus ? { dpdpInitialNoticeStatus: item.dpdpInitialNoticeStatus } : {}),
+      ...(item.dpdpDetailedDueAt ? { dpdpDetailedDueAt: item.dpdpDetailedDueAt } : {}),
+      ...(item.affectedPrincipalCount !== undefined ? { affectedPrincipalCount: item.affectedPrincipalCount } : {}),
+      containmentSummary: item.containmentSummary.slice(0, 2000),
+      evidencePreserved: item.evidencePreserved,
+      createdBy: item.createdBy,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `incidentRegisters/${item.id}`);
+  }
+}
+
+export async function updateIncidentRegisterFs(
+  incidentId: string,
+  patch: Partial<Pick<IncidentRegisterRecord, 'status' | 'certInReportedAt' | 'dpdpInitialNoticeStatus' | 'dpdpDetailedReportedAt' | 'containmentSummary' | 'evidencePreserved'>>
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'incidentRegisters', incidentId), {
+      ...patch,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `incidentRegisters/${incidentId}`);
+  }
+}
+
+export function subscribeIncidentRegistersAdmin(cb: (items: IncidentRegisterRecord[]) => void): Unsubscribe {
+  const q = query(collection(db, 'incidentRegisters'), limit(50));
+  return onSnapshot(
+    q,
+    (snap) => {
+      cb(
+        snap.docs
+          .map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              title: String(data.title || ''),
+              framework: (data.framework as IncidentRegisterRecord['framework']) || 'CERT_IN_CYBER',
+              severity: (data.severity as IncidentRegisterRecord['severity']) || 'LOW',
+              category: String(data.category || ''),
+              status: (data.status as IncidentRegisterRecord['status']) || 'OPEN',
+              detectedAt: String(data.detectedAt || ''),
+              certInRequired: Boolean(data.certInRequired),
+              certInDueAt: data.certInDueAt ? String(data.certInDueAt) : undefined,
+              certInReportedAt: data.certInReportedAt ? String(data.certInReportedAt) : undefined,
+              dpdpBreachRequired: Boolean(data.dpdpBreachRequired),
+              dpdpInitialNoticeStatus: data.dpdpInitialNoticeStatus as IncidentRegisterRecord['dpdpInitialNoticeStatus'],
+              dpdpDetailedDueAt: data.dpdpDetailedDueAt ? String(data.dpdpDetailedDueAt) : undefined,
+              dpdpDetailedReportedAt: data.dpdpDetailedReportedAt ? String(data.dpdpDetailedReportedAt) : undefined,
+              affectedPrincipalCount: data.affectedPrincipalCount !== undefined ? Number(data.affectedPrincipalCount) : undefined,
+              containmentSummary: String(data.containmentSummary || ''),
+              evidencePreserved: Boolean(data.evidencePreserved),
+              createdBy: String(data.createdBy || ''),
+              createdAt: toIso(data.createdAt),
+              updatedAt: toIso(data.updatedAt),
+            };
+          })
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      );
+    },
+    (err) => console.warn('incidentRegisters listener error:', err)
+  );
+}
+
+export async function createRetentionRunFs(run: DataRetentionRunRecord): Promise<void> {
+  try {
+    await setDoc(doc(db, 'dataRetentionRuns', run.id), {
+      id: run.id,
+      runMode: run.runMode,
+      scope: run.scope.slice(0, 160),
+      evaluatedCount: run.evaluatedCount,
+      eligibleForAnonymisation: run.eligibleForAnonymisation,
+      heldForLegalException: run.heldForLegalException,
+      summary: run.summary.slice(0, 500),
+      executedBy: run.executedBy,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `dataRetentionRuns/${run.id}`);
+  }
+}
+
+export function subscribeRetentionRunsAdmin(cb: (items: DataRetentionRunRecord[]) => void): Unsubscribe {
+  const q = query(collection(db, 'dataRetentionRuns'), limit(30));
+  return onSnapshot(
+    q,
+    (snap) => {
+      cb(
+        snap.docs
+          .map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              runMode: (data.runMode as DataRetentionRunRecord['runMode']) || 'DRY_RUN',
+              scope: String(data.scope || ''),
+              evaluatedCount: Number(data.evaluatedCount || 0),
+              eligibleForAnonymisation: Number(data.eligibleForAnonymisation || 0),
+              heldForLegalException: Number(data.heldForLegalException || 0),
+              summary: String(data.summary || ''),
+              executedBy: String(data.executedBy || ''),
+              createdAt: toIso(data.createdAt),
+            };
+          })
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      );
+    },
+    (err) => console.warn('dataRetentionRuns listener error:', err)
+  );
+}
+

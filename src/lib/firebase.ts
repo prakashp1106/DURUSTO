@@ -1,4 +1,5 @@
 import { initializeApp } from 'firebase/app';
+import { getToken, initializeAppCheck, ReCaptchaV3Provider, type AppCheck } from 'firebase/app-check';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -8,6 +9,39 @@ export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Optional production Firebase App Check (NEVER ships debug tokens)
+const appCheckSiteKey = (
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_APP_CHECK_SITE_KEY) ||
+  firebaseConfig.recaptchaSiteKey ||
+  ''
+).trim();
+
+let appCheckInstance: AppCheck | null = null;
+if (typeof window !== 'undefined' && appCheckSiteKey) {
+  try {
+    appCheckInstance = initializeAppCheck(app, {
+      provider: new ReCaptchaV3Provider(appCheckSiteKey),
+      isTokenAutoRefreshEnabled: true,
+    });
+  } catch {
+    appCheckInstance = null;
+  }
+}
+
+export function isAppCheckConfigured(): boolean {
+  return Boolean(appCheckInstance);
+}
+
+export async function getAppCheckTokenString(): Promise<string | null> {
+  if (!appCheckInstance) return null;
+  try {
+    const result = await getToken(appCheckInstance, false);
+    return result?.token || null;
+  } catch {
+    return null;
+  }
+}
 
 export enum OperationType {
   CREATE = 'create',

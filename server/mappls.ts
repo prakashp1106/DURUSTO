@@ -11,10 +11,15 @@
  *   and protected by an AbortController timeout (default 8000ms).
  * - Never fabricates live driving ETAs, provider coordinates, or address results.
  */
-import express from 'express';
+import express, { type RequestHandler } from 'express';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { decodePolyline, haversineAerialKm } from '../src/lib/geo';
+import { verifyAppCheck, verifyFirebaseIdToken } from './auth';
+import { requireActiveAccount } from './authority';
+import { isSafeExternalUrl } from './security';
+
+const ALLOWED_MAPPLS_HOSTS = ['mappls.com', 'mapmyindia.com'];
 
 interface MapplsServerConfig {
   authMode: 'OAUTH2' | 'STATIC_KEY' | 'NOT_CONFIGURED';
@@ -140,6 +145,9 @@ async function getOAuthBearerToken(cfg: MapplsServerConfig): Promise<string> {
   if (cachedToken && Date.now() < cachedToken.expiresAt) {
     return cachedToken.token;
   }
+  if (!isSafeExternalUrl(cfg.oauthTokenUrl, ALLOWED_MAPPLS_HOSTS)) {
+    throw new Error('MAPPLS_UNSAFE_ENDPOINT');
+  }
   const body = new URLSearchParams({
     grant_type: 'client_credentials',
     client_id: cfg.clientId,
@@ -151,6 +159,7 @@ async function getOAuthBearerToken(cfg: MapplsServerConfig): Promise<string> {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
+      redirect: 'error',
     },
     cfg.timeoutMs
   );
@@ -194,12 +203,17 @@ async function callMapplsJson(
 
   if (opts.body) headers['Content-Type'] = 'application/json';
 
+  if (!isSafeExternalUrl(finalUrl, ALLOWED_MAPPLS_HOSTS)) {
+    throw new Error('MAPPLS_UNSAFE_ENDPOINT');
+  }
+
   const res = await fetchWithTimeout(
     finalUrl,
     {
       method: opts.method || 'GET',
       headers,
       body: opts.body,
+      redirect: 'error',
     },
     cfg.timeoutMs
   );
@@ -324,23 +338,37 @@ function normalizePlaces(raw: unknown): Array<Record<string, unknown>> {
   });
 }
 
-export function createMapplsRouter() {
+export function createMapplsRouter(opts?: {
+  limiter?: RequestHandler;
+  preAuthGuard?: RequestHandler;
+}) {
   const router = express.Router();
 
-  const mapplsLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000,
-    max: 60,
-    standardHeaders: true,
-    legacyHeaders: false,
-    message: { error: 'Too many location requests. Please wait briefly and try again.' },
-  });
-  router.use(mapplsLimiter);
+  const mapplsLimiter =
+    opts?.limiter ||
+    rateLimit({
+      windowMs: 15 * 60 * 1000,
+      max: 60,
+      standardHeaders: true,
+      legacyHeaders: false,
+      message: { error: 'Too many location requests. Please wait briefly and try again.' },
+    });
 
-  // 1. Honest status check
+  // 1. Minimal public status check (never exposes auth mode internals)
   router.get('/status', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json(getMapplsPublicStatus());
+    const pub = getMapplsPublicStatus();
+    res.json({
+      configured: pub.configured,
+      services: pub.services,
+    });
   });
+
+  // All Mappls data proxy routes require verified Firebase identity, App Check (when enforced), and active account status
+  if (opts?.preAuthGuard) {
+    router.use(opts.preAuthGuard);
+  }
+  router.use(verifyFirebaseIdToken, verifyAppCheck, mapplsLimiter, requireActiveAccount());
 
   // 2. Autosuggest API
   router.get('/autosuggest', async (req, res) => {
@@ -643,7 +671,10 @@ export function createMapplsRouter() {
           id: String(s.name || s.id || ''),
           name: String(s.displayName || s.name || s.id || ''),
           description: typeof s.description === 'string' ? s.description : undefined,
-          previewUrl: typeof s.imageUrl === 'string' ? s.imageUrl : undefined,
+          previewUrl:
+            typeof s.imageUrl === 'string' && isSafeExternalUrl(s.imageUrl, ALLOWED_MAPPLS_HOSTS)
+              ? s.imageUrl
+              : undefined,
         })),
       };
       cacheSet(cacheKey, payload, 30 * 60_000);

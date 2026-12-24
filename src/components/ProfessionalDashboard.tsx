@@ -20,8 +20,10 @@ import { SafeImage } from './SafeImage';
 import { BookingWorkspace } from './BookingWorkspace';
 import { RepairCardView } from './RepairCardView';
 import { LocationPicker } from './LocationPicker';
+import { PrivacyRightsPanel } from './PrivacyRightsPanel';
+import { HelpSupportPanel } from './HelpSupportPanel';
 
-type ProTab = 'requests' | 'active' | 'verification' | 'profile' | 'history' | 'appeals';
+type ProTab = 'requests' | 'active' | 'verification' | 'profile' | 'history' | 'privacy' | 'appeals';
 
 const ALL_PRO_VERIFICATION_STATUSES: ProfessionalVerificationStatus[] = [
   'Registration Incomplete',
@@ -56,7 +58,6 @@ export const ProfessionalDashboard: React.FC = () => {
     submitProVerificationDoc,
     acceptInvitation,
     rejectInvitation,
-    respondToComplaint,
   } = useDurusto();
 
   const [tab, setTab] = useState<ProTab>('requests');
@@ -69,8 +70,8 @@ export const ProfessionalDashboard: React.FC = () => {
   const [docRefLast4, setDocRefLast4] = useState('');
   const [docFileName, setDocFileName] = useState('');
 
-  // Complaint appeal response
-  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  // Complaint preset when jumping from an active job
+  const [complaintPreset, setComplaintPreset] = useState<{ requestId: string; repairId: string } | null>(null);
 
   // Service area chip input
   const [newServiceArea, setNewServiceArea] = useState('');
@@ -117,6 +118,7 @@ export const ProfessionalDashboard: React.FC = () => {
     { id: 'verification', label: 'Verification Centre', icon: FileCheck2 },
     { id: 'profile', label: 'Skills & Areas', icon: UserIcon },
     { id: 'history', label: 'Repair Records', icon: Briefcase },
+    { id: 'privacy', label: 'Privacy & Rights', icon: ShieldCheck },
     { id: 'appeals', label: 'Support & Appeals', icon: ShieldAlert },
   ];
 
@@ -299,7 +301,14 @@ export const ProfessionalDashboard: React.FC = () => {
                   No assigned bookings yet. Accept an incoming request to open private negotiation.
                 </div>
               ) : (
-                <BookingWorkspace request={activeBooking} viewerRole="SERVICE_PROFESSIONAL" />
+                <BookingWorkspace
+                  request={activeBooking}
+                  viewerRole="SERVICE_PROFESSIONAL"
+                  onRaiseComplaint={(requestId, repairId) => {
+                    setComplaintPreset({ requestId, repairId });
+                    setTab('appeals');
+                  }}
+                />
               )}
             </section>
           )}
@@ -577,44 +586,15 @@ export const ProfessionalDashboard: React.FC = () => {
           )}
 
           {/* APPEALS & COMPLAINTS */}
+          {tab === 'privacy' && <PrivacyRightsPanel role="SERVICE_PROFESSIONAL" />}
+
           {tab === 'appeals' && (
-            <section className="space-y-4">
-              <h1 className="font-display text-2xl font-bold text-[var(--ink)]">Complaints &amp; appeals</h1>
-              <p className="text-sm text-[var(--muted)]">A complaint never establishes guilt automatically. Share factual context and evidence references.</p>
-              {myComplaints.map((c) => (
-                <div key={c.id} className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5 space-y-3 text-sm">
-                  <div className="flex justify-between">
-                    <span className="font-mono-data font-semibold">{c.id} · {c.repairId}</span>
-                    <span className="text-xs text-[var(--brand)]">{c.status.replace(/_/g, ' ')}</span>
-                  </div>
-                  <p className="font-medium">{c.reason}</p>
-                  <p className="text-xs text-[var(--muted)]">{c.details}</p>
-                  {c.proResponse ? (
-                    <p className="rounded-lg bg-[var(--surface-subtle)] p-2.5 text-xs">Your response: {c.proResponse}</p>
-                  ) : (
-                    <div className="flex gap-2">
-                      <input
-                        value={replyDrafts[c.id] || ''}
-                        onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [c.id]: e.target.value }))}
-                        placeholder="Write your factual response or appeal..."
-                        className="min-h-[40px] flex-1 rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 text-xs"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!replyDrafts[c.id]?.trim()) return;
-                          respondToComplaint(c.id, replyDrafts[c.id].trim());
-                          setStatusMsg('Response attached to complaint for admin review.');
-                        }}
-                        className="min-h-[40px] rounded-lg bg-[var(--ink)] px-4 text-xs font-semibold text-[var(--surface)] cursor-pointer"
-                      >
-                        Respond
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ))}
-            </section>
+            <HelpSupportPanel
+              role="SERVICE_PROFESSIONAL"
+              bookings={myActiveBookings}
+              defaultBookingId={complaintPreset?.requestId || activeBooking?.id || ''}
+              defaultRepairId={complaintPreset?.repairId || activeBooking?.repairId || ''}
+            />
           )}
         </main>
       </div>

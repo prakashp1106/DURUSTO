@@ -103,7 +103,14 @@
         "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "proId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "categoryId": { "type": "string", "maxLength": 64 },
+        "startVerificationStatus": { "type": "string", "enum": ["PENDING", "VERIFIED", "NOT_APPLICABLE"] },
+        "startVerifiedAt": { "type": "string", "format": "date-time" },
+        "completionVerificationStatus": { "type": "string", "enum": ["PENDING", "VERIFIED", "NOT_APPLICABLE"] },
+        "completionVerifiedAt": { "type": "string", "format": "date-time" },
+        "proReportedCompletionAt": { "type": "string", "format": "date-time" },
         "resolutionStatus": { "type": "string", "maxLength": 64 },
+        "complaintRef": { "type": "string", "maxLength": 64 },
+        "complaintResolution": { "type": "string", "maxLength": 500 },
         "finalReportedPrice": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -111,20 +118,51 @@
     },
     "Complaint": {
       "title": "Complaint",
-      "description": "Dispute or concern linked to a service request and Repair Card.",
+      "description": "Fair evidence-based dispute or concern linked to a service request and Repair Card.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "requestId": { "type": "string", "maxLength": 128 },
+        "repairId": { "type": "string", "maxLength": 64 },
         "raisedBy": { "type": "string", "maxLength": 128 },
         "againstProId": { "type": "string", "maxLength": 128 },
-        "status": { "type": "string", "enum": ["OPEN", "UNDER_REVIEW", "PRO_RESPONDED", "RESOLVED", "APPEALED", "CLOSED"] },
+        "category": { "type": "string", "maxLength": 80 },
+        "subject": { "type": "string", "maxLength": 200 },
+        "severity": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
+        "preferredContactMethod": { "type": "string", "enum": ["IN_APP", "EMAIL", "PHONE"] },
+        "consentGiven": { "type": "boolean" },
+        "status": {
+          "type": "string",
+          "enum": [
+            "OPEN", "PRO_RESPONDED", "SUBMITTED", "ACKNOWLEDGED", "UNDER_REVIEW",
+            "WAITING_FOR_CUSTOMER", "WAITING_FOR_PROFESSIONAL", "ACTION_REQUIRED",
+            "RESOLVED", "REJECTED", "APPEALED", "CLOSED"
+          ]
+        },
         "reason": { "type": "string", "maxLength": 200 },
-        "details": { "type": "string", "maxLength": 2000 },
+        "details": { "type": "string", "maxLength": 3000 },
+        "resolutionNote": { "type": "string", "maxLength": 1500 },
+        "rejectionReason": { "type": "string", "maxLength": 1500 },
+        "appealReason": { "type": "string", "maxLength": 1500 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "requestId", "raisedBy", "status", "reason", "createdAt", "updatedAt"]
+    },
+    "VerificationChallenge": {
+      "title": "Verification Challenge (Server-Only)",
+      "description": "HMAC-SHA256 digest and AES-256-GCM customer-encrypted 6-digit Start/Completion code record. All client access denied.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "requestId": { "type": "string", "maxLength": 128 },
+        "repairId": { "type": "string", "maxLength": 64 },
+        "purpose": { "type": "string", "enum": ["START_SERVICE", "COMPLETE_SERVICE"] },
+        "prefix2": { "type": "string", "maxLength": 2 },
+        "status": { "type": "string", "enum": ["ACTIVE", "VERIFIED", "EXPIRED", "REVOKED", "LOCKED", "SUPERSEDED"] },
+        "expiresAtMs": { "type": "number" }
+      },
+      "required": ["id", "requestId", "repairId", "purpose", "status"]
     },
     "Notification": {
       "title": "Notification",
@@ -154,6 +192,67 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "actorId", "action", "targetType", "targetId", "summary", "createdAt"]
+    },
+    "ConsentRecord": {
+      "title": "Consent Record",
+      "description": "Append-only granular unbundled consent grant or withdrawal record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "purposeId": { "type": "string", "maxLength": 64 },
+        "granted": { "type": "boolean" },
+        "noticeVersion": { "type": "string", "maxLength": 32 },
+        "source": { "type": "string", "enum": ["PRIVACY_CENTER", "SIGNUP_NOTICE", "BOOKING_PROMPT"] },
+        "recordedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "purposeId", "granted", "noticeVersion", "source", "recordedAt"]
+    },
+    "PrivacyRequest": {
+      "title": "Privacy / Data Principal Request",
+      "description": "Customer or professional rights request (access, export, correction, erasure, withdrawal, nomination, grievance).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userRole": { "type": "string", "enum": ["USER", "SERVICE_PROFESSIONAL", "ADMIN"] },
+        "requestType": { "type": "string", "enum": ["ACCESS_SUMMARY", "DATA_EXPORT", "CORRECTION", "ERASURE", "CONSENT_WITHDRAWAL", "NOMINATION", "GRIEVANCE"] },
+        "status": { "type": "string", "enum": ["RECEIVED", "ACKNOWLEDGED", "IN_REVIEW", "HOLD_LEGAL_RETENTION", "COMPLETED", "REJECTED_WITH_REASON"] },
+        "subject": { "type": "string", "maxLength": 180 },
+        "details": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "userRole", "requestType", "status", "subject", "details", "createdAt", "updatedAt"]
+    },
+    "IncidentRegister": {
+      "title": "Dual CERT-In / DPDP Incident Register",
+      "description": "Admin-only tracking for CERT-In 6-hr cyber incidents and separate DPDP Rule 7 breach notices.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "framework": { "type": "string", "enum": ["CERT_IN_CYBER", "DPDP_PERSONAL_DATA_BREACH", "DUAL_TRACK"] },
+        "severity": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
+        "status": { "type": "string", "enum": ["OPEN", "CONTAINED", "REPORTED_INITIAL", "REPORTED_DETAILED", "CLOSED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "framework", "severity", "status", "createdAt", "updatedAt"]
+    },
+    "DataRetentionRun": {
+      "title": "Data Retention Run Evidence",
+      "description": "Admin-only immutable evidence log of retention dry-run/review evaluations.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "runMode": { "type": "string", "enum": ["DRY_RUN", "MANUAL_REVIEW"] },
+        "scope": { "type": "string", "maxLength": 160 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "executedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "runMode", "scope", "summary", "executedBy", "createdAt"]
     }
   },
   "firestore": {
@@ -216,6 +315,38 @@
     "/auditLogs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
       "description": "Admin-readable append-only audit trail."
+    },
+    "/consentRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/ConsentRecord" },
+      "description": "Append-only owner-scoped granular consent ledger."
+    },
+    "/privacyRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PrivacyRequest" },
+      "description": "Owner-scoped Data Principal rights & grievance queue."
+    },
+    "/incidentRegisters/{incidentId}": {
+      "schema": { "$ref": "#/entities/IncidentRegister" },
+      "description": "Admin-only dual CERT-In & DPDP incident register."
+    },
+    "/dataRetentionRuns/{runId}": {
+      "schema": { "$ref": "#/entities/DataRetentionRun" },
+      "description": "Admin-only immutable retention review evidence."
+    },
+    "/complaints/{complaintId}/messages/{msgId}": {
+      "schema": { "$ref": "#/entities/Complaint" },
+      "description": "Server-managed complaint messages separating participant responses from internal admin notes."
+    },
+    "/complaints/{complaintId}/evidence/{evId}": {
+      "schema": { "$ref": "#/entities/Complaint" },
+      "description": "Server-managed complaint evidence attachments referencing validated Cloudinary media."
+    },
+    "/verificationChallenges/{challengeId}": {
+      "schema": { "$ref": "#/entities/VerificationChallenge" },
+      "description": "Server-only Start/Completion 6-digit verification challenge store (client access denied)."
+    },
+    "/counters/{counterId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Server-only atomic sequential ID counters (e.g., DUR-CMP-YYYY-NNNNNN). Client access denied."
     }
   }
 }

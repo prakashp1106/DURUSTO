@@ -46,7 +46,7 @@ async function main() {
   try {
     await waitForServer();
 
-    // 1. /api/health returns 200 JSON, production mode, no secrets
+    // 1. /api/health returns minimal 200 JSON without leaking internal configs or secret presence
     const healthRes = await fetch(`${BASE}/api/health`);
     assert.equal(healthRes.status, 200);
     assert.equal(healthRes.headers.get('x-powered-by'), null, 'X-Powered-By must be disabled');
@@ -55,14 +55,12 @@ async function main() {
     assert.ok(healthRes.headers.get('content-security-policy'), 'CSP must be enabled in production');
     const healthJson = (await healthRes.json()) as Record<string, unknown>;
     assert.equal(healthJson.ok, true);
-    assert.equal(healthJson.environment, 'production');
+    assert.ok(typeof healthJson.timestamp === 'string');
+    assert.equal('integrations' in healthJson, false, 'Public /api/health must not expose integration inventory');
+    assert.equal('environment' in healthJson, false, 'Public /api/health must not expose environment details');
     const rawHealth = JSON.stringify(healthJson);
     assert.equal(rawHealth.includes('GEMINI_API_KEY'), false);
     assert.equal(rawHealth.includes('CLOUDINARY_API_SECRET'), false);
-    const integrations = healthJson.integrations as Record<string, unknown>;
-    assert.ok('cloudinaryMode' in integrations, 'Health check must expose honest cloudinaryMode');
-    assert.ok('mapplsBackendConfigured' in integrations, 'Health check must expose mapplsBackendConfigured');
-    assert.ok('mapplsAuthMode' in integrations, 'Health check must expose mapplsAuthMode');
 
     // 2. SPA root returns built index.html with no-cache header
     const rootRes = await fetch(`${BASE}/`);
@@ -94,46 +92,25 @@ async function main() {
     });
     assert.equal(badCors.status, 403);
 
-    // 6. Input validation & honest unconfigured responses
-    const badOtp = await fetch(`${BASE}/api/otp/verify`, {
+    // 6. Sensitive endpoints MUST fail closed (401) without verified Firebase ID tokens
+    const unauthSecurity = await fetch(`${BASE}/api/security/status`);
+    assert.equal(unauthSecurity.status, 401);
+
+    const unauthOtp = await fetch(`${BASE}/api/otp/verify`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ entered: 'abc', expected: '1234', purpose: 'START_SERVICE' }),
+      body: JSON.stringify({ entered: '1234', expected: '1234', purpose: 'START_SERVICE' }),
     });
-    assert.equal(badOtp.status, 400);
+    assert.equal(unauthOtp.status, 401);
 
-    const badClassify = await fetch(`${BASE}/api/ai/classify`, {
+    const unauthClassify = await fetch(`${BASE}/api/ai/classify`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ problemText: 'a' }),
+      body: JSON.stringify({ problemText: 'Pipe leak under kitchen sink' }),
     });
-    assert.equal(badClassify.status, 400);
+    assert.equal(unauthClassify.status, 401);
 
-    const badMediaMime = await fetch(`${BASE}/api/media/upload-signature`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        repairId: 'REP-1001',
-        stage: 'BEFORE',
-        fileName: 'exploit.html',
-        mimeType: 'text/html',
-      }),
-    });
-    assert.equal(badMediaMime.status, 400);
-
-    const badMediaRepairId = await fetch(`${BASE}/api/media/upload-signature`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        repairId: '../escape',
-        stage: 'BEFORE',
-        fileName: 'clip.mp4',
-        mimeType: 'video/mp4',
-      }),
-    });
-    assert.equal(badMediaRepairId.status, 400);
-
-    const uncfgMedia = await fetch(`${BASE}/api/media/upload-signature`, {
+    const unauthMedia = await fetch(`${BASE}/api/media/upload-signature`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -144,14 +121,9 @@ async function main() {
         durationSec: 35,
       }),
     });
-    if (uncfgMedia.status === 503) {
-      const mBody = (await uncfgMedia.json()) as { mode?: string };
-      assert.equal(mBody.mode, 'LOCAL_PREVIEW_ONLY');
-    } else {
-      assert.equal(uncfgMedia.status, 200);
-    }
+    assert.equal(unauthMedia.status, 401);
     assert.ok(
-      uncfgMedia.headers.get('ratelimit-limit') || uncfgMedia.headers.get('x-ratelimit-limit'),
+      unauthMedia.headers.get('ratelimit-limit') || unauthMedia.headers.get('x-ratelimit-limit'),
       'Expected rate-limit header on /api/media/upload-signature'
     );
 

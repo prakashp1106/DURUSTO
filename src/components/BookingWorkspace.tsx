@@ -16,6 +16,7 @@ import { canRevealExactAddress, getProgressPercent, getStatusLabel } from '../li
 import { getCategoryName } from '../data/categories';
 import { formatDistanceKm, formatDurationMinutes, haversineAerialKm, isValidLatLng } from '../lib/geo';
 import { mapplsApi, type MapplsPlaceSuggestion, type MapplsRouteResult } from '../lib/mapplsClient';
+import { authorizedFetch } from '../lib/apiClient';
 import { LocationPicker, type LocationPickerValue } from './LocationPicker';
 import { MapplsMapCanvas, type MapMarkerItem } from './MapplsMapCanvas';
 import type { ServiceRequestRecord } from '../types';
@@ -24,12 +25,14 @@ interface BookingWorkspaceProps {
   request: ServiceRequestRecord;
   viewerRole: 'USER' | 'SERVICE_PROFESSIONAL';
   onOpenRepairCard?: (cardId: string) => void;
+  onRaiseComplaint?: (requestId: string, repairId: string) => void;
 }
 
 export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
   request,
   viewerRole,
   onOpenRepairCard,
+  onRaiseComplaint,
 }) => {
   const {
     lang,
@@ -124,9 +127,153 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
     }
   }, [request.privateAddress?.fullAddress, request.privateAddress?.landmark, request.privateAddress?.latitude, request.privateAddress?.longitude]);
 
-  // OTP inputs
+  // Verification Code inputs & server-authoritative state
   const [startOtpInput, setStartOtpInput] = useState('');
   const [completionOtpInput, setCompletionOtpInput] = useState('');
+  const [codeLoading, setCodeLoading] = useState(false);
+  const [customerStartCode, setCustomerStartCode] = useState<{ code: string; warning: string; expiresAt?: string } | null>(null);
+  const [customerCompletionCode, setCustomerCompletionCode] = useState<{ code: string; warning: string; expiresAt?: string } | null>(null);
+  const [proStartHint, setProStartHint] = useState<{ masked: string; expiresAt?: string; attemptsRemaining?: number } | null>(null);
+  const [proCompletionHint, setProCompletionHint] = useState<{ masked: string; expiresAt?: string; attemptsRemaining?: number } | null>(null);
+
+  const loadVerificationCodeState = async (purpose: 'START_SERVICE' | 'COMPLETE_SERVICE') => {
+    if (request.isDemo) return;
+    try {
+      const endpoint =
+        viewerRole === 'USER'
+          ? `/api/verification-codes/${encodeURIComponent(request.repairId)}/${purpose}/customer`
+          : `/api/verification-codes/${encodeURIComponent(request.repairId)}/${purpose}/provider-hint`;
+      const res = await authorizedFetch(endpoint);
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        verificationCode?: string;
+        warning?: string;
+        masked?: string;
+        expiresAt?: string;
+        attemptsRemaining?: number;
+      };
+      if (viewerRole === 'USER' && data.verificationCode) {
+        const entry = {
+          code: data.verificationCode,
+          warning:
+            data.warning ||
+            'Share this code with your assigned service professional only when you are ready to begin the service.',
+          expiresAt: data.expiresAt,
+        };
+        if (purpose === 'START_SERVICE') setCustomerStartCode(entry);
+        else setCustomerCompletionCode(entry);
+      } else if (viewerRole === 'SERVICE_PROFESSIONAL' && data.masked) {
+        const hint = {
+          masked: data.masked,
+          expiresAt: data.expiresAt,
+          attemptsRemaining: data.attemptsRemaining,
+        };
+        if (purpose === 'START_SERVICE') setProStartHint(hint);
+        else setProCompletionHint(hint);
+      }
+    } catch {
+      // Fail closed silently when offline/unconfigured
+    }
+  };
+
+  useEffect(() => {
+    if (request.isDemo) return;
+    if (request.status === 'PROVIDER_ARRIVED') {
+      loadVerificationCodeState('START_SERVICE');
+    } else if (request.status === 'COMPLETION_PENDING') {
+      loadVerificationCodeState('COMPLETE_SERVICE');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request.id, request.status, request.isDemo, viewerRole]);
+
+  const handleIssueCode = async (purpose: 'START_SERVICE' | 'COMPLETE_SERVICE', regenerate = false) => {
+    setErrorMsg('');
+    setFeedbackMsg('');
+    setCodeLoading(true);
+    try {
+      const res = await authorizedFetch('/api/verification-codes/issue', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': `${request.repairId}_${purpose}_${regenerate ? Date.now() : 'init'}`.slice(0, 64),
+        },
+        body: JSON.stringify({ repairId: request.repairId, purpose, regenerate }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        message?: string;
+        error?: string;
+        masked?: string;
+        expiresAt?: string;
+        attemptsRemaining?: number;
+      };
+      if (!res.ok) {
+        setErrorMsg(data.message || data.error || 'Could not generate verification code.');
+        return;
+      }
+      if (data.masked) {
+        const hint = {
+          masked: data.masked,
+          expiresAt: data.expiresAt,
+          attemptsRemaining: data.attemptsRemaining,
+        };
+        if (purpose === 'START_SERVICE') setProStartHint(hint);
+        else setProCompletionHint(hint);
+      }
+      setFeedbackMsg(
+        regenerate
+          ? 'New 6-digit verification code generated. Previous code is now invalid.'
+          : '6-digit verification code generated and sent to the customer in-app.'
+      );
+    } catch {
+      setErrorMsg('Network error while requesting verification code.');
+    } finally {
+      setCodeLoading(false);
+    }
+  };
+
+  const handleVerifyLiveCode = async (purpose: 'START_SERVICE' | 'COMPLETE_SERVICE') => {
+    const entered = (purpose === 'START_SERVICE' ? startOtpInput : completionOtpInput).trim();
+    setErrorMsg('');
+    setFeedbackMsg('');
+    if (!/^\d{6}$/.test(entered)) {
+      setErrorMsg('Incorrect verification code. Please check with the customer.');
+      return;
+    }
+    setCodeLoading(true);
+    try {
+      const res = await authorizedFetch('/api/verification-codes/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          repairId: request.repairId,
+          purpose,
+          enteredCode: entered,
+          ...(purpose === 'COMPLETE_SERVICE'
+            ? {
+                finalReportedPrice: Math.max(0, Number(finalPriceInput) || 0),
+                warrantyNote: warrantyInput.trim(),
+              }
+            : {}),
+        }),
+      });
+      const data = (await res.json()) as { verified?: boolean; message?: string };
+      if (!res.ok || !data.verified) {
+        setErrorMsg(data.message || 'Incorrect verification code. Please check with the customer.');
+        return;
+      }
+      setFeedbackMsg(
+        data.message ||
+          (purpose === 'START_SERVICE'
+            ? 'Start code verified. Proceed to before-service evidence.'
+            : 'Completion handover code verified. Awaiting customer resolution decision.')
+      );
+    } catch {
+      setErrorMsg('Network error while verifying code.');
+    } finally {
+      setCodeLoading(false);
+    }
+  };
 
   // Estimate form
   const [estAmount, setEstAmount] = useState('450');
@@ -312,10 +459,13 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
         return;
       }
 
-      // Check server Cloudinary configuration honestly
+      // Check server Cloudinary configuration honestly (never claim cloud upload before provider confirmation)
+      setEvidenceStatus('Checking cloud upload authorization...');
       let storageProvider: 'CLOUDINARY' | 'LOCAL_PREVIEW_ONLY' = 'LOCAL_PREVIEW_ONLY';
+      let evidenceUrl = url;
+      const isDevMode = Boolean(import.meta.env?.DEV);
       try {
-        const res = await fetch('/api/media/upload-signature', {
+        const res = await authorizedFetch('/api/media/upload-signature', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -330,15 +480,81 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
         if (res.ok) {
           const data = await res.json();
           if (data.configured && data.mode === 'SIGNATURE_READY') {
-            storageProvider = 'LOCAL_PREVIEW_ONLY';
-            setEvidenceStatus('Server HMAC-SHA1 upload signature ready; local browser preview recorded (direct cloud upload not wired in client yet).');
+            const expectedPrefix = 'https://api.cloudinary.com/v1_1/';
+            const targetUploadUrl =
+              typeof data.uploadUrl === 'string' && data.uploadUrl.startsWith(expectedPrefix)
+                ? data.uploadUrl
+                : '';
+            if (!targetUploadUrl) {
+              URL.revokeObjectURL(url);
+              setErrorMsg('Cloud media upload endpoint validation failed. Evidence was not saved as uploaded.');
+              setEvidenceStatus('');
+              return;
+            }
+            setEvidenceStatus('Uploading evidence directly to Cloudinary over HTTPS...');
+            const formData = new FormData();
+            formData.append('file', file);
+            formData.append('api_key', String(data.apiKey || ''));
+            formData.append('timestamp', String(data.timestamp || ''));
+            formData.append('signature', String(data.signature || ''));
+            formData.append('folder', String(data.folder || ''));
+            formData.append('public_id', String(data.publicId || ''));
+            formData.append('type', String(data.type || 'authenticated'));
+            formData.append('upload_preset', String(data.uploadPreset || ''));
+            const uploadRes = await fetch(targetUploadUrl, {
+              method: 'POST',
+              body: formData,
+            });
+            if (!uploadRes.ok) {
+              URL.revokeObjectURL(url);
+              setErrorMsg(`Cloudinary upload failed (HTTP ${uploadRes.status}). Evidence was not saved as uploaded.`);
+              setEvidenceStatus('');
+              return;
+            }
+            const uploaded = await uploadRes.json();
+            const secureUrl = typeof uploaded?.secure_url === 'string' ? uploaded.secure_url : '';
+            if (!secureUrl.startsWith('https://res.cloudinary.com/')) {
+              URL.revokeObjectURL(url);
+              setErrorMsg('Cloudinary returned an invalid asset URL. Evidence was not saved as uploaded.');
+              setEvidenceStatus('');
+              return;
+            }
+            URL.revokeObjectURL(url);
+            storageProvider = 'CLOUDINARY';
+            evidenceUrl = secureUrl;
           } else {
+            if (!isDevMode) {
+              URL.revokeObjectURL(url);
+              setErrorMsg('Cloud media upload is currently unavailable in production.');
+              setEvidenceStatus('');
+              return;
+            }
             storageProvider = 'LOCAL_PREVIEW_ONLY';
-            setEvidenceStatus('Cloudinary not configured on server; media kept as local browser preview only.');
+            setEvidenceStatus('Cloud media upload unavailable (Cloudinary not configured). Local dev preview only.');
           }
+        } else {
+          if (!isDevMode) {
+            URL.revokeObjectURL(url);
+            setErrorMsg(
+              res.status === 403
+                ? 'You are not authorized to upload evidence for this booking.'
+                : res.status === 503
+                  ? 'Cloud media upload is currently unavailable in production until Cloudinary credentials and authoritative ownership verification are configured.'
+                  : `Upload authorization failed (HTTP ${res.status}).`
+            );
+            setEvidenceStatus('');
+            return;
+          }
+          setEvidenceStatus(`Cloud upload unavailable (HTTP ${res.status}); kept strictly as local dev preview.`);
         }
       } catch {
-        // stay honest as local preview
+        if (!isDevMode) {
+          URL.revokeObjectURL(url);
+          setErrorMsg('Cloud media upload failed due to a network error. Please try again.');
+          setEvidenceStatus('');
+          return;
+        }
+        setEvidenceStatus('Upload authorization unreachable; kept strictly as local dev preview.');
       }
 
       addEvidenceRecord(request.id, {
@@ -347,9 +563,13 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
         fileName: file.name,
         durationSec,
         storageProvider,
-        url,
+        url: evidenceUrl,
       });
-      setEvidenceStatus(`${stage === 'BEFORE' ? 'Before' : 'After'} video metadata saved (${durationSec}s · ${storageProvider}).`);
+      setEvidenceStatus(
+        storageProvider === 'CLOUDINARY'
+          ? `${stage === 'BEFORE' ? 'Before' : 'After'} video uploaded to Cloudinary (${durationSec}s · authenticated).`
+          : `${stage === 'BEFORE' ? 'Before' : 'After'} video metadata saved (${durationSec}s · ${storageProvider} — NOT cloud uploaded).`
+      );
     };
     probe.onerror = () => {
       URL.revokeObjectURL(url);
@@ -908,7 +1128,7 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
             <span className="text-xs text-[var(--muted)]">
               Media storage:{' '}
               {integrations.cloudinaryConfigured
-                ? 'Cloudinary signature ready (local preview only)'
+                ? 'Cloudinary direct upload wired (not live-verified)'
                 : 'Local browser preview only'}
             </span>
           </div>
@@ -916,49 +1136,136 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
           {/* 1. Arrival */}
           {request.status === 'CONFIRMED' && (
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-sm text-[var(--muted)]">Professional is en route. Record arrival to reveal the start-service OTP.</p>
+              <p className="text-sm text-[var(--muted)]">
+                Professional is en route. When arrived, request the 6-digit Start Code so the customer can share it in-app.
+              </p>
               {(request.isDemo || viewerRole === 'SERVICE_PROFESSIONAL') && (
                 <button
                   type="button"
-                  onClick={() => markProviderArrived(request.id)}
-                  className="min-h-[42px] rounded-xl bg-[var(--brand)] px-4 text-xs font-semibold text-[var(--brand-ink)] cursor-pointer"
+                  disabled={codeLoading}
+                  onClick={() => {
+                    if (request.isDemo) markProviderArrived(request.id);
+                    else handleIssueCode('START_SERVICE', false);
+                  }}
+                  className="min-h-[42px] rounded-xl bg-[var(--brand)] px-4 text-xs font-semibold text-[var(--brand-ink)] disabled:opacity-60 cursor-pointer"
                 >
-                  {viewerRole === 'USER' ? 'Simulate arrival (Demo)' : 'Mark arrived'}
+                  {viewerRole === 'USER' ? 'Simulate arrival (Demo)' : 'Mark arrived & request Start Code'}
                 </button>
               )}
             </div>
           )}
 
-          {/* 2. Start OTP */}
+          {/* 2. Start Verification Code (In-app 6-digit; zero SMS dependency) */}
           {request.status === 'PROVIDER_ARRIVED' && (
             <div className="space-y-3">
-              <p className="text-sm text-[var(--muted)]">
-                Enter the 4-digit Start-Service OTP to verify arrival.{' '}
-                {request.isDemo && request.startOtp && (
-                  <strong className="font-mono-data text-[var(--ink)]">Demo OTP: {request.startOtp}</strong>
-                )}
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <input
-                  type="text"
-                  maxLength={4}
-                  inputMode="numeric"
-                  value={startOtpInput}
-                  onChange={(e) => setStartOtpInput(e.target.value)}
-                  placeholder="4-digit OTP"
-                  className="font-mono-data min-h-[42px] w-36 rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!verifyStartOtp(request.id, startOtpInput)) setErrorMsg('OTP did not match.');
-                    else setFeedbackMsg('Start OTP verified. Proceed to before-service evidence.');
-                  }}
-                  className="min-h-[42px] rounded-xl bg-[var(--brand)] px-4 text-xs font-semibold text-[var(--brand-ink)] cursor-pointer"
-                >
-                  Verify start OTP
-                </button>
-              </div>
+              {request.isDemo ? (
+                <>
+                  <div className="rounded-xl border border-[var(--brand)]/30 bg-[var(--surface-subtle)] p-3.5 text-xs space-y-1.5">
+                    <p className="font-semibold text-[var(--ink)]">
+                      {viewerRole === 'USER'
+                        ? `Your 6-digit Start Code (Sandbox Demo): ${request.startOtp || '------'}`
+                        : `Start Code hint (Sandbox Demo): ${(request.startOtp || '00').slice(0, 2)} ••••`}
+                    </p>
+                    <p className="text-[var(--muted)]">
+                      {viewerRole === 'USER'
+                        ? 'Share this code with your assigned service professional only when you are ready to begin the service.'
+                        : 'Ask the customer for the remaining 4 digits only when ready to begin the service.'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      type="text"
+                      maxLength={6}
+                      inputMode="numeric"
+                      value={startOtpInput}
+                      onChange={(e) => setStartOtpInput(e.target.value.replace(/\D/g, ''))}
+                      placeholder="Enter 6-digit code"
+                      className="font-mono-data min-h-[42px] w-44 rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!verifyStartOtp(request.id, startOtpInput))
+                          setErrorMsg('Incorrect verification code. Please check with the customer.');
+                        else setFeedbackMsg('Start code verified. Proceed to before-service evidence.');
+                      }}
+                      className="min-h-[42px] rounded-xl bg-[var(--brand)] px-4 text-xs font-semibold text-[var(--brand-ink)] cursor-pointer"
+                    >
+                      Verify start code
+                    </button>
+                  </div>
+                </>
+              ) : viewerRole === 'USER' ? (
+                <div className="rounded-xl border border-[var(--brand)]/40 bg-[var(--surface-subtle)] p-4 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[var(--ink)]">Your Start Service Verification Code</span>
+                    <button
+                      type="button"
+                      onClick={() => loadVerificationCodeState('START_SERVICE')}
+                      className="text-xs font-semibold text-[var(--brand)] underline cursor-pointer"
+                    >
+                      Refresh code
+                    </button>
+                  </div>
+                  {customerStartCode ? (
+                    <>
+                      <p className="font-mono-data text-3xl font-bold tracking-[0.25em] text-[var(--ink)]">
+                        {customerStartCode.code}
+                      </p>
+                      <p className="text-xs text-[var(--amber-ink)] bg-[var(--amber-soft)] rounded-lg p-2.5">
+                        {customerStartCode.warning}
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-xs text-[var(--muted)]">
+                      Waiting for the server to provide your active 6-digit start code. Click refresh once your professional requests arrival verification.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-[var(--ink)]">
+                      Customer Start Code:{' '}
+                      <span className="font-mono-data text-sm text-[var(--brand)]">
+                        {proStartHint ? proStartHint.masked : '•• ••••'}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={codeLoading}
+                      onClick={() => handleIssueCode('START_SERVICE', Boolean(proStartHint))}
+                      className="text-xs font-semibold text-[var(--brand)] underline disabled:opacity-60 cursor-pointer"
+                    >
+                      {proStartHint ? 'Regenerate code' : 'Request start code'}
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      type="text"
+                      maxLength={6}
+                      inputMode="numeric"
+                      value={startOtpInput}
+                      onChange={(e) => setStartOtpInput(e.target.value.replace(/\D/g, ''))}
+                      placeholder="6-digit code"
+                      className="font-mono-data min-h-[42px] w-40 rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm"
+                    />
+                    <button
+                      type="button"
+                      disabled={codeLoading}
+                      onClick={() => handleVerifyLiveCode('START_SERVICE')}
+                      className="min-h-[42px] rounded-xl bg-[var(--brand)] px-4 text-xs font-semibold text-[var(--brand-ink)] disabled:opacity-60 cursor-pointer"
+                    >
+                      Verify start code
+                    </button>
+                  </div>
+                  {proStartHint?.attemptsRemaining !== undefined && (
+                    <p className="text-[11px] text-[var(--muted)]">
+                      Attempts remaining: {proStartHint.attemptsRemaining}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -1125,53 +1432,140 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
             </div>
           )}
 
-          {/* 6. Completion OTP (Pro reports complete, does NOT certify resolution!) */}
+          {/* 6. Completion Verification Code (Handover only — NEVER auto-certifies resolution!) */}
           {request.status === 'COMPLETION_PENDING' && (
             <div className="space-y-3">
-              <p className="text-sm text-[var(--muted)]">
-                Completion OTP acknowledges the handover process only—it does not certify repair quality.{' '}
-                {request.isDemo && request.completionOtp && (
-                  <strong className="font-mono-data text-[var(--ink)]">Demo OTP: {request.completionOtp}</strong>
-                )}
-              </p>
-              <div className="grid gap-3 sm:grid-cols-3">
-                <input
-                  type="text"
-                  maxLength={4}
-                  value={completionOtpInput}
-                  onChange={(e) => setCompletionOtpInput(e.target.value)}
-                  placeholder="4-digit OTP"
-                  className="font-mono-data min-h-[42px] rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm"
-                />
-                <input
-                  type="number"
-                  min={0}
-                  value={finalPriceInput}
-                  onChange={(e) => setFinalPriceInput(e.target.value)}
-                  placeholder="Final reported ₹"
-                  className="font-mono-data min-h-[42px] rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm"
-                />
-                <input
-                  type="text"
-                  value={warrantyInput}
-                  onChange={(e) => setWarrantyInput(e.target.value)}
-                  placeholder="Warranty note (if offered)"
-                  className="min-h-[42px] rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  if (!verifyCompletionAndReport(request.id, completionOtpInput, Math.max(0, Number(finalPriceInput) || 0), warrantyInput.trim())) {
-                    setErrorMsg('Completion OTP did not match.');
-                  } else {
-                    setFeedbackMsg('Completion reported. Waiting for customer to confirm actual resolution.');
-                  }
-                }}
-                className="min-h-[42px] rounded-xl bg-[var(--brand)] px-4 text-xs font-semibold text-[var(--brand-ink)] cursor-pointer"
-              >
-                Acknowledge completion OTP &amp; report done
-              </button>
+              {request.isDemo ? (
+                <>
+                  <p className="text-sm text-[var(--muted)]">
+                    Completion Code acknowledges handover only—it does not automatically mark the repair resolved.{' '}
+                    {viewerRole === 'USER' && request.completionOtp ? (
+                      <strong className="font-mono-data text-[var(--ink)]">Your Sandbox Code: {request.completionOtp}</strong>
+                    ) : request.completionOtp ? (
+                      <strong className="font-mono-data text-[var(--ink)]">Hint: {request.completionOtp.slice(0, 2)} ••••</strong>
+                    ) : null}
+                  </p>
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <input
+                      type="text"
+                      maxLength={6}
+                      inputMode="numeric"
+                      value={completionOtpInput}
+                      onChange={(e) => setCompletionOtpInput(e.target.value.replace(/\D/g, ''))}
+                      placeholder="6-digit code"
+                      className="font-mono-data min-h-[42px] rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      value={finalPriceInput}
+                      onChange={(e) => setFinalPriceInput(e.target.value)}
+                      placeholder="Final reported ₹"
+                      className="font-mono-data min-h-[42px] rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm"
+                    />
+                    <input
+                      type="text"
+                      value={warrantyInput}
+                      onChange={(e) => setWarrantyInput(e.target.value)}
+                      placeholder="Warranty note (if offered)"
+                      className="min-h-[42px] rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!verifyCompletionAndReport(request.id, completionOtpInput, Math.max(0, Number(finalPriceInput) || 0), warrantyInput.trim())) {
+                        setErrorMsg('Incorrect verification code. Please check with the customer.');
+                      } else {
+                        setFeedbackMsg('Completion reported. Waiting for customer to confirm actual resolution.');
+                      }
+                    }}
+                    className="min-h-[42px] rounded-xl bg-[var(--brand)] px-4 text-xs font-semibold text-[var(--brand-ink)] cursor-pointer"
+                  >
+                    Verify completion code &amp; report done
+                  </button>
+                </>
+              ) : viewerRole === 'USER' ? (
+                <div className="rounded-xl border border-[var(--brand)]/40 bg-[var(--surface-subtle)] p-4 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[var(--ink)]">Your Completion Handover Code</span>
+                    <button
+                      type="button"
+                      onClick={() => loadVerificationCodeState('COMPLETE_SERVICE')}
+                      className="text-xs font-semibold text-[var(--brand)] underline cursor-pointer"
+                    >
+                      Refresh code
+                    </button>
+                  </div>
+                  {customerCompletionCode ? (
+                    <>
+                      <p className="font-mono-data text-3xl font-bold tracking-[0.25em] text-[var(--ink)]">
+                        {customerCompletionCode.code}
+                      </p>
+                      <p className="text-xs text-[var(--amber-ink)] bg-[var(--amber-soft)] rounded-lg p-2.5">
+                        {customerCompletionCode.warning}
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-xs text-[var(--muted)]">
+                      Waiting for your assigned professional to submit the completion handover request.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-[var(--ink)]">
+                      Customer Completion Code:{' '}
+                      <span className="font-mono-data text-sm text-[var(--brand)]">
+                        {proCompletionHint ? proCompletionHint.masked : '•• ••••'}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={codeLoading}
+                      onClick={() => handleIssueCode('COMPLETE_SERVICE', Boolean(proCompletionHint))}
+                      className="text-xs font-semibold text-[var(--brand)] underline disabled:opacity-60 cursor-pointer"
+                    >
+                      {proCompletionHint ? 'Regenerate code' : 'Request completion code'}
+                    </button>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <input
+                      type="text"
+                      maxLength={6}
+                      inputMode="numeric"
+                      value={completionOtpInput}
+                      onChange={(e) => setCompletionOtpInput(e.target.value.replace(/\D/g, ''))}
+                      placeholder="6-digit code"
+                      className="font-mono-data min-h-[42px] rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      value={finalPriceInput}
+                      onChange={(e) => setFinalPriceInput(e.target.value)}
+                      placeholder="Final reported ₹"
+                      className="font-mono-data min-h-[42px] rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm"
+                    />
+                    <input
+                      type="text"
+                      value={warrantyInput}
+                      onChange={(e) => setWarrantyInput(e.target.value)}
+                      placeholder="Warranty note (if offered)"
+                      className="min-h-[42px] rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={codeLoading}
+                    onClick={() => handleVerifyLiveCode('COMPLETE_SERVICE')}
+                    className="min-h-[42px] rounded-xl bg-[var(--brand)] px-4 text-xs font-semibold text-[var(--brand-ink)] disabled:opacity-60 cursor-pointer"
+                  >
+                    Verify completion code &amp; report done
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1253,6 +1647,18 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
                   Raise a Concern
                 </button>
               </div>
+            </div>
+          )}
+          {onRaiseComplaint && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-dashed border-[var(--line)] pt-3">
+              <span className="text-xs text-[var(--muted)]">Issue with this booking? Our support team conducts fair evidence-based reviews.</span>
+              <button
+                type="button"
+                onClick={() => onRaiseComplaint(request.id, request.repairId)}
+                className="min-h-[38px] rounded-xl border border-[var(--line)] px-3.5 text-xs font-semibold text-[var(--ink)] hover:border-[var(--brand)] cursor-pointer"
+              >
+                Raise a Complaint
+              </button>
             </div>
           )}
         </section>

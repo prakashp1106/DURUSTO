@@ -36,4 +36,45 @@ services:
         sync: false
       - key: MAPPLS_REST_KEY
         sync: false
-
+      - key: FIREBASE_PROJECT_ID
+        value: wise-leaf-ljp90
+      - key: FIRESTORE_DATABASE_ID
+        value: ai-studio-34a4a074-c3a0-43b7-bf9c-1061ff40eec9
+      - key: STRICT_PROD_STARTUP
+        value: "false"
+      - key: FIREBASE_CHECK_REVOKED
+        value: "false"
+      - key: FIREBASE_APP_CHECK_ENFORCED
+        value: "false"
+      - key: VITE_FIREBASE_APP_CHECK_SITE_KEY
+        sync: false
+      - key: ALLOW_DEMO_OTP
+        value: "false"
+      - key: OTP_HMAC_SECRET
+        sync: false
+      - key: SMS_PROVIDER
+        sync: false
+      - key: SMS_API_KEY
+        sync: false
+      - key: SMS_SENDER_ID
+        sync: false
+      - key: SMS_DLT_ENTITY_ID
+        sync: false
+      - key: SMS_DLT_TEMPLATE_ID
+        sync: false
+      - key: GRIEVANCE_OFFICER_NAME
+        sync: false
+      - key: GRIEVANCE_OFFICER_EMAIL
+        sync: false
+      - key: CERTIN_POC_EMAIL
+        sync: false
+      - key: CERTIN_LOG_SINK_URL
+        sync: false
+      - key: CERTIN_LOG_SINK_TOKEN
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: REQUIRE_REDIS_RATE_LIMIT
+        value: "false"
+      - key: DATA_RETENTION_DRY_RUN
+        value: "true"

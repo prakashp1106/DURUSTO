@@ -274,6 +274,11 @@ export interface ServiceRequestRecord {
   };
   startOtp?: string;
   completionOtp?: string;
+  startCodeVerifiedAt?: string;
+  startCodeVerifiedByProId?: string;
+  completionCodeVerifiedAt?: string;
+  completionCodeVerifiedByProId?: string;
+  proReportedCompletionAt?: string;
   evidence: EvidenceRecord[];
   resolution?: 'RESOLVED' | 'PARTIALLY_RESOLVED' | 'NOT_RESOLVED' | 'CONCERN_RAISED';
   warrantyNote?: string;
@@ -309,15 +314,85 @@ export interface RepairCardRecord {
   hasPriceDiscrepancy: boolean;
   beforeEvidenceSummary: string;
   afterEvidenceSummary: string;
+  startVerificationStatus?: 'PENDING' | 'VERIFIED' | 'NOT_APPLICABLE';
+  startVerifiedAt?: string;
+  completionVerificationStatus?: 'PENDING' | 'VERIFIED' | 'NOT_APPLICABLE';
+  completionVerifiedAt?: string;
+  proReportedCompletionAt?: string;
   completionStatus: string;
   resolutionStatus: 'RESOLVED' | 'PARTIALLY_RESOLVED' | 'NOT_RESOLVED' | 'CONCERN_RAISED';
   warrantyNote?: string;
   feedback?: { rating: number; comment: string };
   complaintRef?: string;
+  complaintResolution?: string;
   timeline: TimelineEntry[];
   isDemo: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export type ComplaintCategory =
+  | 'Service Not Completed'
+  | 'Poor or Unsatisfactory Work'
+  | 'Unexpected Charges'
+  | 'Professional Did Not Arrive'
+  | 'Customer Unavailable / Dispute'
+  | 'Misconduct or Inappropriate Behaviour'
+  | 'Damage to Property'
+  | 'Payment Dispute'
+  | 'Safety Concern'
+  | 'Verification or Identity Concern'
+  | 'Platform Technical Issue'
+  | 'Other';
+
+export type ComplaintSeverity = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+
+export type ComplaintStatus =
+  | 'SUBMITTED'
+  | 'ACKNOWLEDGED'
+  | 'UNDER_REVIEW'
+  | 'WAITING_FOR_CUSTOMER'
+  | 'WAITING_FOR_PROFESSIONAL'
+  | 'ACTION_REQUIRED'
+  | 'RESOLVED'
+  | 'REJECTED'
+  | 'APPEALED'
+  | 'CLOSED'
+  // Legacy compatibility statuses retained for older existing sample/Firestore documents
+  | 'OPEN'
+  | 'PRO_RESPONDED';
+
+export interface ComplaintMessageRecord {
+  id: string;
+  complaintId: string;
+  senderId: string;
+  senderName: string;
+  senderRole: 'USER' | 'SERVICE_PROFESSIONAL' | 'ADMIN' | 'SYSTEM';
+  visibility: 'PARTICIPANTS' | 'INTERNAL_ADMIN';
+  body: string;
+  createdAt: string;
+}
+
+export interface ComplaintEvidenceRecord {
+  id: string;
+  complaintId: string;
+  uploaderId: string;
+  uploaderRole: 'USER' | 'SERVICE_PROFESSIONAL' | 'ADMIN';
+  fileName: string;
+  mediaType: 'image' | 'video' | 'document';
+  cloudinaryPublicId?: string;
+  note?: string;
+  createdAt: string;
+}
+
+export interface ComplaintTimelineEntry {
+  at: string;
+  actorId: string;
+  actorRole: 'USER' | 'SERVICE_PROFESSIONAL' | 'ADMIN' | 'SYSTEM';
+  action: string;
+  fromStatus?: string;
+  toStatus?: string;
+  note: string;
 }
 
 export interface ComplaintRecord {
@@ -326,13 +401,33 @@ export interface ComplaintRecord {
   repairId: string;
   raisedBy: string;
   raisedByName: string;
+  raisedByRole?: 'USER' | 'SERVICE_PROFESSIONAL' | 'ADMIN';
   againstProId: string;
   againstProName: string;
-  status: 'OPEN' | 'UNDER_REVIEW' | 'PRO_RESPONDED' | 'RESOLVED' | 'APPEALED' | 'CLOSED';
+  customerUid?: string;
+  assignedProId?: string;
+  status: ComplaintStatus;
+  category?: ComplaintCategory;
+  subject?: string;
   reason: string;
   details: string;
+  severity?: ComplaintSeverity;
+  priorityReview?: boolean;
+  preferredContactMethod?: 'IN_APP' | 'EMAIL' | 'PHONE';
+  consentGiven?: boolean;
   proResponse?: string;
   adminNotes?: string;
+  resolutionNote?: string;
+  rejectionReason?: string;
+  appealReason?: string;
+  appealEligible?: boolean;
+  appealedAt?: string;
+  nextExpectedAction?: string;
+  legalHold?: boolean;
+  evidenceCount?: number;
+  evidenceRefs?: ComplaintEvidenceRecord[];
+  messages?: ComplaintMessageRecord[];
+  auditHistory?: ComplaintTimelineEntry[];
   createdAt: string;
   updatedAt: string;
 }
@@ -358,3 +453,107 @@ export interface AuditLogRecord {
   summary: string;
   createdAt: string;
 }
+
+// ---- Privacy, Consent & India Regulatory Compliance Types ----
+export type ComplianceControlStatus =
+  | 'IMPLEMENTED'
+  | 'TESTED AND PASSED'
+  | 'IMPLEMENTED BUT NOT LIVE-VERIFIED'
+  | 'REQUIRES CREDENTIALS'
+  | 'REQUIRES DEPLOYMENT'
+  | 'REQUIRES LEGAL REVIEW'
+  | 'NOT IMPLEMENTED'
+  | 'NOT APPLICABLE';
+
+export type ConsentPurposeId =
+  | 'CORE_BOOKING_FULFILLMENT'
+  | 'PRECISE_LOCATION_POST_CONFIRM'
+  | 'AI_PROBLEM_CLASSIFICATION'
+  | 'EVIDENCE_MEDIA_RECORDING'
+  | 'SERVICE_NOTIFICATIONS'
+  | 'MARKETING_COMMUNICATIONS';
+
+export interface ConsentRecord {
+  id: string;
+  userId: string;
+  purposeId: ConsentPurposeId;
+  granted: boolean;
+  noticeVersion: string;
+  source: 'PRIVACY_CENTER' | 'SIGNUP_NOTICE' | 'BOOKING_PROMPT';
+  recordedAt: string;
+  withdrawnAt?: string;
+}
+
+export type PrivacyRequestType =
+  | 'ACCESS_SUMMARY'
+  | 'DATA_EXPORT'
+  | 'CORRECTION'
+  | 'ERASURE'
+  | 'CONSENT_WITHDRAWAL'
+  | 'NOMINATION'
+  | 'GRIEVANCE';
+
+export type PrivacyRequestStatus =
+  | 'RECEIVED'
+  | 'ACKNOWLEDGED'
+  | 'IN_REVIEW'
+  | 'HOLD_LEGAL_RETENTION'
+  | 'COMPLETED'
+  | 'REJECTED_WITH_REASON';
+
+export interface PrivacyRequestRecord {
+  id: string;
+  userId: string;
+  userRole: AccountRole;
+  requestType: PrivacyRequestType;
+  status: PrivacyRequestStatus;
+  subject: string;
+  details: string;
+  nomineeName?: string;
+  nomineeContact?: string;
+  acknowledgementDueAt: string;
+  resolutionDueAt: string;
+  responseNote?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type IncidentFramework = 'CERT_IN_CYBER' | 'DPDP_PERSONAL_DATA_BREACH' | 'DUAL_TRACK';
+
+export type IncidentSeverity = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+
+export interface IncidentRegisterRecord {
+  id: string;
+  title: string;
+  framework: IncidentFramework;
+  severity: IncidentSeverity;
+  category: string;
+  status: 'OPEN' | 'CONTAINED' | 'REPORTED_INITIAL' | 'REPORTED_DETAILED' | 'CLOSED';
+  detectedAt: string;
+  certInRequired: boolean;
+  certInDueAt?: string;
+  certInReportedAt?: string;
+  dpdpBreachRequired: boolean;
+  dpdpInitialNoticeStatus?: 'PENDING' | 'NOT_APPLICABLE' | 'SENT_WITHOUT_DELAY';
+  dpdpDetailedDueAt?: string;
+  dpdpDetailedReportedAt?: string;
+  affectedPrincipalCount?: number;
+  containmentSummary: string;
+  evidencePreserved: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DataRetentionRunRecord {
+  id: string;
+  runMode: 'DRY_RUN' | 'MANUAL_REVIEW';
+  scope: string;
+  evaluatedCount: number;
+  eligibleForAnonymisation: number;
+  heldForLegalException: number;
+  summary: string;
+  executedBy: string;
+  createdAt: string;
+}
+

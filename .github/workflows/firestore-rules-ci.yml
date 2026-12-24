@@ -1,0 +1,79 @@
+name: DURUSTO Security & Firestore Rules CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  security-and-rules:
+    name: Build, Security Suite & Firestore Rules Emulator (JDK 21)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Bun (matches repository bun.lock)
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+
+      - name: Set up Temurin JDK 21 (required for Firestore Emulator)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Install dependencies (frozen bun.lock)
+        run: bun install --frozen-lockfile
+
+      - name: Verify firebase.json named database rules mapping
+        run: node -e "const c=require('./firebase.json'); const ok=Array.isArray(c.firestore)&&c.firestore.some(f=>f.database==='ai-studio-34a4a074-c3a0-43b7-bf9c-1061ff40eec9'&&f.rules==='firestore.rules'); if(!ok){console.error('firebase.json mapping invalid'); process.exit(1);} console.log('firebase.json named DB mapping OK');"
+
+      - name: Validate backup script syntax and safe dry-run guardrails
+        run: |
+          bash -n scripts/backup-firestore.sh
+          bash scripts/backup-firestore.sh --validate-only --retention-days 180
+
+      - name: Lint Firestore security rules
+        run: npx eslint firestore.rules
+
+      - name: Type-check TypeScript
+        run: npm run lint
+
+      - name: Run core logic and rules-parity tests
+        run: npm run test:core
+
+      - name: Run Mappls integration verification
+        run: npm run test:mappls
+
+      - name: Build production bundle and server
+        run: npm run build
+
+      - name: Run production server smoke tests
+        run: npm run test:prod
+
+      - name: Run security and compliance verification suite
+        run: npm run test:security
+
+      - name: Run Trust, Verification Codes & Complaint Management suite
+        run: npm run test:trust
+
+      - name: Run Firestore Emulator security, concurrency & agreement tests (PASS [1]-[17])
+        run: npx --yes firebase-tools@15 emulators:exec --only firestore --project durusto-rules-test "npx tsx firestore.rules.test.ts"

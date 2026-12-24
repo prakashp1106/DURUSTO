@@ -415,6 +415,278 @@ async function main() {
     }));
     console.log('PASS [12] Evidence access/immutability & complaint/appeal isolation enforced');
 
+    // 13. India compliance collections: consentRecords, privacyRequests, incidentRegisters, dataRetentionRuns
+    await assertSucceeds(setDoc(doc(userA, 'consentRecords', 'cns_1'), {
+      id: 'cns_1', userId: 'user_a', purposeId: 'AI_PROBLEM_CLASSIFICATION',
+      granted: true, noticeVersion: '2026-12-v1', source: 'PRIVACY_CENTER', recordedAt: serverTimestamp(),
+    }));
+    await assertFails(getDoc(doc(userB, 'consentRecords', 'cns_1')));
+    await assertFails(updateDoc(doc(userA, 'consentRecords', 'cns_1'), { granted: false }));
+    await assertFails(setDoc(doc(userB, 'consentRecords', 'cns_spoof'), {
+      id: 'cns_spoof', userId: 'user_a', purposeId: 'MARKETING_COMMUNICATIONS',
+      granted: true, noticeVersion: '2026-12-v1', source: 'PRIVACY_CENTER', recordedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(getDoc(doc(admin, 'consentRecords', 'cns_1')));
+
+    // Privacy requests: owner creates RECEIVED only; cannot forge responseNote or COMPLETED
+    await assertFails(setDoc(doc(userA, 'privacyRequests', 'prv_spoof'), {
+      id: 'prv_spoof', userId: 'user_a', userRole: 'USER', requestType: 'ERASURE', status: 'COMPLETED',
+      subject: 'Fake completion', details: 'Testing spoof', responseNote: 'Forged',
+      acknowledgementDueAt: '2026-12-25T00:00:00Z', resolutionDueAt: '2027-01-22T00:00:00Z',
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(setDoc(doc(userA, 'privacyRequests', 'prv_1'), {
+      id: 'prv_1', userId: 'user_a', userRole: 'USER', requestType: 'DATA_EXPORT', status: 'RECEIVED',
+      subject: 'Export my data', details: 'DPDP access request',
+      acknowledgementDueAt: '2026-12-25T00:00:00Z', resolutionDueAt: '2027-01-22T00:00:00Z',
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertFails(getDoc(doc(userB, 'privacyRequests', 'prv_1')));
+    await assertFails(updateDoc(doc(userA, 'privacyRequests', 'prv_1'), {
+      status: 'COMPLETED', responseNote: 'Self-completed', updatedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(updateDoc(doc(admin, 'privacyRequests', 'prv_1'), {
+      status: 'ACKNOWLEDGED', responseNote: 'Acknowledged within 48h SLA.', updatedAt: serverTimestamp(),
+    }));
+
+    // Incident registers & data retention runs: strictly ADMIN-ONLY
+    await assertFails(setDoc(doc(userA, 'incidentRegisters', 'inc_spoof'), {
+      id: 'inc_spoof', title: 'Unauthorized incident', framework: 'CERT_IN_CYBER', severity: 'HIGH',
+      category: 'Test', status: 'OPEN', detectedAt: '2026-12-23T06:00:00Z',
+      certInRequired: true, dpdpBreachRequired: false, containmentSummary: 'x', evidencePreserved: true,
+      createdBy: 'user_a', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(setDoc(doc(admin, 'incidentRegisters', 'inc_1'), {
+      id: 'inc_1', title: 'Drill CERT-In + DPDP test', framework: 'DUAL_TRACK', severity: 'MEDIUM',
+      category: 'Drill', status: 'OPEN', detectedAt: '2026-12-23T06:00:00Z',
+      certInRequired: true, certInDueAt: '2026-12-23T12:00:00Z',
+      dpdpBreachRequired: true, dpdpInitialNoticeStatus: 'PENDING', dpdpDetailedDueAt: '2026-12-26T06:00:00Z',
+      containmentSummary: 'Tabletop exercise.', evidencePreserved: true,
+      createdBy: 'admin_uid', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertFails(getDoc(doc(userA, 'incidentRegisters', 'inc_1')));
+    await assertFails(getDoc(doc(pro1, 'incidentRegisters', 'inc_1')));
+    await assertSucceeds(setDoc(doc(admin, 'dataRetentionRuns', 'ret_1'), {
+      id: 'ret_1', runMode: 'DRY_RUN', scope: 'test', evaluatedCount: 2,
+      eligibleForAnonymisation: 1, heldForLegalException: 1, summary: 'Dry run',
+      executedBy: 'admin_uid', createdAt: serverTimestamp(),
+    }));
+    await assertFails(getDoc(doc(userA, 'dataRetentionRuns', 'ret_1')));
+    await assertFails(updateDoc(doc(admin, 'dataRetentionRuns', 'ret_1'), { summary: 'Tampered' }));
+    console.log('PASS [13] Compliance collections (consent, privacyRequests, incidentRegisters, retentionRuns) locked down');
+
+    // 14. Counterparty agreement spoof, role forgery, path/version mismatch & unsafe evidence URLs
+    // On req_race (agreementVersion: 1, proAgreedVersion: 1, userAgreedVersion: 0):
+    // Pro cannot spoof userAgreedVersion to 1 without customer consent
+    await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_race'), {
+      userAgreedVersion: 1, updatedAt: serverTimestamp(),
+    }));
+    // Customer proposes v2 (resets proAgreedVersion to 0)
+    const spoofBaseV2 = writeBatch(userA);
+    spoofBaseV2.set(doc(userA, 'serviceRequests', 'req_race', 'agreements', 'v2'), {
+      version: 2, proposedBy: 'user_a', proposedByRole: 'USER',
+      visitCharge: 140, inspectionTerms: 'Negotiation v2', initialEstimate: 0, expectedArrival: '35m',
+      userConfirmed: true, proConfirmed: false, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    });
+    spoofBaseV2.update(doc(userA, 'serviceRequests', 'req_race'), {
+      agreementVersion: 2, userAgreedVersion: 2, proAgreedVersion: 0,
+      visitCharge: 140, status: 'MUTUAL_AGREEMENT_PENDING', updatedAt: serverTimestamp(),
+    });
+    await assertSucceeds(spoofBaseV2.commit());
+    // Customer cannot spoof proAgreedVersion to 2 while agreementVersion stays 2
+    await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_race'), {
+      proAgreedVersion: 2, updatedAt: serverTimestamp(),
+    }));
+    // Customer cannot forge proposedByRole: SERVICE_PROFESSIONAL on agreement create
+    const roleForge = writeBatch(userA);
+    roleForge.update(doc(userA, 'serviceRequests', 'req_race'), {
+      agreementVersion: 3, userAgreedVersion: 3, proAgreedVersion: 0, updatedAt: serverTimestamp(),
+    });
+    roleForge.set(doc(userA, 'serviceRequests', 'req_race', 'agreements', 'v3'), {
+      version: 3, proposedBy: 'user_a', proposedByRole: 'SERVICE_PROFESSIONAL',
+      visitCharge: 100, inspectionTerms: 'Forged pro role', initialEstimate: 0, expectedArrival: '15m',
+      userConfirmed: false, proConfirmed: true, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    });
+    await assertFails(roleForge.commit());
+    // Path/version mismatch (doc v99 with version: 3) must fail
+    const mismatchVer = writeBatch(userA);
+    mismatchVer.update(doc(userA, 'serviceRequests', 'req_race'), {
+      agreementVersion: 3, userAgreedVersion: 3, proAgreedVersion: 0, updatedAt: serverTimestamp(),
+    });
+    mismatchVer.set(doc(userA, 'serviceRequests', 'req_race', 'agreements', 'v99'), {
+      version: 3, proposedBy: 'user_a', proposedByRole: 'USER',
+      visitCharge: 100, inspectionTerms: 'Mismatched path', initialEstimate: 0, expectedArrival: '15m',
+      userConfirmed: true, proConfirmed: false, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    });
+    await assertFails(mismatchVer.commit());
+    // Unsafe evidence URL schemes (javascript:, http://) must fail
+    await assertFails(setDoc(doc(pro1, 'serviceRequests', 'req_1', 'evidence', 'ev_xss'), {
+      id: 'ev_xss', repairId: 'REP-1001', stage: 'BEFORE', uploaderId: 'pro_1',
+      mediaType: 'photo', storageProvider: 'CLOUDINARY', url: 'javascript:alert(1)',
+      createdAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(doc(pro1, 'serviceRequests', 'req_1', 'evidence', 'ev_http'), {
+      id: 'ev_http', repairId: 'REP-1001', stage: 'BEFORE', uploaderId: 'pro_1',
+      mediaType: 'photo', storageProvider: 'CLOUDINARY', url: 'http://insecure.example.com/a.jpg',
+      createdAt: serverTimestamp(),
+    }));
+    console.log('PASS [14] Counterparty agreement spoofing, role forgery, path/version mismatch & unsafe evidence URLs blocked');
+
+    // 15. Root-level hardening: complaint forgery, role-separated transitions, live OTP write locks & create-time sensitive fields
+    // Complaint against uninvolved pro or nonexistent request must fail
+    await assertFails(setDoc(doc(userA, 'complaints', 'cmp_wrong_pro'), {
+      id: 'cmp_wrong_pro', requestId: 'req_1', raisedBy: 'user_a', againstProId: 'pro_2',
+      status: 'OPEN', reason: 'Wrong pro spoof', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(doc(userB, 'complaints', 'cmp_outsider'), {
+      id: 'cmp_outsider', requestId: 'req_1', raisedBy: 'user_b', againstProId: 'pro_1',
+      status: 'OPEN', reason: 'Outsider complaint', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(doc(userA, 'complaints', 'cmp_missing_req'), {
+      id: 'cmp_missing_req', requestId: 'req_does_not_exist', raisedBy: 'user_a', againstProId: 'pro_1',
+      status: 'OPEN', reason: 'Nonexistent booking', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    // Pre-populating OTP or payment/price fields on serviceRequest create must fail
+    await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_prefill_otp'), {
+      id: 'req_prefill_otp', repairId: 'REP-PRE-1', userId: 'user_a', userName: 'User A',
+      assignedProId: null, categoryId: 'plumbing', problemText: 'Leaky valve',
+      status: 'SUBMITTED', agreementVersion: 0, startOtp: '1234',
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    // Non-demo live booking: neither customer nor assigned pro may write startOtp/completionOtp
+    await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_1'), {
+      startOtp: '9999', updatedAt: serverTimestamp(),
+    }));
+    await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_1'), {
+      completionOtp: '9999', updatedAt: serverTimestamp(),
+    }));
+    // Customer cannot mark pro execution statuses (e.g. PROVIDER_ARRIVED)
+    await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_1'), {
+      status: 'PROVIDER_ARRIVED', updatedAt: serverTimestamp(),
+    }));
+    // Assigned pro cannot self-approve ESTIMATE_APPROVED
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'serviceRequests', 'req_est'), {
+        id: 'req_est', repairId: 'REP-EST-1', userId: 'user_a', userName: 'User A',
+        assignedProId: 'pro_1', assignedProName: 'Pro One', categoryId: 'plumbing',
+        problemText: 'Motor repair', status: 'ESTIMATE_PENDING',
+        agreementVersion: 1, userAgreedVersion: 1, proAgreedVersion: 1,
+        invitedProIds: ['pro_1'], createdAt: new Date(), updatedAt: new Date(),
+      });
+    });
+    await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_est'), {
+      status: 'ESTIMATE_APPROVED', updatedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(updateDoc(doc(userA, 'serviceRequests', 'req_est'), {
+      status: 'ESTIMATE_APPROVED', updatedAt: serverTimestamp(),
+    }));
+    console.log('PASS [15] Complaint forgery, live OTP writes, pre-filled sensitive fields & role-split transitions blocked');
+
+    // 16. Mission 01 closures: isDemo create spoof, evidence bounds, terminal-status write locks, complaint null bypass, photoUrl & repairCard bounds
+    await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_demo_spoof'), {
+      id: 'req_demo_spoof', repairId: 'REP-SPOOF-1', userId: 'user_a', userName: 'User A',
+      assignedProId: null, categoryId: 'plumbing', problemText: 'Spoofed demo flag',
+      status: 'SUBMITTED', agreementVersion: 0, isDemo: true,
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(doc(pro1, 'serviceRequests', 'req_1', 'evidence', 'ev_bad_type'), {
+      id: 'ev_bad_type', repairId: 'REP-1001', stage: 'BEFORE', uploaderId: 'pro_1',
+      mediaType: 'executable', storageProvider: 'CLOUDINARY',
+      createdAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(doc(pro1, 'serviceRequests', 'req_1', 'evidence', 'ev_bad_provider'), {
+      id: 'ev_bad_provider', repairId: 'REP-1001', stage: 'BEFORE', uploaderId: 'pro_1',
+      mediaType: 'video', storageProvider: 'UNKNOWN_BUCKET',
+      createdAt: serverTimestamp(),
+    }));
+    // Assigned booking complaint with againstProId: null must fail
+    await assertFails(setDoc(doc(userA, 'complaints', 'cmp_null_pro'), {
+      id: 'cmp_null_pro', requestId: 'req_1', raisedBy: 'user_a', againstProId: null,
+      status: 'OPEN', reason: 'Bypass assigned pro check', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    // Unsafe photoUrl scheme on user profile must fail
+    await assertFails(updateDoc(doc(userA, 'users', 'user_a'), {
+      photoUrl: 'javascript:alert(1)', updatedAt: serverTimestamp(),
+    }));
+    // Oversized repairCard text field must fail
+    await assertFails(setDoc(doc(userA, 'repairCards', 'REP-BIG-1'), {
+      id: 'REP-BIG-1', requestId: 'req_1', userId: 'user_a', proId: 'pro_1', categoryId: 'plumbing',
+      resolutionStatus: 'RESOLVED', problemText: 'x'.repeat(2500),
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    // Writes to messages, agreements, and evidence on terminal CLOSED booking must fail
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'serviceRequests', 'req_closed'), {
+        id: 'req_closed', repairId: 'REP-CLOSED-1', userId: 'user_a', userName: 'User A',
+        assignedProId: 'pro_1', assignedProName: 'Pro One', categoryId: 'plumbing',
+        problemText: 'Closed job', status: 'CLOSED',
+        agreementVersion: 1, userAgreedVersion: 1, proAgreedVersion: 1,
+        invitedProIds: ['pro_1'], createdAt: new Date(), updatedAt: new Date(),
+      });
+    });
+    await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_closed', 'messages', 'msg_after_close'), {
+      id: 'msg_after_close', senderId: 'user_a', senderName: 'User A', senderRole: 'USER',
+      body: 'Should be rejected on closed booking', createdAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(doc(pro1, 'serviceRequests', 'req_closed', 'evidence', 'ev_after_close'), {
+      id: 'ev_after_close', repairId: 'REP-CLOSED-1', stage: 'AFTER', uploaderId: 'pro_1',
+      mediaType: 'video', storageProvider: 'CLOUDINARY', createdAt: serverTimestamp(),
+    }));
+    console.log('PASS [16] isDemo spoof, evidence enum bounds, terminal-status write locks, complaint null bypass, photoUrl & repairCard bounds blocked');
+
+    // 17. Trust, Verification Codes & Complaint Subcollections rules
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'verificationChallenges', 'vch_test_1'), {
+        id: 'vch_test_1', requestId: 'req_1', repairId: 'REP-1001', purpose: 'START_SERVICE',
+        customerUid: 'user_a', assignedProId: 'pro_1', prefix2: '42', status: 'ACTIVE',
+      });
+      await setDoc(doc(db, 'counters', 'complaints_2026'), { seq: 1, year: 2026 });
+      await setDoc(doc(db, 'complaints', 'cmp_ok', 'messages', 'cm_pub'), {
+        id: 'cm_pub', complaintId: 'cmp_ok', senderId: 'user_a', senderRole: 'USER',
+        visibility: 'PARTICIPANTS', body: 'Participant visible note', createdAt: new Date(),
+      });
+      await setDoc(doc(db, 'complaints', 'cmp_ok', 'messages', 'cm_priv'), {
+        id: 'cm_priv', complaintId: 'cmp_ok', senderId: 'admin_uid', senderRole: 'ADMIN',
+        visibility: 'INTERNAL_ADMIN', body: 'Internal triage note', createdAt: new Date(),
+      });
+      await setDoc(doc(db, 'complaints', 'cmp_ok', 'evidence', 'cev_1'), {
+        id: 'cev_1', complaintId: 'cmp_ok', uploaderId: 'user_a', uploaderRole: 'USER',
+        fileName: 'photo.jpg', mediaType: 'image', createdAt: new Date(),
+      });
+    });
+    // verificationChallenges & counters: deny ALL client reads/writes (even admin)
+    await assertFails(getDoc(doc(userA, 'verificationChallenges', 'vch_test_1')));
+    await assertFails(getDoc(doc(pro1, 'verificationChallenges', 'vch_test_1')));
+    await assertFails(getDoc(doc(admin, 'verificationChallenges', 'vch_test_1')));
+    await assertFails(setDoc(doc(userA, 'verificationChallenges', 'vch_spoof'), { status: 'VERIFIED' }));
+    await assertFails(getDoc(doc(admin, 'counters', 'complaints_2026')));
+    await assertFails(setDoc(doc(userA, 'counters', 'complaints_2026'), { seq: 999 }));
+    // complaint messages: participants read PARTICIPANTS only, never INTERNAL_ADMIN; admin reads both; no client writes
+    await assertSucceeds(getDoc(doc(userA, 'complaints', 'cmp_ok', 'messages', 'cm_pub')));
+    await assertSucceeds(getDoc(doc(pro1, 'complaints', 'cmp_ok', 'messages', 'cm_pub')));
+    await assertFails(getDoc(doc(userB, 'complaints', 'cmp_ok', 'messages', 'cm_pub')));
+    await assertFails(getDoc(doc(userA, 'complaints', 'cmp_ok', 'messages', 'cm_priv')));
+    await assertFails(getDoc(doc(pro1, 'complaints', 'cmp_ok', 'messages', 'cm_priv')));
+    await assertSucceeds(getDoc(doc(admin, 'complaints', 'cmp_ok', 'messages', 'cm_priv')));
+    await assertFails(setDoc(doc(userA, 'complaints', 'cmp_ok', 'messages', 'cm_write'), {
+      id: 'cm_write', body: 'Direct write blocked', visibility: 'PARTICIPANTS',
+    }));
+    // complaint evidence: participants & admin read; unrelated denied; direct client write denied
+    await assertSucceeds(getDoc(doc(userA, 'complaints', 'cmp_ok', 'evidence', 'cev_1')));
+    await assertSucceeds(getDoc(doc(pro1, 'complaints', 'cmp_ok', 'evidence', 'cev_1')));
+    await assertFails(getDoc(doc(userB, 'complaints', 'cmp_ok', 'evidence', 'cev_1')));
+    await assertFails(setDoc(doc(userA, 'complaints', 'cmp_ok', 'evidence', 'cev_write'), {
+      id: 'cev_write', fileName: 'x.jpg', mediaType: 'image',
+    }));
+    // booking evidence allows mediaType 'image'
+    await assertSucceeds(setDoc(doc(pro1, 'serviceRequests', 'req_1', 'evidence', 'ev_image_ok'), {
+      id: 'ev_image_ok', repairId: 'REP-1001', stage: 'BEFORE', uploaderId: 'pro_1',
+      mediaType: 'image', fileName: 'tap.jpg', storageProvider: 'LOCAL_PREVIEW_ONLY',
+      createdAt: serverTimestamp(),
+    }));
+    console.log('PASS [17] verificationChallenges/counters deny-all, complaint subcollection scoping & evidence mediaType image verified');
+
     console.log('ALL FIRESTORE EMULATOR SECURITY, CONCURRENCY & AGREEMENT TESTS PASSED.');
   } finally {
     await testEnv.cleanup();

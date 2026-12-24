@@ -119,7 +119,8 @@ service cloud.firestore {
 
     function isEligibleProfessional(proUid) {
       return exists(/databases/$(database)/documents/professionals/$(proUid))
-        && get(/databases/$(database)/documents/professionals/$(proUid)).data.isEligible == true;
+        && get(/databases/$(database)/documents/professionals/$(proUid)).data.isEligible == true
+        && !(get(/databases/$(database)/documents/professionals/$(proUid)).data.verificationStatus in ['Temporarily Suspended', 'Deactivated', 'Verification Rejected']);
     }
 
     // ---- Validation Blueprints ----
@@ -131,7 +132,7 @@ service cloud.firestore {
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && data.preferredLanguage is string && data.preferredLanguage.size() >= 2 && data.preferredLanguage.size() <= 12
         && data.verificationStatus is string && data.verificationStatus.size() >= 1 && data.verificationStatus.size() <= 80
-        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500));
+        && (!('photoUrl' in data) || (data.photoUrl is string && (data.photoUrl == '' || (data.photoUrl.size() <= 500 && data.photoUrl.matches('^https://.+')))));
     }
 
     function isValidUserPrivateInfo(data, uid) {
@@ -172,6 +173,7 @@ service cloud.firestore {
         && data.availability in ['AVAILABLE', 'BUSY', 'OFFLINE']
         && data.verificationStatus is string && data.verificationStatus.size() <= 80
         && data.isEligible is bool
+        && (!('photoUrl' in data) || (data.photoUrl is string && (data.photoUrl == '' || (data.photoUrl.size() <= 500 && data.photoUrl.matches('^https://.+')))))
         && (!('description' in data) || (data.description is string && data.description.size() <= 1000))
         && (!('subcategories' in data) || (data.subcategories is list && data.subcategories.size() <= 25))
         && (!('skills' in data) || (data.skills is list && data.skills.size() <= 25))
@@ -202,7 +204,9 @@ service cloud.firestore {
           'aiSummary', 'aiRecommendedCategory', 'status', 'visitCharge', 'initialEstimate',
           'approvedEstimate', 'additionalWork', 'finalReportedPrice', 'customerConfirmedPaid',
           'agreementVersion', 'userAgreedVersion', 'proAgreedVersion',
-          'startOtp', 'completionOtp', 'resolution', 'warrantyNote',
+          'startOtp', 'completionOtp', 'startCodeVerifiedAt', 'startCodeVerifiedByProId',
+          'completionCodeVerifiedAt', 'completionCodeVerifiedByProId', 'proReportedCompletionAt',
+          'resolution', 'warrantyNote',
           'feedback', 'complaintRef', 'timeline', 'invitedProIds', 'isDemo', 'createdAt', 'updatedAt'
         ])
         && data.id == requestId
@@ -212,7 +216,9 @@ service cloud.firestore {
         && data.categoryId is string && data.categoryId.size() >= 1 && data.categoryId.size() <= 64
         && data.problemText is string && data.problemText.size() >= 1 && data.problemText.size() <= 2000
         && data.status is string && data.status.size() >= 1 && data.status.size() <= 48
-        && data.agreementVersion is number && data.agreementVersion >= 0 && data.agreementVersion <= 100
+        && data.agreementVersion is int && data.agreementVersion >= 0 && data.agreementVersion <= 100
+        && (!('userAgreedVersion' in data) || (data.userAgreedVersion is int && data.userAgreedVersion >= 0 && data.userAgreedVersion <= 100))
+        && (!('proAgreedVersion' in data) || (data.proAgreedVersion is int && data.proAgreedVersion >= 0 && data.proAgreedVersion <= 100))
         && (!('assignedProId' in data) || data.assignedProId == null || (data.assignedProId is string && data.assignedProId.size() <= 128))
         && (!('visitCharge' in data) || (data.visitCharge is number && data.visitCharge >= 0 && data.visitCharge <= 50000))
         && (!('initialEstimate' in data) || (data.initialEstimate is number && data.initialEstimate >= 0 && data.initialEstimate <= 500000))
@@ -227,7 +233,9 @@ service cloud.firestore {
     // Concise validation of mutable fields on non-admin updates (immutable fields locked via affectedKeys().hasOnly)
     function isValidServiceRequestMutableFields(data) {
       return data.status is string && data.status.size() >= 1 && data.status.size() <= 48
-        && data.agreementVersion is number && data.agreementVersion >= 0 && data.agreementVersion <= 100
+        && data.agreementVersion is int && data.agreementVersion >= 0 && data.agreementVersion <= 100
+        && (!('userAgreedVersion' in data) || (data.userAgreedVersion is int && data.userAgreedVersion >= 0 && data.userAgreedVersion <= 100))
+        && (!('proAgreedVersion' in data) || (data.proAgreedVersion is int && data.proAgreedVersion >= 0 && data.proAgreedVersion <= 100))
         && (!('assignedProId' in data) || data.assignedProId == null || (data.assignedProId is string && data.assignedProId.size() <= 128))
         && (!('visitCharge' in data) || (data.visitCharge is number && data.visitCharge >= 0 && data.visitCharge <= 50000))
         && (!('initialEstimate' in data) || (data.initialEstimate is number && data.initialEstimate >= 0 && data.initialEstimate <= 500000))
@@ -248,7 +256,7 @@ service cloud.firestore {
           'initialEstimate', 'expectedArrival', 'materialPartsTerms', 'additionalRequirements',
           'additionalConditions', 'notes', 'userConfirmed', 'proConfirmed', 'createdAt', 'updatedAt'
         ])
-        && data.version is number && data.version >= 1 && data.version <= 100
+        && data.version is int && data.version >= 1 && data.version <= 100
         && data.proposedBy == request.auth.uid
         && data.proposedByRole in ['USER', 'SERVICE_PROFESSIONAL']
         && data.visitCharge is number && data.visitCharge >= 0 && data.visitCharge <= 50000
@@ -269,23 +277,76 @@ service cloud.firestore {
           'visitCharge', 'initialEstimate', 'approvedEstimate', 'additionalWorkTotal',
           'finalReportedPrice', 'customerConfirmedPaid', 'hasPriceDiscrepancy',
           'beforeEvidenceSummary', 'afterEvidenceSummary', 'completionStatus',
-          'resolutionStatus', 'warrantyNote', 'feedback', 'complaintRef',
+          'startVerificationStatus', 'startVerifiedAt', 'completionVerificationStatus',
+          'completionVerifiedAt', 'proReportedCompletionAt',
+          'resolutionStatus', 'warrantyNote', 'feedback', 'complaintRef', 'complaintResolution',
           'timeline', 'isDemo', 'createdAt', 'updatedAt'
         ])
         && data.id == cardId
         && data.userId is string && data.userId.size() <= 128
         && data.proId is string && data.proId.size() <= 128
         && data.resolutionStatus in ['RESOLVED', 'PARTIALLY_RESOLVED', 'NOT_RESOLVED', 'CONCERN_RAISED']
+        && (!('proName' in data) || (data.proName is string && data.proName.size() <= 120))
+        && (!('proVerificationSnapshot' in data) || (data.proVerificationSnapshot is string && data.proVerificationSnapshot.size() <= 160))
+        && (!('subcategory' in data) || (data.subcategory is string && data.subcategory.size() <= 120))
+        && (!('problemText' in data) || (data.problemText is string && data.problemText.size() <= 2000))
+        && (!('aiRecommendedCategory' in data) || (data.aiRecommendedCategory is string && data.aiRecommendedCategory.size() <= 120))
+        && (!('visitCharge' in data) || (data.visitCharge is number && data.visitCharge >= 0 && data.visitCharge <= 50000))
+        && (!('initialEstimate' in data) || (data.initialEstimate is number && data.initialEstimate >= 0 && data.initialEstimate <= 500000))
+        && (!('approvedEstimate' in data) || (data.approvedEstimate is number && data.approvedEstimate >= 0 && data.approvedEstimate <= 500000))
+        && (!('additionalWorkTotal' in data) || (data.additionalWorkTotal is number && data.additionalWorkTotal >= 0 && data.additionalWorkTotal <= 500000))
+        && (!('finalReportedPrice' in data) || (data.finalReportedPrice is number && data.finalReportedPrice >= 0 && data.finalReportedPrice <= 500000))
+        && (!('customerConfirmedPaid' in data) || (data.customerConfirmedPaid is number && data.customerConfirmedPaid >= 0 && data.customerConfirmedPaid <= 500000))
+        && (!('beforeEvidenceSummary' in data) || (data.beforeEvidenceSummary is string && data.beforeEvidenceSummary.size() <= 300))
+        && (!('afterEvidenceSummary' in data) || (data.afterEvidenceSummary is string && data.afterEvidenceSummary.size() <= 300))
+        && (!('completionStatus' in data) || (data.completionStatus is string && data.completionStatus.size() <= 200))
+        && (!('startVerificationStatus' in data) || data.startVerificationStatus in ['PENDING', 'VERIFIED', 'NOT_APPLICABLE'])
+        && (!('startVerifiedAt' in data) || (data.startVerifiedAt is string && data.startVerifiedAt.size() <= 64))
+        && (!('completionVerificationStatus' in data) || data.completionVerificationStatus in ['PENDING', 'VERIFIED', 'NOT_APPLICABLE'])
+        && (!('completionVerifiedAt' in data) || (data.completionVerifiedAt is string && data.completionVerifiedAt.size() <= 64))
+        && (!('proReportedCompletionAt' in data) || (data.proReportedCompletionAt is string && data.proReportedCompletionAt.size() <= 64))
+        && (!('warrantyNote' in data) || (data.warrantyNote is string && data.warrantyNote.size() <= 500))
+        && (!('complaintRef' in data) || (data.complaintRef is string && data.complaintRef.size() <= 64))
+        && (!('complaintResolution' in data) || (data.complaintResolution is string && data.complaintResolution.size() <= 500))
         && (!('timeline' in data) || (data.timeline is list && data.timeline.size() <= 60));
     }
 
     function isValidComplaint(data, complaintId) {
       return data.keys().hasAll(['id', 'requestId', 'raisedBy', 'status', 'reason', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'requestId', 'repairId', 'raisedBy', 'raisedByName', 'againstProId', 'againstProName', 'status', 'reason', 'details', 'proResponse', 'adminNotes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'requestId', 'repairId', 'raisedBy', 'raisedByName', 'raisedByRole',
+          'againstProId', 'againstProName', 'customerUid', 'assignedProId',
+          'category', 'subject', 'severity', 'priorityReview', 'preferredContactMethod',
+          'consentGiven', 'status', 'reason', 'details', 'proResponse', 'adminNotes',
+          'resolutionNote', 'rejectionReason', 'appealReason', 'appealEligible',
+          'appealedAt', 'nextExpectedAction', 'legalHold', 'evidenceCount', 'auditHistory',
+          'createdAt', 'updatedAt'
+        ])
         && data.id == complaintId
-        && data.status in ['OPEN', 'UNDER_REVIEW', 'PRO_RESPONDED', 'RESOLVED', 'APPEALED', 'CLOSED']
+        && isValidId(data.requestId)
+        && data.status in [
+          'OPEN', 'PRO_RESPONDED', 'SUBMITTED', 'ACKNOWLEDGED', 'UNDER_REVIEW',
+          'WAITING_FOR_CUSTOMER', 'WAITING_FOR_PROFESSIONAL', 'ACTION_REQUIRED',
+          'RESOLVED', 'REJECTED', 'APPEALED', 'CLOSED'
+        ]
         && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 200
-        && (!('details' in data) || (data.details is string && data.details.size() <= 2000));
+        && (!('repairId' in data) || (data.repairId is string && data.repairId.size() <= 64))
+        && (!('raisedByName' in data) || (data.raisedByName is string && data.raisedByName.size() <= 120))
+        && (!('raisedByRole' in data) || data.raisedByRole in ['USER', 'SERVICE_PROFESSIONAL', 'ADMIN'])
+        && (!('againstProName' in data) || (data.againstProName is string && data.againstProName.size() <= 120))
+        && (!('subject' in data) || (data.subject is string && data.subject.size() <= 200))
+        && (!('severity' in data) || data.severity in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'])
+        && (!('preferredContactMethod' in data) || data.preferredContactMethod in ['IN_APP', 'EMAIL', 'PHONE'])
+        && (!('consentGiven' in data) || data.consentGiven is bool)
+        && (!('priorityReview' in data) || data.priorityReview is bool)
+        && (!('appealEligible' in data) || data.appealEligible is bool)
+        && (!('legalHold' in data) || data.legalHold is bool)
+        && (!('details' in data) || (data.details is string && data.details.size() <= 3000))
+        && (!('proResponse' in data) || (data.proResponse is string && data.proResponse.size() <= 2000))
+        && (!('adminNotes' in data) || (data.adminNotes is string && data.adminNotes.size() <= 2000))
+        && (!('resolutionNote' in data) || (data.resolutionNote is string && data.resolutionNote.size() <= 1500))
+        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 1500))
+        && (!('appealReason' in data) || (data.appealReason is string && data.appealReason.size() <= 1500));
     }
 
     function isValidNotification(data, notificationId) {
@@ -305,8 +366,90 @@ service cloud.firestore {
         && data.id == logId
         && data.actorId == request.auth.uid
         && data.actorRole in ['USER', 'SERVICE_PROFESSIONAL', 'ADMIN']
-        && data.action is string && data.action.size() <= 120
-        && data.summary is string && data.summary.size() <= 500;
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 120
+        && data.targetType is string && data.targetType.size() >= 1 && data.targetType.size() <= 64
+        && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500;
+    }
+
+    function isValidConsentRecord(data, recordId) {
+      return data.keys().hasAll(['id', 'userId', 'purposeId', 'granted', 'noticeVersion', 'source', 'recordedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'purposeId', 'granted', 'noticeVersion', 'source', 'recordedAt', 'withdrawnAt'])
+        && data.id == recordId
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.purposeId in [
+          'CORE_BOOKING_FULFILLMENT',
+          'PRECISE_LOCATION_POST_CONFIRM',
+          'AI_PROBLEM_CLASSIFICATION',
+          'EVIDENCE_MEDIA_RECORDING',
+          'SERVICE_NOTIFICATIONS',
+          'MARKETING_COMMUNICATIONS'
+        ]
+        && data.granted is bool
+        && data.noticeVersion is string && data.noticeVersion.size() >= 2 && data.noticeVersion.size() <= 32
+        && data.source in ['PRIVACY_CENTER', 'SIGNUP_NOTICE', 'BOOKING_PROMPT']
+        && (!('withdrawnAt' in data) || (data.withdrawnAt is string && data.withdrawnAt.size() <= 64));
+    }
+
+    function isValidPrivacyRequest(data, requestId) {
+      return data.keys().hasAll(['id', 'userId', 'userRole', 'requestType', 'status', 'subject', 'details', 'acknowledgementDueAt', 'resolutionDueAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'userId', 'userRole', 'requestType', 'status', 'subject', 'details',
+          'nomineeName', 'nomineeContact', 'acknowledgementDueAt', 'resolutionDueAt',
+          'responseNote', 'createdAt', 'updatedAt'
+        ])
+        && data.id == requestId
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.userRole in ['USER', 'SERVICE_PROFESSIONAL', 'ADMIN']
+        && data.requestType in ['ACCESS_SUMMARY', 'DATA_EXPORT', 'CORRECTION', 'ERASURE', 'CONSENT_WITHDRAWAL', 'NOMINATION', 'GRIEVANCE']
+        && data.status in ['RECEIVED', 'ACKNOWLEDGED', 'IN_REVIEW', 'HOLD_LEGAL_RETENTION', 'COMPLETED', 'REJECTED_WITH_REASON']
+        && data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 180
+        && data.details is string && data.details.size() <= 2000
+        && data.acknowledgementDueAt is string && data.acknowledgementDueAt.size() <= 64
+        && data.resolutionDueAt is string && data.resolutionDueAt.size() <= 64
+        && (!('nomineeName' in data) || (data.nomineeName is string && data.nomineeName.size() <= 120))
+        && (!('nomineeContact' in data) || (data.nomineeContact is string && data.nomineeContact.size() <= 160))
+        && (!('responseNote' in data) || (data.responseNote is string && data.responseNote.size() <= 1000));
+    }
+
+    function isValidIncidentRegister(data, incidentId) {
+      return data.keys().hasAll(['id', 'title', 'framework', 'severity', 'category', 'status', 'detectedAt', 'certInRequired', 'dpdpBreachRequired', 'containmentSummary', 'evidencePreserved', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'title', 'framework', 'severity', 'category', 'status', 'detectedAt',
+          'certInRequired', 'certInDueAt', 'certInReportedAt', 'dpdpBreachRequired',
+          'dpdpInitialNoticeStatus', 'dpdpDetailedDueAt', 'dpdpDetailedReportedAt',
+          'affectedPrincipalCount', 'containmentSummary', 'evidencePreserved',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.id == incidentId
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 200
+        && data.framework in ['CERT_IN_CYBER', 'DPDP_PERSONAL_DATA_BREACH', 'DUAL_TRACK']
+        && data.severity in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
+        && data.status in ['OPEN', 'CONTAINED', 'REPORTED_INITIAL', 'REPORTED_DETAILED', 'CLOSED']
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 120
+        && data.detectedAt is string && data.detectedAt.size() >= 1 && data.detectedAt.size() <= 64
+        && (!('certInDueAt' in data) || (data.certInDueAt is string && data.certInDueAt.size() <= 64))
+        && (!('certInReportedAt' in data) || (data.certInReportedAt is string && data.certInReportedAt.size() <= 64))
+        && (!('dpdpInitialNoticeStatus' in data) || (data.dpdpInitialNoticeStatus is string && data.dpdpInitialNoticeStatus.size() <= 64))
+        && (!('dpdpDetailedDueAt' in data) || (data.dpdpDetailedDueAt is string && data.dpdpDetailedDueAt.size() <= 64))
+        && (!('dpdpDetailedReportedAt' in data) || (data.dpdpDetailedReportedAt is string && data.dpdpDetailedReportedAt.size() <= 64))
+        && data.certInRequired is bool
+        && data.dpdpBreachRequired is bool
+        && data.evidencePreserved is bool
+        && data.containmentSummary is string && data.containmentSummary.size() <= 2000;
+    }
+
+    function isValidDataRetentionRun(data, runId) {
+      return data.keys().hasAll(['id', 'runMode', 'scope', 'evaluatedCount', 'eligibleForAnonymisation', 'heldForLegalException', 'summary', 'executedBy', 'createdAt'])
+        && data.keys().hasOnly(['id', 'runMode', 'scope', 'evaluatedCount', 'eligibleForAnonymisation', 'heldForLegalException', 'summary', 'executedBy', 'createdAt'])
+        && data.id == runId
+        && data.runMode in ['DRY_RUN', 'MANUAL_REVIEW']
+        && data.scope is string && data.scope.size() <= 160
+        && data.evaluatedCount is number && data.evaluatedCount >= 0
+        && data.eligibleForAnonymisation is number && data.eligibleForAnonymisation >= 0
+        && data.heldForLegalException is number && data.heldForLegalException >= 0
+        && data.summary is string && data.summary.size() <= 500
+        && data.executedBy == request.auth.uid;
     }
 
     // ---- Collection Rules ----
@@ -430,7 +573,20 @@ service cloud.firestore {
         && incoming().agreementVersion == 0
         && (!('userAgreedVersion' in incoming()) || incoming().userAgreedVersion == 0)
         && (!('proAgreedVersion' in incoming()) || incoming().proAgreedVersion == 0)
-        && (!('assignedProId' in incoming()) || incoming().assignedProId == null);
+        && (!('assignedProId' in incoming()) || incoming().assignedProId == null)
+        && !('startOtp' in incoming())
+        && !('completionOtp' in incoming())
+        && !('startCodeVerifiedAt' in incoming())
+        && !('startCodeVerifiedByProId' in incoming())
+        && !('completionCodeVerifiedAt' in incoming())
+        && !('completionCodeVerifiedByProId' in incoming())
+        && !('proReportedCompletionAt' in incoming())
+        && !('resolution' in incoming())
+        && !('approvedEstimate' in incoming())
+        && !('finalReportedPrice' in incoming())
+        && !('customerConfirmedPaid' in incoming())
+        && !('complaintRef' in incoming())
+        && (!('isDemo' in incoming()) || incoming().isDemo == false);
       allow update: if isValidId(requestId) && isEmailVerified()
         && isServerTimestamp(request.resource.data.updatedAt)
         && (resource.data.status == request.resource.data.status
@@ -440,24 +596,36 @@ service cloud.firestore {
           (!isTerminalRequestStatus(resource.data.status)
             && isValidServiceRequestMutableFields(request.resource.data)
             && (
-              // Customer allowed updates (cannot spoof pro confirmation or assign arbitrary pro)
+              // Customer allowed updates (cannot spoof pro confirmation, pro execution statuses, or assign arbitrary pro)
               (resource.data.userId == request.auth.uid
+                && (request.resource.data.status == resource.data.status || !(request.resource.data.status in [
+                  'PROVIDER_ARRIVED', 'START_OTP_VERIFIED', 'BEFORE_EVIDENCE_PENDING',
+                  'AFTER_EVIDENCE_PENDING', 'COMPLETION_PENDING', 'COMPLETED_PROVIDER_REPORTED'
+                ]))
                 && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
                   'status', 'visitCharge', 'initialEstimate', 'agreementVersion', 'userAgreedVersion',
                   'proAgreedVersion', 'approvedEstimate', 'additionalWork', 'customerConfirmedPaid',
                   'resolution', 'feedback', 'complaintRef', 'startOtp', 'completionOtp',
                   'timeline', 'updatedAt'
                 ])
+                // Block client-written OTP fields on live (non-demo) bookings
+                && (resource.data.get('isDemo', false) == true || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['startOtp', 'completionOtp']))
                 && (request.resource.data.status != 'CONFIRMED' || (
                   request.resource.data.userAgreedVersion == request.resource.data.agreementVersion &&
                   resource.data.proAgreedVersion == request.resource.data.agreementVersion &&
                   request.resource.data.agreementVersion > 0
                 ))
-                // If user proposes a new version, proAgreedVersion must reset to 0
-                && (request.resource.data.agreementVersion == resource.data.agreementVersion || (
-                  request.resource.data.agreementVersion == resource.data.agreementVersion + 1 &&
-                  request.resource.data.proAgreedVersion == 0
-                ))) ||
+                // Customer cannot modify proAgreedVersion except resetting to 0 on agreementVersion + 1
+                && (
+                  (request.resource.data.agreementVersion == resource.data.agreementVersion &&
+                    request.resource.data.get('proAgreedVersion', 0) == resource.data.get('proAgreedVersion', 0)) ||
+                  (request.resource.data.agreementVersion == resource.data.agreementVersion + 1 &&
+                    request.resource.data.get('proAgreedVersion', 0) == 0)
+                )
+                && request.resource.data.get('userAgreedVersion', 0) in [
+                  resource.data.get('userAgreedVersion', 0),
+                  request.resource.data.agreementVersion
+                ]) ||
               // Atomic first-eligible-provider provisional acceptance
               (resource.data.assignedProId == null
                 && resource.data.status == 'SENT_TO_PROVIDERS'
@@ -465,6 +633,9 @@ service cloud.firestore {
                 && request.resource.data.status in ['PROVISIONALLY_ACCEPTED', 'MUTUAL_AGREEMENT_PENDING']
                 && request.resource.data.agreementVersion in [0, 1]
                 && (!('userAgreedVersion' in request.resource.data) || request.resource.data.userAgreedVersion == 0)
+                && ((request.resource.data.agreementVersion == 0 && request.resource.data.get('proAgreedVersion', 0) == 0) ||
+                  (request.resource.data.agreementVersion == 1 && request.resource.data.get('proAgreedVersion', 0) in [0, 1]))
+                && (!('assignedProName' in request.resource.data) || (request.resource.data.assignedProName is string && request.resource.data.assignedProName.size() <= 120))
                 && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
                   'assignedProId', 'assignedProName', 'status', 'visitCharge',
                   'agreementVersion', 'userAgreedVersion', 'proAgreedVersion', 'timeline', 'updatedAt'
@@ -473,24 +644,32 @@ service cloud.firestore {
                 && exists(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid))
                 && get(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid)).data.status == 'PENDING'
                 && getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid)).data.status == 'ACCEPTED') ||
-              // Assigned professional updates (cannot mark user resolution or confirm unilaterally)
+              // Assigned professional updates (cannot mark user resolution, self-approve estimates, or confirm unilaterally)
               (resource.data.assignedProId == request.auth.uid
-                && !(request.resource.data.status in ['USER_CONFIRMED_RESOLVED', 'PARTIALLY_RESOLVED'])
+                && !(request.resource.data.status in ['USER_CONFIRMED_RESOLVED', 'PARTIALLY_RESOLVED', 'ESTIMATE_APPROVED'])
                 && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
                   'status', 'visitCharge', 'initialEstimate', 'additionalWork', 'finalReportedPrice',
                   'agreementVersion', 'userAgreedVersion', 'proAgreedVersion',
                   'startOtp', 'completionOtp', 'warrantyNote', 'timeline', 'updatedAt'
                 ])
+                // Block client-written OTP fields on live (non-demo) bookings
+                && (resource.data.get('isDemo', false) == true || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['startOtp', 'completionOtp']))
                 && (request.resource.data.status != 'CONFIRMED' || (
                   request.resource.data.proAgreedVersion == request.resource.data.agreementVersion &&
                   resource.data.userAgreedVersion == request.resource.data.agreementVersion &&
                   request.resource.data.agreementVersion > 0
                 ))
-                // If pro proposes a new version, userAgreedVersion must reset to 0
-                && (request.resource.data.agreementVersion == resource.data.agreementVersion || (
-                  request.resource.data.agreementVersion == resource.data.agreementVersion + 1 &&
-                  request.resource.data.userAgreedVersion == 0
-                )))
+                // Assigned pro cannot modify userAgreedVersion except resetting to 0 on agreementVersion + 1
+                && (
+                  (request.resource.data.agreementVersion == resource.data.agreementVersion &&
+                    request.resource.data.get('userAgreedVersion', 0) == resource.data.get('userAgreedVersion', 0)) ||
+                  (request.resource.data.agreementVersion == resource.data.agreementVersion + 1 &&
+                    request.resource.data.get('userAgreedVersion', 0) == 0)
+                )
+                && request.resource.data.get('proAgreedVersion', 0) in [
+                  resource.data.get('proAgreedVersion', 0),
+                  request.resource.data.agreementVersion
+                ])
             ))
         );
       allow delete: if isAdmin();
@@ -585,10 +764,12 @@ service cloud.firestore {
             (incoming().senderRole == 'USER'
               && incoming().senderId == request.auth.uid
               && existsAfter(/databases/$(database)/documents/serviceRequests/$(requestId))
+              && !isTerminalRequestStatus(getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)).data.status)
               && getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid) ||
             (incoming().senderRole == 'SERVICE_PROFESSIONAL'
               && incoming().senderId == request.auth.uid
               && existsAfter(/databases/$(database)/documents/serviceRequests/$(requestId))
+              && !isTerminalRequestStatus(getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)).data.status)
               && getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid)
           );
         allow update, delete: if false;
@@ -602,17 +783,23 @@ service cloud.firestore {
         );
         allow create: if isValidId(requestId) && isValidId(version) && isEmailVerified()
           && isValidAgreement(incoming())
+          && version == 'v' + string(incoming().version)
+          && incoming().version == getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)).data.agreementVersion
+          && !isTerminalRequestStatus(getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)).data.status)
           && isServerTimestamp(incoming().createdAt)
           && isServerTimestamp(incoming().updatedAt)
           && (
-            getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
-            getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid
+            (incoming().proposedByRole == 'USER' &&
+              getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid) ||
+            (incoming().proposedByRole == 'SERVICE_PROFESSIONAL' &&
+              getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid)
           );
         allow update: if isValidId(requestId) && isValidId(version) && isEmailVerified()
           && isServerTimestamp(incoming().updatedAt)
           && (
             isAdmin() ||
-            (existing().version == get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.agreementVersion
+            (!isTerminalRequestStatus(get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.status)
+              && existing().version == get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.agreementVersion
               && (
                 (get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid
                   && incoming().userConfirmed == true
@@ -638,6 +825,13 @@ service cloud.firestore {
           && incoming().id == evidenceId
           && incoming().uploaderId == request.auth.uid
           && incoming().stage in ['BEFORE', 'AFTER']
+          && incoming().mediaType in ['video', 'image', 'photo', 'skipped']
+          && incoming().storageProvider in ['CLOUDINARY', 'LOCAL_PREVIEW_ONLY', 'EXCEPTION_LOGGED']
+          && (!('fileName' in incoming()) || (incoming().fileName is string && incoming().fileName.size() <= 200))
+          && (!('skippedReason' in incoming()) || (incoming().skippedReason is string && incoming().skippedReason.size() <= 300))
+          && (!('durationSec' in incoming()) || (incoming().durationSec is number && incoming().durationSec >= 0 && incoming().durationSec <= 600))
+          && (!('url' in incoming()) || (incoming().url is string && (incoming().url == '' || (incoming().url.size() <= 500 && incoming().url.matches('^https://.+')))))
+          && !isTerminalRequestStatus(get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.status)
           && (
             get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
             get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid
@@ -685,12 +879,16 @@ service cloud.firestore {
     match /complaints/{complaintId} {
       allow get: if isValidId(complaintId) && isSignedIn() && (
         existing().raisedBy == request.auth.uid ||
-        existing().againstProId == request.auth.uid ||
+        existing().get('customerUid', '') == request.auth.uid ||
+        existing().get('assignedProId', '') == request.auth.uid ||
+        existing().get('againstProId', '') == request.auth.uid ||
         isAdmin()
       );
       allow list: if isSignedIn() && (
         existing().raisedBy == request.auth.uid ||
-        existing().againstProId == request.auth.uid ||
+        existing().get('customerUid', '') == request.auth.uid ||
+        existing().get('assignedProId', '') == request.auth.uid ||
+        existing().get('againstProId', '') == request.auth.uid ||
         isAdmin()
       );
       allow create: if isValidId(complaintId) && isEmailVerified()
@@ -700,18 +898,50 @@ service cloud.firestore {
         && incoming().raisedBy == request.auth.uid
         && incoming().status == 'OPEN'
         && !('adminNotes' in incoming())
-        && !('proResponse' in incoming());
+        && !('proResponse' in incoming())
+        && exists(/databases/$(database)/documents/serviceRequests/$(incoming().requestId))
+        && (
+          get(/databases/$(database)/documents/serviceRequests/$(incoming().requestId)).data.userId == request.auth.uid ||
+          get(/databases/$(database)/documents/serviceRequests/$(incoming().requestId)).data.assignedProId == request.auth.uid
+        )
+        && (
+          (get(/databases/$(database)/documents/serviceRequests/$(incoming().requestId)).data.assignedProId == null
+            && (!('againstProId' in incoming()) || incoming().againstProId == null)) ||
+          incoming().againstProId == get(/databases/$(database)/documents/serviceRequests/$(incoming().requestId)).data.assignedProId
+        );
       allow update: if isValidId(complaintId) && isEmailVerified()
         && isValidComplaint(incoming(), complaintId)
         && isServerTimestamp(incoming().updatedAt)
         && (
           isAdmin() ||
           (existing().againstProId == request.auth.uid
-            && existing().status in ['OPEN', 'UNDER_REVIEW']
+            && existing().status in ['OPEN', 'UNDER_REVIEW', 'WAITING_FOR_PROFESSIONAL']
             && incoming().status == 'PRO_RESPONDED'
             && incoming().diff(existing()).affectedKeys().hasOnly(['proResponse', 'status', 'updatedAt']))
         );
       allow delete: if false;
+
+      match /messages/{msgId} {
+        allow get, list: if isValidId(complaintId) && isSignedIn() && (
+          isAdmin() ||
+          (existing().visibility == 'PARTICIPANTS' && (
+            get(/databases/$(database)/documents/complaints/$(complaintId)).data.raisedBy == request.auth.uid ||
+            get(/databases/$(database)/documents/complaints/$(complaintId)).data.customerUid == request.auth.uid ||
+            get(/databases/$(database)/documents/complaints/$(complaintId)).data.assignedProId == request.auth.uid
+          ))
+        );
+        allow create, update, delete: if false;
+      }
+
+      match /evidence/{evId} {
+        allow get, list: if isValidId(complaintId) && isSignedIn() && (
+          isAdmin() ||
+          get(/databases/$(database)/documents/complaints/$(complaintId)).data.raisedBy == request.auth.uid ||
+          get(/databases/$(database)/documents/complaints/$(complaintId)).data.customerUid == request.auth.uid ||
+          get(/databases/$(database)/documents/complaints/$(complaintId)).data.assignedProId == request.auth.uid
+        );
+        allow create, update, delete: if false;
+      }
     }
 
     match /notifications/{notificationId} {
@@ -753,6 +983,66 @@ service cloud.firestore {
         && (incoming().actorRole != 'ADMIN' || isAdmin())
         && isServerTimestamp(incoming().createdAt);
       allow update, delete: if false;
+    }
+
+    // ---- India Regulatory Compliance & Privacy Collections ----
+    match /consentRecords/{recordId} {
+      allow get: if isValidId(recordId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(recordId) && isEmailVerified()
+        && isValidConsentRecord(incoming(), recordId)
+        && incoming().userId == request.auth.uid
+        && isServerTimestamp(incoming().recordedAt);
+      allow update, delete: if false;
+    }
+
+    match /privacyRequests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(requestId) && isEmailVerified()
+        && isValidPrivacyRequest(incoming(), requestId)
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'RECEIVED'
+        && !('responseNote' in incoming())
+        && (incoming().userRole != 'ADMIN' || isAdmin())
+        && isServerTimestamp(incoming().createdAt)
+        && isServerTimestamp(incoming().updatedAt);
+      allow update: if isValidId(requestId) && isAdmin()
+        && isValidPrivacyRequest(incoming(), requestId)
+        && incoming().userId == existing().userId
+        && isServerTimestamp(incoming().updatedAt);
+      allow delete: if false;
+    }
+
+    match /incidentRegisters/{incidentId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(incidentId) && isAdmin()
+        && isValidIncidentRegister(incoming(), incidentId)
+        && incoming().createdBy == request.auth.uid
+        && isServerTimestamp(incoming().createdAt)
+        && isServerTimestamp(incoming().updatedAt);
+      allow update: if isValidId(incidentId) && isAdmin()
+        && isValidIncidentRegister(incoming(), incidentId)
+        && incoming().createdBy == existing().createdBy
+        && isServerTimestamp(incoming().updatedAt);
+      allow delete: if false;
+    }
+
+    match /dataRetentionRuns/{runId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(runId) && isAdmin()
+        && isValidDataRetentionRun(incoming(), runId)
+        && isServerTimestamp(incoming().createdAt);
+      allow update, delete: if false;
+    }
+
+    // ---- Server-Only Security Collections (strict deny-all for all clients & direct admin SDK only) ----
+    match /verificationChallenges/{challengeId} {
+      allow read, write: if false;
+    }
+
+    match /counters/{counterId} {
+      allow read, write: if false;
     }
   }
 }

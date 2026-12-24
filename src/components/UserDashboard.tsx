@@ -30,12 +30,16 @@ import { LocalityMap } from './LocalityMap';
 import { RepairCardView } from './RepairCardView';
 import { BookingWorkspace } from './BookingWorkspace';
 import { LocationPicker, type LocationPickerValue } from './LocationPicker';
+import { PrivacyRightsPanel } from './PrivacyRightsPanel';
+import { HelpSupportPanel } from './HelpSupportPanel';
 import { MAX_DISPATCH_PROS } from '../lib/firestoreService';
 import { computeFairLocationMatchScore, formatDistanceKm, formatDurationMinutes, isValidLatLng } from '../lib/geo';
 import { mapplsApi, type MapplsDistanceEntry } from '../lib/mapplsClient';
+import { authorizedFetch, hasAiConsentOptInHint } from '../lib/apiClient';
+import { PRIVACY_NOTICE_VERSION } from '../data/complianceRegistry';
 import type { AddressLabelType, GeoCoordinates } from '../types';
 
-type UserTab = 'discover' | 'categories' | 'bookings' | 'cards' | 'addresses' | 'notifications' | 'profile' | 'support';
+type UserTab = 'discover' | 'categories' | 'bookings' | 'cards' | 'addresses' | 'notifications' | 'profile' | 'privacy' | 'support';
 
 export const UserDashboard: React.FC = () => {
   const {
@@ -59,7 +63,6 @@ export const UserDashboard: React.FC = () => {
     removeSavedAddress,
     setDefaultSavedAddress,
     createAndDispatchRequest,
-    raiseComplaint,
     markNotificationRead,
     resetSandboxData,
   } = useDurusto();
@@ -97,10 +100,8 @@ export const UserDashboard: React.FC = () => {
   const [matrixNote, setMatrixNote] = useState('');
   const [discoveryRoute, setDiscoveryRoute] = useState<Array<[number, number]>>([]);
 
-  // Support complaint form
-  const [supportReason, setSupportReason] = useState('');
-  const [supportDetails, setSupportDetails] = useState('');
-  const [supportNotice, setSupportNotice] = useState('');
+  // Complaint preset when jumping from a booking
+  const [complaintPreset, setComplaintPreset] = useState<{ requestId: string; repairId: string } | null>(null);
 
   const myRequests = useMemo(
     () => requests.filter((r) => isSandboxMode || !currentUserProfile || r.userId === currentUserProfile.uid),
@@ -294,15 +295,30 @@ export const UserDashboard: React.FC = () => {
       setAiError('Please describe your problem first.');
       return;
     }
+
+    // Strict opt-in UX pre-check (NEVER authoritative — backend verifies Firestore consentRecords independently!)
+    if (!hasAiConsentOptInHint(currentUserProfile?.uid, PRIVACY_NOTICE_VERSION)) {
+      setAiResult(null);
+      setConfirmedCategory(null);
+      setSelectedProIds([]);
+      setAiError(
+        `Optional AI classification requires explicit consent under notice ${PRIVACY_NOTICE_VERSION}. No text or photo was sent to Gemini. Enable AI_PROBLEM_CLASSIFICATION in Privacy Rights or select a service category manually.`
+      );
+      return;
+    }
+
     setAiError('');
     setAnalyzing(true);
     setConfirmedCategory(null);
     setSelectedProIds([]);
 
     try {
-      const res = await fetch('/api/ai/classify', {
+      // Never send spoofable client consent headers — server verifies authoritative consentRecords
+      const res = await authorizedFetch('/api/ai/classify', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+        },
         body: JSON.stringify({
           problemText: text,
           language: lang,
@@ -319,20 +335,42 @@ export const UserDashboard: React.FC = () => {
         setAiResult({ ...data.result, source: 'GEMINI_BACKEND' });
       } else {
         let code = '';
+        let serverMsg = '';
         try {
           const errBody = await res.json();
           code = errBody?.code || '';
+          serverMsg = typeof errBody?.error === 'string' ? errBody.error : '';
         } catch {
           // ignore non-JSON error bodies
+        }
+        if (
+          res.status === 403 &&
+          (code === 'CONSENT_REQUIRED' || code === 'CONSENT_WITHDRAWN' || code === 'CONSENT_NOTICE_OUTDATED')
+        ) {
+          setAiResult(null);
+          setAiError(
+            serverMsg ||
+              'Optional AI classification is blocked until active consent is recorded for the current privacy notice. Browse Categories manually.'
+          );
+          return;
+        }
+        if (res.status === 503 && (code === 'CONSENT_STORE_UNAVAILABLE' || code === 'AUTHORITY_STORE_UNAVAILABLE')) {
+          setAiResult(null);
+          setAiError(
+            'Optional AI processing is temporarily unavailable because server-side consent verification cannot reach authoritative storage. Please select a service category manually.'
+          );
+          return;
         }
         const fb = fallbackClassifyProblem(extraAnswer ? `${text}. ${extraAnswer}` : text);
         setAiResult(fb);
         setAiError(
-          res.status === 503 && code === 'GEMINI_NOT_CONFIGURED'
-            ? 'Live Gemini AI requires GEMINI_API_KEY to be configured on the server. Showing clearly labeled DEMO_FALLBACK keyword suggestion.'
-            : res.status === 504 && code === 'GEMINI_TIMEOUT'
-              ? 'Gemini AI request timed out; showing clearly labeled DEMO_FALLBACK keyword suggestion.'
-              : 'Gemini backend is temporarily unavailable; showing clearly labeled DEMO_FALLBACK keyword suggestion.'
+          res.status === 401
+            ? 'Live Gemini AI requires a verified signed-in account. Showing clearly labeled DEMO_FALLBACK keyword suggestion.'
+            : res.status === 503 && code === 'GEMINI_NOT_CONFIGURED'
+              ? 'Live Gemini AI requires GEMINI_API_KEY to be configured on the server. Showing clearly labeled DEMO_FALLBACK keyword suggestion.'
+              : res.status === 504 && code === 'GEMINI_TIMEOUT'
+                ? 'Gemini AI request timed out; showing clearly labeled DEMO_FALLBACK keyword suggestion.'
+                : 'Gemini backend is temporarily unavailable; showing clearly labeled DEMO_FALLBACK keyword suggestion.'
         );
       }
     } catch {
@@ -409,6 +447,7 @@ export const UserDashboard: React.FC = () => {
     { id: 'addresses', label: 'Addresses', icon: MapPin },
     { id: 'notifications', label: unreadCount ? `Alerts (${unreadCount})` : 'Alerts', icon: Bell },
     { id: 'profile', label: 'Profile', icon: UserIcon },
+    { id: 'privacy', label: 'Privacy & Rights', icon: ShieldCheck },
     { id: 'support', label: 'Support', icon: HelpCircle },
   ];
 
@@ -954,6 +993,10 @@ export const UserDashboard: React.FC = () => {
                       request={activeBooking}
                       viewerRole="USER"
                       onOpenRepairCard={() => setTab('cards')}
+                      onRaiseComplaint={(requestId, repairId) => {
+                        setComplaintPreset({ requestId, repairId });
+                        setTab('support');
+                      }}
                     />
                   )}
                 </>
@@ -1207,54 +1250,17 @@ export const UserDashboard: React.FC = () => {
             </div>
           )}
 
+          {/* PRIVACY & DATA RIGHTS */}
+          {tab === 'privacy' && <PrivacyRightsPanel role="USER" />}
+
           {/* SUPPORT & COMPLAINTS */}
           {tab === 'support' && (
-            <div className="space-y-6">
-              <div>
-                <h1 className="font-display text-2xl font-bold text-[var(--ink)]">Support &amp; fair dispute resolution</h1>
-                <p className="mt-1 text-sm text-[var(--muted)]">
-                  Raising a complaint opens an evidence-based review; both sides can submit records and responses.
-                </p>
-              </div>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!supportReason.trim()) return;
-                  raiseComplaint({
-                    requestId: activeBooking?.id || 'general',
-                    repairId: activeBooking?.repairId || 'GENERAL',
-                    againstProId: activeBooking?.assignedProId || 'demo_pro_ramesh',
-                    againstProName: activeBooking?.assignedProName || 'Service Professional',
-                    reason: supportReason.trim(),
-                    details: supportDetails.trim(),
-                  });
-                  setSupportReason('');
-                  setSupportDetails('');
-                  setSupportNotice('Complaint recorded and routed for evidence-based review.');
-                }}
-                className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5 space-y-3"
-              >
-                <input value={supportReason} onChange={(e) => setSupportReason(e.target.value)} placeholder="Subject or concern (e.g. pricing mismatch, incomplete fix)" className="min-h-[42px] w-full rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm" />
-                <textarea value={supportDetails} onChange={(e) => setSupportDetails(e.target.value)} rows={3} placeholder="Describe what happened clearly..." className="w-full rounded-xl border border-[var(--line)] bg-[var(--bg)] p-3 text-sm" />
-                <button type="submit" className="min-h-[42px] rounded-xl bg-[var(--brand)] px-5 text-xs font-semibold text-[var(--brand-ink)] cursor-pointer">
-                  Submit complaint
-                </button>
-                {supportNotice && <p className="text-xs text-[var(--success)]">{supportNotice}</p>}
-              </form>
-              <div className="space-y-3">
-                {complaints.map((c) => (
-                  <div key={c.id} className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-4 text-sm">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-mono-data font-semibold text-[var(--ink)]">{c.id} · {c.repairId}</span>
-                      <span className="text-xs font-medium text-[var(--brand)]">{c.status.replace(/_/g, ' ')}</span>
-                    </div>
-                    <p className="mt-1 font-medium text-[var(--ink)]">{c.reason}</p>
-                    <p className="mt-0.5 text-xs text-[var(--muted)]">{c.details}</p>
-                    {c.proResponse && <p className="mt-2 rounded-lg bg-[var(--surface-subtle)] p-2.5 text-xs text-[var(--ink)]">Pro response: {c.proResponse}</p>}
-                  </div>
-                ))}
-              </div>
-            </div>
+            <HelpSupportPanel
+              role="USER"
+              bookings={myRequests}
+              defaultBookingId={complaintPreset?.requestId || activeBooking?.id || ''}
+              defaultRepairId={complaintPreset?.repairId || activeBooking?.repairId || ''}
+            />
           )}
         </main>
       </div>

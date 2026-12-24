@@ -3,6 +3,7 @@
  * Reusable in React Web, React Native, or future mobile clients by configuring `apiBaseUrl`.
  */
 import type { GeoCoordinates } from '../types';
+import { authorizedFetch } from './apiClient';
 
 export interface MapplsBackendStatus {
   configured: boolean;
@@ -97,9 +98,10 @@ export class DurustoMapplsClient {
     this.baseUrl = apiBaseUrl.replace(/\/+$/, '');
   }
 
-  private async requestJson<T>(path: string, init?: RequestInit): Promise<MapplsApiResponse<T>> {
+  private async requestJson<T>(path: string, init?: RequestInit, publicEndpoint = false): Promise<MapplsApiResponse<T>> {
     try {
-      const res = await fetch(`${this.baseUrl}${path}`, {
+      const doFetch = publicEndpoint ? fetch : authorizedFetch;
+      const res = await doFetch(`${this.baseUrl}${path}`, {
         ...init,
         headers: {
           'Content-Type': 'application/json',
@@ -132,7 +134,7 @@ export class DurustoMapplsClient {
   }
 
   getStatus() {
-    return this.requestJson<MapplsBackendStatus>('/api/mappls/status');
+    return this.requestJson<MapplsBackendStatus>('/api/mappls/status', undefined, true);
   }
 
   autosuggest(query: string, location?: GeoCoordinates | null) {

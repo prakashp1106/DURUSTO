@@ -478,15 +478,6 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
     fetch('/api/health')
       .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (mounted && data?.integrations) {
-          setIntegrations((prev) => ({
-            ...prev,
-            geminiConfigured: Boolean(data.integrations.geminiConfigured),
-            cloudinaryConfigured: Boolean(data.integrations.cloudinaryConfigured),
-          }));
-        }
-      })
       .catch(() => {
         // backend unavailable
       });
@@ -1319,7 +1310,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const confirmAgreementVersion = (requestId: string, version: number, byRole: 'USER' | 'SERVICE_PROFESSIONAL') => {
     if (isLive && firebaseUser) {
       const actorName = byRole === 'USER' ? currentUserProfile?.displayName || 'Customer' : currentProProfile?.displayName || 'Professional';
-      confirmAgreementTx(requestId, version, actorName, byRole, generateDemoOtp()).catch(reportDbError);
+      confirmAgreementTx(requestId, version, actorName, byRole).catch(reportDbError);
       return;
     }
     const now = nowIso();
@@ -1409,9 +1400,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const req = requests.find((r) => r.id === requestId);
     if (!req || !canTransition(req.status, 'PROVIDER_ARRIVED')) return;
     if (isLive && firebaseUser) {
-      transitionBookingTx(requestId, 'PROVIDER_ARRIVED', req.assignedProName || 'Professional', 'Arrival recorded', {
-        startOtp: req.startOtp || generateDemoOtp(),
-      }).catch(reportDbError);
+      transitionBookingTx(requestId, 'PROVIDER_ARRIVED', req.assignedProName || 'Professional', 'Arrival recorded (awaiting server-verified SMS OTP)').catch(reportDbError);
       return;
     }
     const now = nowIso();
@@ -1432,7 +1421,14 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const verifyStartOtp = (requestId: string, entered: string): boolean => {
     const req = requests.find((r) => r.id === requestId);
-    if (!req || req.startOtp !== entered.trim()) return false;
+    if (!req) return false;
+    // Live Firebase bookings must NEVER verify OTPs against client-side state or Firestore plaintext.
+    // Fail closed until server-side TRAI DLT SMS OTP adapter is wired and called via /api/otp/verify.
+    if (isLive && firebaseUser) {
+      setDbError('Live SMS start-OTP verification is disabled until a verified SMS provider adapter is configured on the server.');
+      return false;
+    }
+    if (req.startOtp !== entered.trim()) return false;
     if (isLive && firebaseUser) {
       transitionBookingTx(requestId, 'BEFORE_EVIDENCE_PENDING', 'OTP Check (Demo)', 'Start OTP verified — capture before-service evidence').catch(reportDbError);
       return true;
@@ -1481,8 +1477,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
           requestId,
           nextStatus,
           activeRole === 'SERVICE_PROFESSIONAL' ? req.assignedProName || 'Professional' : req.userName,
-          `${record.stage === 'BEFORE' ? 'Before' : 'After'}-service evidence logged (${record.storageProvider})`,
-          nextStatus === 'COMPLETION_PENDING' ? { completionOtp: req.completionOtp || generateDemoOtp() } : {}
+          `${record.stage === 'BEFORE' ? 'Before' : 'After'}-service evidence logged (${record.storageProvider})`
         ).catch(reportDbError);
       }
       return;
@@ -1614,9 +1609,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const req = requests.find((r) => r.id === requestId);
     if (!req) return;
     if (isLive && firebaseUser) {
-      transitionBookingTx(requestId, 'COMPLETION_PENDING', req.assignedProName || 'Professional', 'Ready for completion OTP acknowledgement', {
-        completionOtp: req.completionOtp || generateDemoOtp(),
-      }).catch(reportDbError);
+      transitionBookingTx(requestId, 'COMPLETION_PENDING', req.assignedProName || 'Professional', 'Ready for server-verified completion OTP acknowledgement').catch(reportDbError);
       return;
     }
     const now = nowIso();
@@ -1637,7 +1630,13 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const verifyCompletionAndReport = (requestId: string, enteredOtp: string, finalPrice: number, warrantyNote?: string): boolean => {
     const req = requests.find((r) => r.id === requestId);
-    if (!req || req.completionOtp !== enteredOtp.trim()) return false;
+    if (!req) return false;
+    // Live Firebase bookings must NEVER verify completion OTPs against client-side state.
+    if (isLive && firebaseUser) {
+      setDbError('Live SMS completion-OTP verification is disabled until a verified SMS provider adapter is configured on the server.');
+      return false;
+    }
+    if (req.completionOtp !== enteredOtp.trim()) return false;
     if (isLive && firebaseUser) {
       transitionBookingTx(
         requestId,
@@ -1733,8 +1732,15 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
           ? `Exception: ${afterEv.skippedReason}`
           : `${afterEv.fileName || 'Video'} (${afterEv.durationSec || 0}s, ${afterEv.storageProvider})`
         : 'Not recorded',
-      completionStatus: 'Provider reported complete · Completion OTP acknowledged',
+      completionStatus: target.completionCodeVerifiedAt
+        ? 'Provider reported complete · Completion code verified'
+        : 'Provider reported complete · Completion confirmation logged',
       resolutionStatus: resolution,
+      startVerificationStatus: target.startCodeVerifiedAt ? 'VERIFIED' : 'NOT_APPLICABLE',
+      startVerifiedAt: target.startCodeVerifiedAt,
+      completionVerificationStatus: target.completionCodeVerifiedAt ? 'VERIFIED' : 'NOT_APPLICABLE',
+      completionVerifiedAt: target.completionCodeVerifiedAt,
+      proReportedCompletionAt: target.proReportedCompletionAt,
       warrantyNote: target.warrantyNote,
       feedback,
       timeline: updatedTimeline,

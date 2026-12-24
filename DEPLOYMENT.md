@@ -13,12 +13,18 @@
 
 ## 2. Project Folder Structure
 - `server.ts` — Express API + Vite dev middleware (dev) / static `dist/` SPA server (prod) + graceful `SIGTERM`/`SIGINT` shutdown (`server.js` is gitignored and regenerated on every `npm run build`)
+- `server/media.ts` — Cloudinary private media lifecycle: strict `publicId` validation, SHA-256 signed `private_download_url` delivery (`POST /api/media/delivery-url`), and authorized authenticated destroy (`POST /api/media/delete`, `DELETE /api/media/evidence`)
+- `server/verificationCodes.ts` — Server-authoritative in-app 6-digit Start & Completion Verification Code engine (HMAC-SHA256 + HKDF AES-256-GCM customer-only copy, pro 2-digit masked hint, fail-closed `OTP_HMAC_SECRET` in prod)
+- `server/complaints.ts` — Server-authoritative 10-state Complaint Management engine (`DUR-CMP-YYYY-NNNNNN` atomic counter IDs, participant scoping, internal admin notes, legal hold)
+- `.github/workflows/firestore-rules-ci.yml` — JDK 21 GitHub Actions CI verifying `firebase.json` mapping, backup validation, ESLint rules, lint, tests (incl. `npm run test:trust`), build, and `firebase-tools@15` Firestore Emulator suite (`PASS [1]`–`[17]`); zero prod secrets, never deploys rules
 - `firebase.json` — Named Firestore database rules mapping (`ai-studio-34a4a074-c3a0-43b7-bf9c-1061ff40eec9` array form) & Emulator Suite configuration (`firestore:8080`, `auth:9099`, `ui:4000`)
-- `firestore.rules` — Hardened default-deny Firestore security rules with server timestamps, role escalation guards, 24-state booking enforcement, atomic acceptance checks, historical agreement locking, and exact-address isolation
-- `firestore.rules.test.ts` — Automated Firebase Emulator security, concurrency (`Promise.allSettled`), and mutual agreement versioning test suite
+- `firestore.rules` — Hardened default-deny Firestore security rules with server timestamps, role escalation guards, 24-state booking enforcement, atomic acceptance checks, historical agreement locking, exact-address isolation, deny-all `verificationChallenges`/`counters`, and complaint subcollection scoping
+- `firestore.rules.test.ts` — Automated Firebase Emulator security, concurrency (`Promise.allSettled`), mutual agreement versioning, and trust/complaint rules test suite (`PASS [1]`–`[17]`)
 - `scripts/verify-core-logic.ts` — Pure Node verification of 24-state booking transitions, exact parity with `firestore.rules`, address gating, race-guard invariants, agreement version invalidation, 4 phases / 16 categories, and 14 languages
+- `scripts/verify-trust-and-complaints.ts` — Automated verification of 6-digit Start/Completion codes, 10-state complaints, all 17 exact audit events, and fail-closed `401` checks across compiled `server.js` endpoints
 - `scripts/verify-production-server.ts` — Self-terminating production smoke test for `server.js`
-- `render.yaml` — Render Web Service Blueprint
+- `scripts/backup-firestore.sh` — Safe dry-run/validation export & restore template (invoke via `bash scripts/backup-firestore.sh`; supports `--validate-only`, `--retention-days`, `--manifest-out`, HTTPS `--alert-webhook-url`; never auto-restores over production)
+- `render.yaml` — Render Web Service Blueprint (includes `SMS_DLT_ENTITY_ID` and `SMS_DLT_TEMPLATE_ID`)
 - `src/lib/firestoreService.ts` — Typed Firestore CRUD, atomic transactions, and scoped real-time listeners for all 14 collections/subcollections
 - `src/context/DurustoContext.tsx` — Role-aware app state strictly separating live Firestore accounts from `localStorage` Sandbox Mode
 
@@ -30,7 +36,7 @@
 - **Client Config**: `firebase-applet-config.json` (contains public web client config only — never private admin credentials)
 - **Bootstrapped Admin Email**: `rinapathak470@gmail.com` (must have `email_verified: true`)
 - **Additional Admins**: Add documents manually in Firebase Console under `/admins/{uid}` (client writes to `/admins` are permanently denied by security rules).
-- **Admin Email & Repository Visibility**: The bootstrap admin email in `src/lib/firebase.ts`, `firestore.rules`, `firestore.rules.test.ts`, and this guide is an authorization identifier, **not** a secret credential. Keep the GitHub repository **private** by default to limit unnecessary email exposure, and remember that removing the email string alone does not make admin access secure — authorization is enforced by Firebase Auth (`email_verified: true`), server-side `firestore.rules`, and locked `/admins/{uid}` documents.
+- **Admin Email & Public Repository Hygiene**: `prakashp1106/DURUSTO` is intentionally a **public** repository. The bootstrap admin email in `src/lib/firebase.ts`, `firestore.rules`, `firestore.rules.test.ts`, and this guide is an authorization identifier, **not** a secret credential. Authorization is strictly enforced by Firebase Auth (`email_verified: true`), server-side `firestore.rules`, and locked `/admins/{uid}` documents. Never commit `.env`, service-account JSON, private keys, or debug tokens, and apply HTTP-referrer/API restrictions to public browser keys (`firebase-applet-config.json`, `VITE_MAPPLS_STATIC_KEY`).
 
 ### Authentication Provider Setup
 1. Open **Firebase Console → Authentication → Sign-in method**.
@@ -59,8 +65,7 @@ The `apiKey` inside `firebase-applet-config.json` is a **public Firebase Web Cli
 - Deploy manually via Firebase CLI (with `firebase.json` present):
   ```bash
   firebase login
-  firebase use wise-leaf-ljp90
-  firebase deploy --only firestore:ai-studio-34a4a074-c3a0-43b7-bf9c-1061ff40eec9
+  firebase deploy --only firestore:ai-studio-34a4a074-c3a0-43b7-bf9c-1061ff40eec9 --project wise-leaf-ljp90
   ```
 - **Note**: Confirm the rules deploy targets database `ai-studio-34a4a074-c3a0-43b7-bf9c-1061ff40eec9` in Firebase Console → Firestore Database → Rules. Dispatch batches are capped at `MAX_DISPATCH_PROS = 9` to stay within Firestore's 20-unique-read batch rule limit.
 
@@ -98,7 +103,7 @@ Copy `.env.example` to `.env` for local development only (`.env*` is gitignored)
 | `GEMINI_API_KEY` | **Server only** | Yes (for live AI) | Google Gemini API key used strictly by `POST /api/ai/classify` |
 | `APP_URL` | Server | Recommended | Canonical production HTTPS URL (automatically added to CORS allowlist) |
 | `CORS_ALLOWED_ORIGINS` | Server | Optional | Comma-separated extra origins permitted to call `/api/*` (never `*`) |
-| `CLOUDINARY_CLOUD_NAME` | Server | Optional | Enables server-side HMAC-SHA1 upload signature on `/api/media/upload-signature` (`mode: SIGNATURE_READY`) |
+| `CLOUDINARY_CLOUD_NAME` | Server | Optional | Enables server-side `SHA-256` authenticated upload signature + pinned `uploadUrl` on `/api/media/upload-signature` (`mode: SIGNATURE_READY`) |
 | `CLOUDINARY_API_KEY` | Server | Optional | Cloudinary API key (returned for signed upload form; secret stays server-side) |
 | `CLOUDINARY_API_SECRET` | Server | Optional | Cloudinary secret (**never** prefix with `VITE_` or return to clients) |
 | `CLOUDINARY_UPLOAD_PRESET` | Server | Optional | Upload preset name (default `durusto_evidence`) |
@@ -108,9 +113,13 @@ Copy `.env.example` to `.env` for local development only (`.env*` is gitignored)
 | `MAPPLS_CLIENT_ID` | **Server only** | Optional (OAuth2) | Mappls OAuth 2.0 Client ID (**never** prefix with `VITE_`) |
 | `MAPPLS_CLIENT_SECRET` | **Server only** | Optional (OAuth2) | Mappls OAuth 2.0 Client Secret (**never** prefix with `VITE_`) |
 | `MAPPLS_REST_KEY` | **Server only** | Optional (Static REST) | Mappls server-side REST key for `access_token` APIs (**never** prefix with `VITE_`) |
+| `FIRESTORE_DATABASE_ID` | Server | Prod recommended | Named Firestore DB (`ai-studio-34a4a074-c3a0-43b7-bf9c-1061ff40eec9`) for backend Admin SDK reads |
+| `ALLOW_DEMO_OTP` | Server | Prod: `"false"` | Dev-only isolation switch — server refuses to boot if `"true"` in production |
+| `OTP_HMAC_SECRET` | **Server only** | **Prod required** | HMAC-SHA256 + HKDF AES-256-GCM secret (≥16 chars) for **in-app 6-digit Start/Completion codes** (`503 VERIFICATION_SECRET_MISSING` in prod if unset) and OTP digests |
+| `SMS_PROVIDER` / `SMS_API_KEY` / `SMS_SENDER_ID` / `SMS_DLT_ENTITY_ID` / `SMS_DLT_TEMPLATE_ID` | **Server only** | Live SMS OTP | TRAI DLT SMS OTP credentials (`503 SMS_PROVIDER_NOT_CONFIGURED` / `503 SMS_ADAPTER_NOT_IMPLEMENTED` until concrete `SmsProviderAdapter` is registered) |
 
-> **Frontend Safety Rule**: Never put `GEMINI_API_KEY`, `CLOUDINARY_API_SECRET`, `MAPPLS_CLIENT_ID`, `MAPPLS_CLIENT_SECRET`, `MAPPLS_REST_KEY`, or any private key in `VITE_*` variables or frontend source files.
-> **Current Unconfigured Integrations**: SMS OTP delivery (`otpDelivery: "DEMO_LOCAL_OTP"`), transactional email (`emailNotifications: "NOT_CONFIGURED"`), direct browser-to-Cloudinary file upload (`LOCAL_PREVIEW_ONLY`), Email/Password Auth (not pre-enabled in Firebase Console), Firebase App Check (`recaptchaSiteKey: ""`), and live Mappls API credentials (not present in container; Leaflet + OpenStreetMap and explicit Haversine aerial fallback remain active until keys are configured).
+> **Frontend Safety Rule**: Never put `GEMINI_API_KEY`, `CLOUDINARY_API_SECRET`, `MAPPLS_CLIENT_ID`, `MAPPLS_CLIENT_SECRET`, `MAPPLS_REST_KEY`, `OTP_HMAC_SECRET`, `SMS_API_KEY`, or any private key in `VITE_*` variables or frontend source files.
+> **Current Unconfigured Integrations**: Concrete TRAI DLT SMS OTP adapter (`NOT-IMPLEMENTED`; `503` in prod, demo OTP blocked in prod), transactional email (`NOT-IMPLEMENTED`), Cloudinary live credentials (`CONFIGURATION-PENDING`; direct browser upload is implemented and fails closed with `503 CLOUDINARY_NOT_CONFIGURED` in prod until keys + SHA-256 signing are configured), Email/Password Auth (not pre-enabled in Firebase Console), Firebase App Check (`CONFIGURATION-PENDING`), backend ADC IAM (`roles/datastore.viewer` required for authoritative Firestore reads), and live Mappls API credentials (Leaflet + OpenStreetMap and explicit Haversine aerial fallback remain active until keys are configured).
 
 ---
 
@@ -152,19 +161,19 @@ You can deploy using the included `render.yaml` Blueprint **or** create the serv
 6. Click **Create Web Service** and monitor deploy logs until `DURUSTO server listening on http://localhost:<PORT> (production)`.
 7. Add the assigned `*.onrender.com` domain (and custom domain if configured) to **Firebase Console → Authentication → Settings → Authorized domains**, and restrict browser keys in **Google Cloud Console** and **Mappls Console**.
 8. Deploy Firestore rules manually to the named database:
-   `firebase login && firebase use wise-leaf-ljp90 && firebase deploy --only firestore:ai-studio-34a4a074-c3a0-43b7-bf9c-1061ff40eec9`
+   `firebase login && firebase deploy --only firestore:ai-studio-34a4a074-c3a0-43b7-bf9c-1061ff40eec9 --project wise-leaf-ljp90`
 
 ### Responsibility Split
-- **Completed in repository code**: Express + Vite production build (`server.js`), Helmet CSP/COOP, strict CORS, rate limiting (`apiLimiter`, `aiLimiter`, `mediaLimiter`, `mapplsLimiter`), Zod validation, Gemini 20s timeout + structured output validation, Mappls OAuth2/Static-Key proxy with strict `MAPPLS_AUTH_MODE`, Leaflet fallback, Cloudinary HMAC-SHA1 signature endpoint, Firestore Security Rules, and automated test suites.
-- **One-time external account configuration**: Mappls Console keys & HTTP referrer restrictions, Google Cloud Firebase Web API key referrer restrictions, Firebase Authorized Domains, named-database Firestore rules deployment, and Gemini API key.
-- **Manual deployment actions**: Push to GitHub, create Render Web Service, enter env vars, click Deploy, verify `/api/health`, and run live smoke tests.
-- **Intentionally unconfigured**: SMS OTP delivery (`DEMO_LOCAL_OTP`), transactional email (`NOT_CONFIGURED`), direct browser-to-Cloudinary file upload (`SIGNATURE_READY` / `LOCAL_PREVIEW_ONLY`), Email/Password Auth, and Firebase App Check.
+- **Completed in repository code**: Express + Vite production build (`server.js` `230.1kb`, `index-CnWKyxAp.js` `499.54kB` via `npm run build` / `index-B4wFZCEv.js` `304.01kB` via `compile_applet`, `MAPS=0`), Helmet CSP/COOP, strict CORS (`GET,POST,PATCH,DELETE,OPTIONS`, without `X-Consent-AI`), pre-parse IP rate limiting + independent route limiters (`api`, `ai`, `media`, `otp`, `mappls`, `compliance`, `sec_admin`), Zod request + AI output validation, server-authoritative consent (`server/consent.ts`), account/eligibility/booking ownership checks (`server/authority.ts`), in-app 6-digit Start/Completion verification codes (`server/verificationCodes.ts`), 10-state Complaint Management (`server/complaints.ts`, IDOR-hardened booking resolution & legal hold on `ORPHAN_CLEANUP`), official support contacts (`HelpSupportPanel.tsx`), server HMAC OTP engine + formal `SmsProviderAdapter` contract (`server/otp.ts`), Gemini 20s timeout + structured output validation, Mappls OAuth2/Static-Key proxy, Leaflet fallback, Cloudinary private media lifecycle (`server/media.ts`), hardened Firestore Security Rules (null-safe `.get()` + verification timestamp allowlist), JDK 21 + Bun CI workflow (`.github/workflows/firestore-rules-ci.yml`, matching `bun.lock`, run pending on GitHub), backup validation script (`scripts/backup-firestore.sh`), and automated test suites (`PASS [1]`–`[17]`, `npm run test:trust` incl. 5 master-closure regression tests).
+- **One-time external account configuration**: Distinct Render production IAM identity with `roles/datastore.user` (needed for server-side verification-code/complaint transactions) on `wise-leaf-ljp90`, `OTP_HMAC_SECRET` (≥16 chars), Mappls Console keys & HTTP referrer restrictions, Google Cloud Firebase Web API key referrer restrictions, Firebase Authorized Domains, named-database Firestore rules deployment, Gemini API key, TRAI DLT SMS adapter & credentials, Cloudinary credentials + SHA-256 signing, CERT-In 180-day India log sink, and `asia-south1` backups. *(Note: repo uses `bun.lock`; `render.yaml` currently specifies `npm install && npm run build`, which works without a lockfile error in Node runtime but is non-lockfile-pinned unless switched to `bun install --frozen-lockfile` or accompanied by a committed `package-lock.json`.)*
+- **Manual deployment actions**: Push to GitHub, run CI workflow on GitHub Actions, create Render Web Service, enter env vars, click Deploy, verify `/api/health`, and run live smoke tests.
+- **Pending / unimplemented live integrations**: Concrete TRAI DLT SMS gateway adapter (`NOT-IMPLEMENTED`; `503` in prod), transactional email (`NOT-IMPLEMENTED_MAILTO_ONLY`), Cloudinary live credentials (`CONFIGURATION-PENDING`), Email/Password Auth, and Firebase App Check enforcement.
 
 ---
 
 ## 8. Production Verification Checklist
 Run after Render reports the service is **Live**:
-- [ ] `GET https://<domain>/api/health` returns HTTP `200` with `ok: true`, `environment: "production"`, accurate `geminiConfigured`, `cloudinaryMode`, `mapplsBackendConfigured`, and `mapplsAuthMode` flags, and zero secret values.
+- [ ] `GET https://<domain>/api/health` returns minimal HTTP `200` with `{ ok: true, timestamp }` and zero secret values or integration inventory. Check detailed posture on admin-only `GET /api/security/status` instead.
 - [ ] `GET https://<domain>/api/does-not-exist` returns HTTP `404` JSON (not `index.html`).
 - [ ] `GET https://<domain>/` loads the Entry Screen (`How would you like to use DURUSTO?`) with zero console errors.
 - [ ] Security headers present: `Content-Security-Policy`, `Cross-Origin-Opener-Policy: same-origin-allow-popups`, no `X-Powered-By`.

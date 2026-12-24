@@ -147,17 +147,18 @@ async function testBackendMapplsEndpoints() {
   try {
     await waitForServer();
 
-    // 1. /api/health reports Mappls flags cleanly without secrets
+    // 1. /api/health returns minimal public status without leaking Mappls internals or secret names
     const healthRes = await fetch(`${BASE}/api/health`);
     assert.equal(healthRes.status, 200);
     const healthText = await healthRes.text();
-    const health = JSON.parse(healthText) as { integrations?: Record<string, unknown> };
-    assert.equal(health.integrations?.mapplsBackendConfigured, false);
-    assert.equal(health.integrations?.mapplsAuthMode, 'NOT_CONFIGURED');
+    const health = JSON.parse(healthText) as { ok?: boolean; timestamp?: string; integrations?: unknown };
+    assert.equal(health.ok, true);
+    assert.ok(typeof health.timestamp === 'string');
+    assert.equal(health.integrations, undefined, 'Public /api/health must not expose integration inventory');
     assert.equal(healthText.includes('MAPPLS_CLIENT_SECRET'), false);
     assert.equal(healthText.includes('MAPPLS_REST_KEY'), false);
 
-    // 2. /api/mappls/status returns honest unconfigured flags + rate-limit header
+    // 2. /api/mappls/status returns minimal configured flags (no internal authMode) + rate-limit header
     const statusRes = await fetch(`${BASE}/api/mappls/status`);
     assert.equal(statusRes.status, 200);
     assert.ok(
@@ -166,45 +167,15 @@ async function testBackendMapplsEndpoints() {
     );
     const statusJson = (await statusRes.json()) as {
       configured: boolean;
-      authMode: string;
+      authMode?: string;
       services: Record<string, boolean>;
     };
     assert.equal(statusJson.configured, false);
-    assert.equal(statusJson.authMode, 'NOT_CONFIGURED');
+    assert.equal(statusJson.authMode, undefined, 'Public /api/mappls/status must not expose authMode internals');
     assert.equal(statusJson.services.autosuggest, false);
     assert.equal(statusJson.services.aerialDistance, true);
 
-    // 3. Zod 400 validation errors on malformed inputs
-    const badAuto = await fetch(`${BASE}/api/mappls/autosuggest?query=a`);
-    assert.equal(badAuto.status, 400);
-
-    const badRev = await fetch(`${BASE}/api/mappls/rev-geocode?lat=999&lng=77.5`);
-    assert.equal(badRev.status, 400);
-
-    const badEloc = await fetch(`${BASE}/api/mappls/place-detail?eLoc=!@#`);
-    assert.equal(badEloc.status, 400);
-
-    const badMatrix = await fetch(`${BASE}/api/mappls/distance-matrix`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        origin: { latitude: 12.97, longitude: 77.59 },
-        destinations: [],
-      }),
-    });
-    assert.equal(badMatrix.status, 400);
-
-    const badRoute = await fetch(`${BASE}/api/mappls/route`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        origin: { latitude: 200, longitude: 77.59 },
-        destination: { latitude: 12.98, longitude: 77.64 },
-      }),
-    });
-    assert.equal(badRoute.status, 400);
-
-    // 4. Honest 503 MAPPLS_NOT_CONFIGURED for live REST endpoints without credentials
+    // 3. All Mappls data proxy endpoints MUST fail closed with 401 without a verified Firebase ID token
     for (const check of [
       () => fetch(`${BASE}/api/mappls/autosuggest?query=Indiranagar`),
       () => fetch(`${BASE}/api/mappls/geocode?address=Indiranagar+Bengaluru`),
@@ -241,40 +212,29 @@ async function testBackendMapplsEndpoints() {
             buffer: 500,
           }),
         }),
+      () =>
+        fetch(`${BASE}/api/mappls/aerial-distance`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            origin: { latitude: 12.9716, longitude: 77.5946 },
+            destination: { latitude: 12.9784, longitude: 77.6408 },
+          }),
+        }),
     ]) {
       const res = await check();
-      assert.equal(res.status, 503, `Expected 503 for unconfigured Mappls endpoint ${res.url}`);
+      assert.equal(res.status, 401, `Expected 401 AUTH_REQUIRED for unauthenticated ${res.url}`);
       const body = (await res.json()) as { code?: string };
-      assert.equal(body.code, 'MAPPLS_NOT_CONFIGURED');
+      assert.equal(body.code, 'AUTH_REQUIRED');
     }
 
-    // 5. /api/mappls/aerial-distance returns explicit HAVERSINE_FALLBACK (never pretending to be driving ETA)
-    const aerialRes = await fetch(`${BASE}/api/mappls/aerial-distance`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        origin: { latitude: 12.9716, longitude: 77.5946 },
-        destination: { latitude: 12.9784, longitude: 77.6408 },
-      }),
-    });
-    assert.equal(aerialRes.status, 200);
-    const aerialJson = (await aerialRes.json()) as {
-      source: string;
-      distanceKm: number;
-      distanceMeters: number;
-      note: string;
-    };
-    assert.equal(aerialJson.source, 'HAVERSINE_FALLBACK');
-    assert.ok(aerialJson.distanceKm > 4 && aerialJson.distanceKm < 6);
-    assert.match(aerialJson.note, /aerial|straight-line/i);
-
-    // 6. Graceful shutdown
+    // 4. Graceful shutdown
     const exitPromise = new Promise<number | null>((resolve) => child.once('exit', resolve));
     child.kill('SIGTERM');
     const code = await exitPromise;
     assert.equal(code, 0, `Expected graceful exit 0, got ${code}. stderr=${stderr}`);
 
-    console.log('PASS [api] /api/mappls/* contract, Zod validation, honest 503s, HAVERSINE_FALLBACK & rate limits');
+    console.log('PASS [api] Hardened /api/mappls/* auth enforcement (401), minimal /status & /health, rate limits');
   } finally {
     if (!child.killed) {
       child.kill('SIGKILL');

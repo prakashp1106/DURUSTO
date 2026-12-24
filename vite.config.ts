@@ -6,6 +6,20 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    build: {
+      sourcemap: false,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('node_modules/firebase/')) return 'vendor-firebase';
+            if (id.includes('node_modules/framer-motion/')) return 'vendor-motion';
+            if (id.includes('node_modules/leaflet/')) return 'vendor-leaflet';
+            if (id.includes('node_modules/lucide-react/')) return 'vendor-icons';
+            return undefined;
+          },
+        },
+      },
+    },
     plugins: [
       react(),
       tailwindcss(),
