@@ -38,6 +38,12 @@ service cloud.firestore {
       );
     }
 
+    // Use ONLY inside rules that have already verified isEmailVerified().
+    function isAdminVerified() {
+      return request.auth.token.email == 'rinapathak470@gmail.com'
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
     function isServerTimestamp(val) {
       return val is timestamp && val == request.time;
     }
@@ -65,6 +71,13 @@ service cloud.firestore {
 
     function isTerminalRequestStatus(status) {
       return status in ['CLOSED', 'CANCELLED'];
+    }
+
+    function isCustomerBlockedStatus(status) {
+      return status in [
+        'PROVIDER_ARRIVED', 'START_OTP_VERIFIED', 'BEFORE_EVIDENCE_PENDING',
+        'AFTER_EVIDENCE_PENDING', 'COMPLETION_PENDING', 'COMPLETED_PROVIDER_REPORTED'
+      ];
     }
 
     function isValidPreBookingTransition(fromStatus, toStatus) {
@@ -114,13 +127,18 @@ service cloud.firestore {
           && isValidPreBookingTransition(fromStatus, toStatus))
         || (fromStatus in ['CONFIRMED', 'PROVIDER_ARRIVED', 'START_OTP_VERIFIED', 'BEFORE_EVIDENCE_PENDING', 'INSPECTION', 'ESTIMATE_PENDING', 'ESTIMATE_APPROVED', 'IN_PROGRESS', 'AFTER_EVIDENCE_PENDING']
           && isValidActiveServiceTransition(fromStatus, toStatus))
-        || isValidCompletionTransition(fromStatus, toStatus);
+        || (fromStatus in ['COMPLETION_PENDING', 'COMPLETED_PROVIDER_REPORTED', 'USER_CONFIRMED_RESOLVED', 'PARTIALLY_RESOLVED', 'DISPUTED', 'CANCELLED', 'REOPENED']
+          && isValidCompletionTransition(fromStatus, toStatus));
+    }
+
+    function isEligibleProData(data) {
+      return data.isEligible == true
+        && !(data.verificationStatus in ['Temporarily Suspended', 'Deactivated', 'Verification Rejected']);
     }
 
     function isEligibleProfessional(proUid) {
       return exists(/databases/$(database)/documents/professionals/$(proUid))
-        && get(/databases/$(database)/documents/professionals/$(proUid)).data.isEligible == true
-        && !(get(/databases/$(database)/documents/professionals/$(proUid)).data.verificationStatus in ['Temporarily Suspended', 'Deactivated', 'Verification Rejected']);
+        && isEligibleProData(get(/databases/$(database)/documents/professionals/$(proUid)).data);
     }
 
     // ---- Validation Blueprints ----
@@ -230,20 +248,108 @@ service cloud.firestore {
         && (!('invitedProIds' in data) || (data.invitedProIds is list && data.invitedProIds.size() <= 15));
     }
 
-    // Concise validation of mutable fields on non-admin updates (immutable fields locked via affectedKeys().hasOnly)
-    function isValidServiceRequestMutableFields(data) {
-      return data.status is string && data.status.size() >= 1 && data.status.size() <= 48
-        && data.agreementVersion is int && data.agreementVersion >= 0 && data.agreementVersion <= 100
-        && (!('userAgreedVersion' in data) || (data.userAgreedVersion is int && data.userAgreedVersion >= 0 && data.userAgreedVersion <= 100))
-        && (!('proAgreedVersion' in data) || (data.proAgreedVersion is int && data.proAgreedVersion >= 0 && data.proAgreedVersion <= 100))
-        && (!('assignedProId' in data) || data.assignedProId == null || (data.assignedProId is string && data.assignedProId.size() <= 128))
-        && (!('visitCharge' in data) || (data.visitCharge is number && data.visitCharge >= 0 && data.visitCharge <= 50000))
-        && (!('initialEstimate' in data) || (data.initialEstimate is number && data.initialEstimate >= 0 && data.initialEstimate <= 500000))
-        && (!('approvedEstimate' in data) || (data.approvedEstimate is number && data.approvedEstimate >= 0 && data.approvedEstimate <= 500000))
-        && (!('finalReportedPrice' in data) || (data.finalReportedPrice is number && data.finalReportedPrice >= 0 && data.finalReportedPrice <= 500000))
-        && (!('customerConfirmedPaid' in data) || (data.customerConfirmedPaid is number && data.customerConfirmedPaid >= 0 && data.customerConfirmedPaid <= 500000))
-        && (!('additionalWork' in data) || (data.additionalWork is list && data.additionalWork.size() <= 25))
-        && (!('timeline' in data) || (data.timeline is list && data.timeline.size() <= 60));
+    // Validate only mutable fields that actually changed (cuts expression evaluation on updates sharply).
+    function isValidChangedRequestFields(data, changed) {
+      return (!('status' in changed) || (data.status is string && data.status.size() >= 1 && data.status.size() <= 48))
+        && (!('agreementVersion' in changed) || (data.agreementVersion is int && data.agreementVersion >= 0 && data.agreementVersion <= 100))
+        && (!('userAgreedVersion' in changed) || (data.userAgreedVersion is int && data.userAgreedVersion >= 0 && data.userAgreedVersion <= 100))
+        && (!('proAgreedVersion' in changed) || (data.proAgreedVersion is int && data.proAgreedVersion >= 0 && data.proAgreedVersion <= 100))
+        && (!('assignedProId' in changed) || data.assignedProId == null || (data.assignedProId is string && data.assignedProId.size() <= 128))
+        && (!('visitCharge' in changed) || (data.visitCharge is number && data.visitCharge >= 0 && data.visitCharge <= 50000))
+        && (!('initialEstimate' in changed) || (data.initialEstimate is number && data.initialEstimate >= 0 && data.initialEstimate <= 500000))
+        && (!('approvedEstimate' in changed) || (data.approvedEstimate is number && data.approvedEstimate >= 0 && data.approvedEstimate <= 500000))
+        && (!('finalReportedPrice' in changed) || (data.finalReportedPrice is number && data.finalReportedPrice >= 0 && data.finalReportedPrice <= 500000))
+        && (!('customerConfirmedPaid' in changed) || (data.customerConfirmedPaid is number && data.customerConfirmedPaid >= 0 && data.customerConfirmedPaid <= 500000))
+        && (!('additionalWork' in changed) || (data.additionalWork is list && data.additionalWork.size() <= 25))
+        && (!('timeline' in changed) || (data.timeline is list && data.timeline.size() <= 60));
+    }
+
+    function canCustomerUpdateRequest(reqData, resData, changed) {
+      return (reqData.status == resData.status || !isCustomerBlockedStatus(reqData.status))
+        && changed.hasOnly([
+          'status', 'visitCharge', 'initialEstimate', 'agreementVersion', 'userAgreedVersion',
+          'proAgreedVersion', 'approvedEstimate', 'additionalWork', 'customerConfirmedPaid',
+          'resolution', 'feedback', 'complaintRef', 'startOtp', 'completionOtp',
+          'timeline', 'updatedAt'
+        ])
+        // Block client-written OTP fields on live (non-demo) bookings
+        && (resData.get('isDemo', false) == true || !changed.hasAny(['startOtp', 'completionOtp']))
+        && (reqData.status != 'CONFIRMED' || (
+          reqData.userAgreedVersion == reqData.agreementVersion &&
+          resData.proAgreedVersion == reqData.agreementVersion &&
+          reqData.agreementVersion > 0
+        ))
+        // Customer cannot modify proAgreedVersion except resetting to 0 on agreementVersion + 1
+        && (
+          (reqData.agreementVersion == resData.agreementVersion &&
+            request.resource.data.get('proAgreedVersion', 0) == resource.data.get('proAgreedVersion', 0)) ||
+          (reqData.agreementVersion == resData.agreementVersion + 1 &&
+            request.resource.data.get('proAgreedVersion', 0) == 0)
+        )
+        && reqData.get('userAgreedVersion', 0) in [
+          resData.get('userAgreedVersion', 0),
+          reqData.agreementVersion
+        ];
+    }
+
+    function canProAcceptRequest(requestId, reqData, resData, changed) {
+      return reqData.assignedProId == request.auth.uid
+        && reqData.status in ['PROVISIONALLY_ACCEPTED', 'MUTUAL_AGREEMENT_PENDING']
+        && reqData.agreementVersion in [0, 1]
+        && (!('userAgreedVersion' in reqData) || reqData.userAgreedVersion == 0)
+        && ((reqData.agreementVersion == 0 && reqData.get('proAgreedVersion', 0) == 0) ||
+          (reqData.agreementVersion == 1 && reqData.get('proAgreedVersion', 0) in [0, 1]))
+        && (!('assignedProName' in reqData) || (reqData.assignedProName is string && reqData.assignedProName.size() <= 120))
+        && changed.hasOnly([
+          'assignedProId', 'assignedProName', 'status', 'visitCharge',
+          'agreementVersion', 'userAgreedVersion', 'proAgreedVersion', 'timeline', 'updatedAt'
+        ])
+        && isEligibleProfessional(request.auth.uid)
+        && exists(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid))
+        && get(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid)).data.status == 'PENDING'
+        && getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid)).data.status == 'ACCEPTED';
+    }
+
+    function canAssignedProUpdateRequest(reqData, resData, changed) {
+      return !(reqData.status in ['USER_CONFIRMED_RESOLVED', 'PARTIALLY_RESOLVED', 'ESTIMATE_APPROVED'])
+        && changed.hasOnly([
+          'status', 'visitCharge', 'initialEstimate', 'additionalWork', 'finalReportedPrice',
+          'agreementVersion', 'userAgreedVersion', 'proAgreedVersion',
+          'startOtp', 'completionOtp', 'warrantyNote', 'timeline', 'updatedAt'
+        ])
+        // Block client-written OTP fields on live (non-demo) bookings
+        && (resData.get('isDemo', false) == true || !changed.hasAny(['startOtp', 'completionOtp']))
+        && (reqData.status != 'CONFIRMED' || (
+          reqData.proAgreedVersion == reqData.agreementVersion &&
+          resData.userAgreedVersion == reqData.agreementVersion &&
+          reqData.agreementVersion > 0
+        ))
+        // Assigned pro cannot modify userAgreedVersion except resetting to 0 on agreementVersion + 1
+        && (
+          (reqData.agreementVersion == resData.agreementVersion &&
+            request.resource.data.get('userAgreedVersion', 0) == resource.data.get('userAgreedVersion', 0)) ||
+          (reqData.agreementVersion == resData.agreementVersion + 1 &&
+            request.resource.data.get('userAgreedVersion', 0) == 0)
+        )
+        && reqData.get('proAgreedVersion', 0) in [
+          resData.get('proAgreedVersion', 0),
+          reqData.agreementVersion
+        ];
+    }
+
+    function isValidNonAdminRequestUpdate(requestId, reqData, resData) {
+      let changed = reqData.diff(resData).affectedKeys();
+      return !isTerminalRequestStatus(resData.status)
+        && isValidChangedRequestFields(reqData, changed)
+        && (
+          (resData.userId == request.auth.uid
+            && canCustomerUpdateRequest(reqData, resData, changed)) ||
+          (resData.assignedProId == request.auth.uid
+            && canAssignedProUpdateRequest(reqData, resData, changed)) ||
+          (resData.assignedProId == null
+            && resData.status == 'SENT_TO_PROVIDERS'
+            && canProAcceptRequest(requestId, reqData, resData, changed))
+        );
     }
 
     function isValidAgreement(data) {
@@ -592,85 +698,8 @@ service cloud.firestore {
         && (resource.data.status == request.resource.data.status
           || isValidBookingTransition(resource.data.status, request.resource.data.status))
         && (
-          (isAdmin() && isValidServiceRequest(request.resource.data, requestId)) ||
-          (!isTerminalRequestStatus(resource.data.status)
-            && isValidServiceRequestMutableFields(request.resource.data)
-            && (
-              // Customer allowed updates (cannot spoof pro confirmation, pro execution statuses, or assign arbitrary pro)
-              (resource.data.userId == request.auth.uid
-                && (request.resource.data.status == resource.data.status || !(request.resource.data.status in [
-                  'PROVIDER_ARRIVED', 'START_OTP_VERIFIED', 'BEFORE_EVIDENCE_PENDING',
-                  'AFTER_EVIDENCE_PENDING', 'COMPLETION_PENDING', 'COMPLETED_PROVIDER_REPORTED'
-                ]))
-                && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                  'status', 'visitCharge', 'initialEstimate', 'agreementVersion', 'userAgreedVersion',
-                  'proAgreedVersion', 'approvedEstimate', 'additionalWork', 'customerConfirmedPaid',
-                  'resolution', 'feedback', 'complaintRef', 'startOtp', 'completionOtp',
-                  'timeline', 'updatedAt'
-                ])
-                // Block client-written OTP fields on live (non-demo) bookings
-                && (resource.data.get('isDemo', false) == true || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['startOtp', 'completionOtp']))
-                && (request.resource.data.status != 'CONFIRMED' || (
-                  request.resource.data.userAgreedVersion == request.resource.data.agreementVersion &&
-                  resource.data.proAgreedVersion == request.resource.data.agreementVersion &&
-                  request.resource.data.agreementVersion > 0
-                ))
-                // Customer cannot modify proAgreedVersion except resetting to 0 on agreementVersion + 1
-                && (
-                  (request.resource.data.agreementVersion == resource.data.agreementVersion &&
-                    request.resource.data.get('proAgreedVersion', 0) == resource.data.get('proAgreedVersion', 0)) ||
-                  (request.resource.data.agreementVersion == resource.data.agreementVersion + 1 &&
-                    request.resource.data.get('proAgreedVersion', 0) == 0)
-                )
-                && request.resource.data.get('userAgreedVersion', 0) in [
-                  resource.data.get('userAgreedVersion', 0),
-                  request.resource.data.agreementVersion
-                ]) ||
-              // Atomic first-eligible-provider provisional acceptance
-              (resource.data.assignedProId == null
-                && resource.data.status == 'SENT_TO_PROVIDERS'
-                && request.resource.data.assignedProId == request.auth.uid
-                && request.resource.data.status in ['PROVISIONALLY_ACCEPTED', 'MUTUAL_AGREEMENT_PENDING']
-                && request.resource.data.agreementVersion in [0, 1]
-                && (!('userAgreedVersion' in request.resource.data) || request.resource.data.userAgreedVersion == 0)
-                && ((request.resource.data.agreementVersion == 0 && request.resource.data.get('proAgreedVersion', 0) == 0) ||
-                  (request.resource.data.agreementVersion == 1 && request.resource.data.get('proAgreedVersion', 0) in [0, 1]))
-                && (!('assignedProName' in request.resource.data) || (request.resource.data.assignedProName is string && request.resource.data.assignedProName.size() <= 120))
-                && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                  'assignedProId', 'assignedProName', 'status', 'visitCharge',
-                  'agreementVersion', 'userAgreedVersion', 'proAgreedVersion', 'timeline', 'updatedAt'
-                ])
-                && isEligibleProfessional(request.auth.uid)
-                && exists(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid))
-                && get(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid)).data.status == 'PENDING'
-                && getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid)).data.status == 'ACCEPTED') ||
-              // Assigned professional updates (cannot mark user resolution, self-approve estimates, or confirm unilaterally)
-              (resource.data.assignedProId == request.auth.uid
-                && !(request.resource.data.status in ['USER_CONFIRMED_RESOLVED', 'PARTIALLY_RESOLVED', 'ESTIMATE_APPROVED'])
-                && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                  'status', 'visitCharge', 'initialEstimate', 'additionalWork', 'finalReportedPrice',
-                  'agreementVersion', 'userAgreedVersion', 'proAgreedVersion',
-                  'startOtp', 'completionOtp', 'warrantyNote', 'timeline', 'updatedAt'
-                ])
-                // Block client-written OTP fields on live (non-demo) bookings
-                && (resource.data.get('isDemo', false) == true || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['startOtp', 'completionOtp']))
-                && (request.resource.data.status != 'CONFIRMED' || (
-                  request.resource.data.proAgreedVersion == request.resource.data.agreementVersion &&
-                  resource.data.userAgreedVersion == request.resource.data.agreementVersion &&
-                  request.resource.data.agreementVersion > 0
-                ))
-                // Assigned pro cannot modify userAgreedVersion except resetting to 0 on agreementVersion + 1
-                && (
-                  (request.resource.data.agreementVersion == resource.data.agreementVersion &&
-                    request.resource.data.get('userAgreedVersion', 0) == resource.data.get('userAgreedVersion', 0)) ||
-                  (request.resource.data.agreementVersion == resource.data.agreementVersion + 1 &&
-                    request.resource.data.get('userAgreedVersion', 0) == 0)
-                )
-                && request.resource.data.get('proAgreedVersion', 0) in [
-                  resource.data.get('proAgreedVersion', 0),
-                  request.resource.data.agreementVersion
-                ])
-            ))
+          isValidNonAdminRequestUpdate(requestId, request.resource.data, resource.data) ||
+          (isAdminVerified() && isValidServiceRequest(request.resource.data, requestId))
         );
       allow delete: if isAdmin();
 

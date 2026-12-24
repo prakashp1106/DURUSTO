@@ -1100,7 +1100,8 @@ async function testRootLevelArchitectureRemediations() {
 
   const rulesSrc = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
   assert.ok(rulesSrc.includes("againstProId == get(/databases/$(database)/documents/serviceRequests/$(incoming().requestId)).data.assignedProId"), 'Complaints must validate againstProId against booking');
-  assert.ok(rulesSrc.includes("!request.resource.data.diff(resource.data).affectedKeys().hasAny(['startOtp', 'completionOtp'])"), 'Non-demo bookings must block client OTP writes');
+  assert.ok(rulesSrc.includes("let changed = reqData.diff(resData).affectedKeys();"), 'serviceRequests update must compute affectedKeys() once');
+  assert.ok(rulesSrc.includes("!changed.hasAny(['startOtp', 'completionOtp'])"), 'Non-demo bookings must block client OTP writes');
   assert.ok(rulesSrc.includes("'ESTIMATE_APPROVED'"), 'Pro updates must block self-approving ESTIMATE_APPROVED');
 
   console.log('PASS [14] Root-level OTP adapter honesty, assignedProId/idempotency/concurrency, AI/media/CORS/redirect & complaint/OTP rule invariants');

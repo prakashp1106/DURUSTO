@@ -560,9 +560,36 @@ async function main() {
     await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_1'), {
       completionOtp: '9999', updatedAt: serverTimestamp(),
     }));
-    // Customer cannot mark pro execution statuses (e.g. PROVIDER_ARRIVED)
-    await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_1'), {
+    // Customer cannot mark pro execution statuses (test actual transitions, not a no-op write on already PROVIDER_ARRIVED req_1)
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'serviceRequests', 'req_confirmed_guard'), {
+        id: 'req_confirmed_guard', repairId: 'REP-CG-1', userId: 'user_a', userName: 'User A',
+        assignedProId: 'pro_1', assignedProName: 'Pro One', categoryId: 'plumbing',
+        problemText: 'Valve replacement', status: 'CONFIRMED',
+        agreementVersion: 1, userAgreedVersion: 1, proAgreedVersion: 1,
+        invitedProIds: ['pro_1'], createdAt: new Date(), updatedAt: new Date(),
+      });
+    });
+    // Unauthorized customer transition CONFIRMED -> PROVIDER_ARRIVED MUST fail
+    await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_confirmed_guard'), {
       status: 'PROVIDER_ARRIVED', updatedAt: serverTimestamp(),
+    }));
+    // Unauthorized customer transitions from PROVIDER_ARRIVED (req_1) -> START_OTP_VERIFIED / BEFORE_EVIDENCE_PENDING MUST fail
+    await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_1'), {
+      status: 'START_OTP_VERIFIED', updatedAt: serverTimestamp(),
+    }));
+    await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_1'), {
+      status: 'BEFORE_EVIDENCE_PENDING', updatedAt: serverTimestamp(),
+    }));
+    // Legitimate counterpart: assigned pro CAN transition CONFIRMED -> PROVIDER_ARRIVED
+    await assertSucceeds(updateDoc(doc(pro1, 'serviceRequests', 'req_confirmed_guard'), {
+      status: 'PROVIDER_ARRIVED', updatedAt: serverTimestamp(),
+    }));
+    // Unauthenticated client cannot read or update protected bookings
+    const unauth = testEnv.unauthenticatedContext().firestore();
+    await assertFails(getDoc(doc(unauth, 'serviceRequests', 'req_1')));
+    await assertFails(updateDoc(doc(unauth, 'serviceRequests', 'req_1'), {
+      status: 'CANCELLED', updatedAt: serverTimestamp(),
     }));
     // Assigned pro cannot self-approve ESTIMATE_APPROVED
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
@@ -580,7 +607,7 @@ async function main() {
     await assertSucceeds(updateDoc(doc(userA, 'serviceRequests', 'req_est'), {
       status: 'ESTIMATE_APPROVED', updatedAt: serverTimestamp(),
     }));
-    console.log('PASS [15] Complaint forgery, live OTP writes, pre-filled sensitive fields & role-split transitions blocked');
+    console.log('PASS [15] Complaint forgery, live OTP writes, pre-filled sensitive fields, unauth access & role-split transitions blocked');
 
     // 16. Mission 01 closures: isDemo create spoof, evidence bounds, terminal-status write locks, complaint null bypass, photoUrl & repairCard bounds
     await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_demo_spoof'), {
