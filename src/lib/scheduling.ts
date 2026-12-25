@@ -14,11 +14,56 @@
  */
 import type {
   BlockedTimePeriod,
+  BookingStatus,
   ProviderAvailabilitySchedule,
   SlotProposalRecord,
   TimeSlotWindow,
   WeekdayShort,
 } from '../types';
+
+/**
+ * Explicit server & UI allowlist of booking statuses eligible for appointment slot negotiation.
+ * Execution, post-execution, disputed, reopened, terminal, and unassigned statuses are excluded.
+ */
+export const SCHEDULING_ELIGIBLE_STATUSES: ReadonlySet<BookingStatus> = new Set([
+  'PROVISIONALLY_ACCEPTED',
+  'SLOT_NEGOTIATION',
+  'MUTUAL_SLOT_ACCEPTED',
+  'AGREEMENT_CONFIRMATION',
+  'CHAT_OPEN',
+  'MUTUAL_AGREEMENT_PENDING',
+  'CONFIRMED',
+]);
+
+/**
+ * Statuses that may hold an active server-side providerSlotLocks document.
+ * Matches `isConfirmedStatus()` in firestore.rules.
+ */
+export const LOCK_HOLDING_STATUSES: ReadonlySet<BookingStatus> = new Set([
+  'CONFIRMED',
+  'PROVIDER_ARRIVED',
+  'START_OTP_VERIFIED',
+  'BEFORE_EVIDENCE_PENDING',
+  'INSPECTION',
+  'ESTIMATE_PENDING',
+  'ESTIMATE_APPROVED',
+  'IN_PROGRESS',
+  'AFTER_EVIDENCE_PENDING',
+  'COMPLETION_PENDING',
+  'COMPLETED_PROVIDER_REPORTED',
+  'USER_CONFIRMED_RESOLVED',
+  'PARTIALLY_RESOLVED',
+  'DISPUTED',
+  'REOPENED',
+]);
+
+export function isSchedulingEligibleStatus(status: BookingStatus): boolean {
+  return SCHEDULING_ELIGIBLE_STATUSES.has(status);
+}
+
+export function isLockHoldingStatus(status: BookingStatus): boolean {
+  return LOCK_HOLDING_STATUSES.has(status);
+}
 
 export const DEFAULT_APP_TIMEZONE = 'Asia/Kolkata';
 export const SLOT_MIN_START_HOUR = 6; // 06:00
