@@ -30,7 +30,6 @@ import {
   respondSlotProposalApi,
   respondToComplaintFs,
   savePrivateAddressFs,
-  saveProviderAvailabilityFs,
   saveRepairCardFs,
   sendChatMessageFs,
   submitProVerificationDocFs,
@@ -47,6 +46,7 @@ import {
   subscribeRequestSubcollections,
   subscribeUserRequests,
   transitionBookingTx,
+  updateProviderAvailabilityApi,
   updateProProfileFs,
   updateUserProfileFs,
 } from '../lib/firestoreService';
@@ -208,7 +208,11 @@ interface DurustoContextValue {
     expectedAgreementVersion: number,
     byRole: 'USER' | 'SERVICE_PROFESSIONAL'
   ) => Promise<{ ok: boolean; message?: string }>;
-  proposeAgreement: (requestId: string, terms: AgreementTermsInput, byRole: 'USER' | 'SERVICE_PROFESSIONAL') => void;
+  proposeAgreement: (
+    requestId: string,
+    terms: AgreementTermsInput,
+    byRole: 'USER' | 'SERVICE_PROFESSIONAL'
+  ) => Promise<{ ok: boolean; message?: string }>;
   confirmAgreementVersion: (requestId: string, version: number, byRole: 'USER' | 'SERVICE_PROFESSIONAL') => void;
   savePrivateAddress: (
     requestId: string,
@@ -646,7 +650,15 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
       liveUserReqs.find((r) => r.id === activeRequestId) ??
       liveAssignedReqs.find((r) => r.id === activeRequestId) ??
       liveInvitedReqs.find((r) => r.id === activeRequestId);
-    if (!req) return;
+    if (!req) {
+      setSubPrivateAddr((prev) => {
+        if (!(activeRequestId in prev)) return prev;
+        const next = { ...prev };
+        delete next[activeRequestId];
+        return next;
+      });
+      return;
+    }
 
     const isOwner = req.userId === firebaseUser.uid;
     const isAssigned = req.assignedProId === firebaseUser.uid;
@@ -1092,15 +1104,28 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setProviderAvailabilityMap((prev) => ({ ...prev, [schedule.proId]: schedule }));
     if (isLive && firebaseUser) {
       try {
-        await saveProviderAvailabilityFs(schedule);
-        appendAudit(
-          firebaseUser.uid,
-          activeRole || 'SERVICE_PROFESSIONAL',
-          'PROVIDER_AVAILABILITY_UPDATED',
-          'AVAILABILITY',
-          schedule.proId,
-          `Updated working schedule (${schedule.timezone}, ${schedule.startHour}:00–${schedule.endHour}:00).`
-        );
+        const res = await updateProviderAvailabilityApi({
+          proId: schedule.proId,
+          timezone: schedule.timezone,
+          workingDays: schedule.workingDays,
+          startHour: schedule.startHour,
+          endHour: schedule.endHour,
+          blockedDates: schedule.blockedDates,
+          blockedPeriods: schedule.blockedPeriods,
+        });
+        if (!res.ok) {
+          setProviderAvailabilityMap((prev) => {
+            const next = { ...prev };
+            if (previousSchedule) next[schedule.proId] = previousSchedule;
+            else delete next[schedule.proId];
+            return next;
+          });
+          const msg = res.message || `Could not save availability (HTTP ${res.status}).`;
+          setDbError(msg);
+          return { ok: false, message: msg };
+        }
+        const saved = res.data?.schedule || schedule;
+        setProviderAvailabilityMap((prev) => ({ ...prev, [saved.proId]: saved }));
         return { ok: true, message: 'Availability schedule saved.' };
       } catch (err) {
         // Roll back optimistic state so the UI never displays an unsaved schedule as saved.
@@ -1808,11 +1833,25 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return { ok: true, message: 'Appointment confirmed! Exact address access is now unlocked.' };
   };
 
-  const proposeAgreement = (requestId: string, terms: AgreementTermsInput, byRole: 'USER' | 'SERVICE_PROFESSIONAL') => {
+  const proposeAgreement = async (
+    requestId: string,
+    terms: AgreementTermsInput,
+    byRole: 'USER' | 'SERVICE_PROFESSIONAL'
+  ): Promise<{ ok: boolean; message?: string }> => {
     if (isLive && firebaseUser) {
       const actorName = byRole === 'USER' ? currentUserProfile?.displayName || 'Customer' : currentProProfile?.displayName || 'Professional';
-      proposeAgreementTx(requestId, firebaseUser.uid, actorName, byRole, terms).catch(reportDbError);
-      return;
+      try {
+        await proposeAgreementTx(requestId, firebaseUser.uid, actorName, byRole, terms);
+        return { ok: true, message: 'Agreement updated to a new version. Both parties must reconfirm before confirmation.' };
+      } catch (err) {
+        const msg = extractErrorMessage(err);
+        reportDbError(err);
+        return { ok: false, message: msg || 'Could not update agreement terms.' };
+      }
+    }
+    const existingReq = sandboxRequests.find((r) => r.id === requestId);
+    if (existingReq?.status === 'CONFIRMED') {
+      return { ok: false, message: 'Propose an alternate slot or cancel before changing terms on a confirmed booking.' };
     }
     const now = nowIso();
     setSandboxRequests((prev) =>
@@ -1867,6 +1906,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
         };
       })
     );
+    return { ok: true, message: 'Agreement updated to a new version. Both parties must reconfirm before confirmation.' };
   };
 
   const confirmAgreementVersion = (requestId: string, version: number, byRole: 'USER' | 'SERVICE_PROFESSIONAL') => {
@@ -1934,8 +1974,17 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     addr: NonNullable<ServiceRequestRecord['privateAddress']>
   ) => {
     if (isLive && firebaseUser) {
+      const previousAddr = subPrivateAddr[requestId];
       setSubPrivateAddr((prev) => ({ ...prev, [requestId]: addr }));
-      savePrivateAddressFs(requestId, addr).catch(reportDbError);
+      savePrivateAddressFs(requestId, addr).catch((err) => {
+        setSubPrivateAddr((prev) => {
+          const next = { ...prev };
+          if (previousAddr) next[requestId] = previousAddr;
+          else delete next[requestId];
+          return next;
+        });
+        reportDbError(err);
+      });
       return;
     }
     setSandboxRequests((prev) => prev.map((r) => (r.id === requestId ? { ...r, privateAddress: addr, updatedAt: nowIso() } : r)));
