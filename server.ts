@@ -1833,6 +1833,14 @@ app.post(
     if (!SCHED_ID_RE.test(req.params.requestId)) {
       return res.status(400).json({ code: 'INVALID_REQUEST_ID', error: 'Invalid booking request identifier.' });
     }
+    const actorRole = await resolveActorRole(req);
+    if (actorRole !== 'SERVICE_PROFESSIONAL') {
+      return res.status(403).json({
+        ok: false,
+        code: 'SERVICE_PROFESSIONAL_REQUIRED',
+        message: 'Only registered service professionals can accept booking requests.',
+      });
+    }
     const result = await acceptRequestProvisionally({
       actorUid: req.auth!.uid,
       requestId: req.params.requestId,

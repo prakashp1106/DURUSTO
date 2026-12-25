@@ -980,7 +980,9 @@ function testAutonomousAuditRemediations() {
   assert.ok(mapplsSrc.includes('isSafeExternalUrl(s.imageUrl, ALLOWED_MAPPLS_HOSTS)'));
   const fsSvcSrc = fs.readFileSync(path.resolve('src/lib/firestoreService.ts'), 'utf8');
   assert.ok(fsSvcSrc.includes('withdrawnAt: toIso(data.withdrawnAt)'));
-  assert.ok(fsSvcSrc.includes("['Temporarily Suspended', 'Deactivated', 'Verification Rejected'].includes(proStatus)"));
+  assert.ok(!fsSvcSrc.includes('export async function acceptInvitationTx'), 'Legacy client acceptInvitationTx must stay removed');
+  const schedSrc = fs.readFileSync(path.resolve('server/scheduling.ts'), 'utf8');
+  assert.ok(schedSrc.includes('RESTRICTED_PRO_STATUSES.has(pro.verificationStatus)'));
 
   console.log('PASS [13] PHONE_VERIFY OTP lockout wiring, rule anti-spoof invariants & URL/consent/eligibility regressions');
 }

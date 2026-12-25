@@ -256,7 +256,32 @@ service cloud.firestore {
     }
 
     function isValidDateString(val) {
-      return val is string && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+      return val is string
+        && val.matches('^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$')
+        && !val.matches('^\\d{4}-(04|06|09|11)-31$')
+        && !val.matches('^\\d{4}-02-3[01]$');
+    }
+
+    function isOneHourSlotPair(startTime, endTime) {
+      return startTime is string
+        && endTime is string
+        && [startTime, endTime] in [
+          ['06:00', '07:00'],
+          ['07:00', '08:00'],
+          ['08:00', '09:00'],
+          ['09:00', '10:00'],
+          ['10:00', '11:00'],
+          ['11:00', '12:00'],
+          ['12:00', '13:00'],
+          ['13:00', '14:00'],
+          ['14:00', '15:00'],
+          ['15:00', '16:00'],
+          ['16:00', '17:00'],
+          ['17:00', '18:00'],
+          ['18:00', '19:00'],
+          ['19:00', '20:00'],
+          ['20:00', '21:00']
+        ];
     }
 
     function isValidTimeZoneString(val) {
@@ -276,9 +301,7 @@ service cloud.firestore {
         && slot.keys().hasAll(['date', 'startTime', 'endTime', 'timezone', 'startUtc', 'endUtc'])
         && slot.keys().hasOnly(['date', 'startTime', 'endTime', 'timezone', 'startUtc', 'endUtc'])
         && isValidDateString(slot.date)
-        && slot.startTime is string && slot.startTime.matches('^(0[6-9]|1\\d|20):00$')
-        && slot.endTime is string && slot.endTime.matches('^(0[7-9]|1\\d|2[01]):00$')
-        && slot.endTime > slot.startTime
+        && isOneHourSlotPair(slot.startTime, slot.endTime)
         && isValidTimeZoneString(slot.timezone)
         && isValidUtcIsoString(slot.startUtc)
         && isValidUtcIsoString(slot.endUtc)
@@ -296,9 +319,7 @@ service cloud.firestore {
           'version', 'proposalId', 'status', 'userConfirmedVersion', 'proConfirmedVersion', 'confirmedAt'
         ])
         && isValidDateString(slot.date)
-        && slot.startTime is string && slot.startTime.matches('^(0[6-9]|1\\d|20):00$')
-        && slot.endTime is string && slot.endTime.matches('^(0[7-9]|1\\d|2[01]):00$')
-        && slot.endTime > slot.startTime
+        && isOneHourSlotPair(slot.startTime, slot.endTime)
         && isValidTimeZoneString(slot.timezone)
         && isValidUtcIsoString(slot.startUtc)
         && isValidUtcIsoString(slot.endUtc)
@@ -346,6 +367,8 @@ service cloud.firestore {
       return (reqData.status == resData.status || !isCustomerBlockedStatus(reqData.status))
         // Strictly server-authoritative (Admin SDK only): clients may never transition to CONFIRMED or MUTUAL_SLOT_ACCEPTED.
         && (reqData.status == resData.status || !(reqData.status in ['CONFIRMED', 'MUTUAL_SLOT_ACCEPTED']))
+        // Lock-holding bookings must be cancelled via server POST /api/scheduling/requests/:id/cancel so slot locks are released atomically.
+        && !(isConfirmedStatus(resData.status) && reqData.status == 'CANCELLED')
         && changed.hasOnly([
           'status', 'visitCharge', 'initialEstimate', 'agreementVersion', 'userAgreedVersion',
           'proAgreedVersion', 'approvedEstimate', 'additionalWork', 'customerConfirmedPaid',
@@ -389,6 +412,8 @@ service cloud.firestore {
       return !(reqData.status in ['USER_CONFIRMED_RESOLVED', 'PARTIALLY_RESOLVED', 'ESTIMATE_APPROVED'])
         // Strictly server-authoritative (Admin SDK only): clients may never transition to CONFIRMED or MUTUAL_SLOT_ACCEPTED.
         && (reqData.status == resData.status || !(reqData.status in ['CONFIRMED', 'MUTUAL_SLOT_ACCEPTED']))
+        // Lock-holding bookings must be cancelled via server POST /api/scheduling/requests/:id/cancel so slot locks are released atomically.
+        && !(isConfirmedStatus(resData.status) && reqData.status == 'CANCELLED')
         && changed.hasOnly([
           'status', 'visitCharge', 'initialEstimate', 'additionalWork', 'finalReportedPrice',
           'agreementVersion', 'userAgreedVersion', 'proAgreedVersion',
@@ -812,6 +837,7 @@ service cloud.firestore {
           isValidNonAdminRequestUpdate(requestId, request.resource.data, resource.data) ||
           (isAdminVerified()
             && (resource.data.status == request.resource.data.status || request.resource.data.status != 'CONFIRMED')
+            && !(isConfirmedStatus(resource.data.status) && request.resource.data.status == 'CANCELLED')
             && isValidServiceRequest(request.resource.data, requestId))
         );
       allow delete: if isAdmin();
@@ -1194,7 +1220,7 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // Provider availability schedules (owner pro with valid registration or admin write; scoped list)
+    // Provider availability schedules (reads scoped; all writes strictly server-authoritative via PUT /api/scheduling/availability)
     match /providerAvailability/{proId} {
       allow get: if isValidId(proId) && isSignedIn() && (
         isOwner(proId) ||
@@ -1202,18 +1228,7 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/professionals/$(proId))
       );
       allow list: if isAdmin() || (isSignedIn() && existing().proId == request.auth.uid);
-      allow create, update: if isValidId(proId) && isEmailVerified()
-        && (
-          isAdmin() ||
-          (isOwner(proId)
-            && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'SERVICE_PROFESSIONAL'
-            && exists(/databases/$(database)/documents/professionals/$(proId))
-            && !(get(/databases/$(database)/documents/professionals/$(proId)).data.verificationStatus in ['Deactivated', 'Verification Rejected']))
-        )
-        && isValidProviderAvailability(incoming(), proId)
-        && isServerTimestamp(incoming().updatedAt);
-      allow delete: if isAdmin();
+      allow create, update, delete: if false;
     }
 
     // Strictly server-only atomic slot locks preventing double-booking (Admin SDK only)

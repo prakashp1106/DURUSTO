@@ -20,15 +20,17 @@ import {
   formatSlotSummary,
   getDefaultAppointmentDate,
   HOURLY_SLOTS,
+  isSchedulingEligibleStatus,
 } from '../lib/scheduling';
 import { getCategoryName } from '../data/categories';
 import { formatDistanceKm, formatDurationMinutes, haversineAerialKm, isValidLatLng } from '../lib/geo';
 import { mapplsApi, type MapplsPlaceSuggestion, type MapplsRouteResult } from '../lib/mapplsClient';
 import { authorizedFetch } from '../lib/apiClient';
+import { fetchProviderAvailabilityApi } from '../lib/firestoreService';
 import { LocationPicker, type LocationPickerValue } from './LocationPicker';
 import { MapplsMapCanvas, type MapMarkerItem } from './MapplsMapCanvas';
 import { SlotPickerCard } from './SlotPickerCard';
-import type { ServiceRequestRecord } from '../types';
+import type { ProviderAvailabilitySchedule, ServiceRequestRecord } from '../types';
 
 interface BookingWorkspaceProps {
   request: ServiceRequestRecord;
@@ -81,11 +83,48 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
   const [slotStartTime, setSlotStartTime] = useState(() => request.scheduledSlot?.startTime || request.requestedSlot?.startTime || '10:00');
   const [slotNote, setSlotNote] = useState('');
   const [slotBusy, setSlotBusy] = useState(false);
+  const [liveProSchedule, setLiveProSchedule] = useState<ProviderAvailabilitySchedule | null>(null);
+  const [liveBookedSlots, setLiveBookedSlots] = useState<Array<{ startUtc: string; endUtc: string; requestId: string; status: 'LOCKED' }>>([]);
+  const [liveAvailWarning, setLiveAvailWarning] = useState('');
 
   // Keep active request subcollections (messages, agreements, invitations, evidence, private address) synced
   useEffect(() => {
     setActiveRequestId(request.id);
   }, [request.id, setActiveRequestId]);
+
+  useEffect(() => {
+    if (!slotPickerOpen || request.isDemo || !request.assignedProId) {
+      setLiveAvailWarning('');
+      return;
+    }
+    let cancelled = false;
+    setLiveAvailWarning('');
+    fetchProviderAvailabilityApi(request.assignedProId, slotDate)
+      .then((res) => {
+        if (cancelled) return;
+        if (res.ok && res.data) {
+          setLiveProSchedule(res.data.schedule);
+          setLiveBookedSlots(
+            res.data.bookedSlots.map((b, idx) => ({
+              requestId: `busy_${idx}`,
+              startUtc: b.startUtc,
+              endUtc: b.endUtc,
+              status: 'LOCKED' as const,
+            }))
+          );
+        } else {
+          setLiveAvailWarning(res.message || 'Live busy slots could not be loaded right now; final confirmation is still checked on the server.');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLiveAvailWarning('Live busy slots could not be loaded right now; final confirmation is still checked on the server.');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [slotPickerOpen, request.isDemo, request.assignedProId, slotDate]);
 
   // Negotiation form
   const latestAgreement = request.agreements[0];
@@ -454,9 +493,11 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
     setChatInput('');
   };
 
-  const handleProposeTerms = (e: React.FormEvent) => {
+  const handleProposeTerms = async (e: React.FormEvent) => {
     e.preventDefault();
-    proposeAgreement(
+    setErrorMsg('');
+    setFeedbackMsg('');
+    const res = await proposeAgreement(
       request.id,
       {
         visitCharge: Math.max(0, Number(termVisit) || 0),
@@ -470,8 +511,12 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
       },
       viewerRole
     );
-    setEditTermsOpen(false);
-    setFeedbackMsg('Agreement updated to a new version. Both parties must reconfirm before confirmation.');
+    if (res.ok) {
+      setEditTermsOpen(false);
+      setFeedbackMsg(res.message || 'Agreement updated to a new version. Both parties must reconfirm before confirmation.');
+    } else {
+      setErrorMsg(res.message || 'Could not update agreement terms.');
+    }
   };
 
   const handleEvidenceFile = async (stage: 'BEFORE' | 'AFTER', file: File) => {
@@ -768,15 +813,20 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
       {/* Step 3-4: Appointment Scheduling, Private Chat & Versioned Mutual Agreement */}
       {request.assignedProId && (() => {
         const assignedPro = professionals.find((p) => p.uid === request.assignedProId);
-        const proSchedule = providerAvailabilityMap[request.assignedProId] || null;
-        const confirmedOtherLocks = allRequests
-          .filter((other) => other.id !== request.id && other.assignedProId === request.assignedProId && other.scheduledSlot?.status === 'CONFIRMED')
-          .map((other) => ({
-            requestId: other.id,
-            startUtc: other.scheduledSlot!.startUtc,
-            endUtc: other.scheduledSlot!.endUtc,
-            status: 'LOCKED' as const,
-          }));
+        const proSchedule =
+          (!request.isDemo && liveProSchedule?.proId === request.assignedProId ? liveProSchedule : null) ||
+          providerAvailabilityMap[request.assignedProId] ||
+          null;
+        const confirmedOtherLocks = request.isDemo
+          ? allRequests
+              .filter((other) => other.id !== request.id && other.assignedProId === request.assignedProId && other.scheduledSlot?.status === 'CONFIRMED')
+              .map((other) => ({
+                requestId: other.id,
+                startUtc: other.scheduledSlot!.startUtc,
+                endUtc: other.scheduledSlot!.endUtc,
+                status: 'LOCKED' as const,
+              }))
+          : liveBookedSlots;
         const latestProposal = (request.slotProposals || [])[0];
         const scheduledSlot = request.scheduledSlot;
         const agreementMutuallyConfirmed =
@@ -792,11 +842,13 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
           request.status !== 'CLOSED' &&
           request.status !== 'CANCELLED';
         const isTerminalBooking = request.status === 'CLOSED' || request.status === 'CANCELLED';
+        const canModifySlots = isSchedulingEligibleStatus(request.status);
         const canRespondToProposal = (prop: { version: number; status: string; proposedByRole: string }) =>
           prop.status === 'PENDING' &&
           prop.version === (request.slotProposalVersion || prop.version) &&
           prop.proposedByRole !== viewerRole &&
-          !isTerminalBooking;
+          canModifySlots &&
+          request.status !== 'CONFIRMED';
 
         const handleSendSlotProposal = async () => {
           const def = HOURLY_SLOTS.find((s) => s.startTime === slotStartTime);
@@ -863,7 +915,7 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
                   Both customer and professional must accept the same 1-hour slot and agreement version before address access unlocks.
                 </p>
               </div>
-              {!isTerminalBooking && (
+              {canModifySlots && (
                 <button
                   type="button"
                   onClick={() => setSlotPickerOpen((v) => !v)}
@@ -962,8 +1014,13 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
               </div>
             )}
 
-            {slotPickerOpen && (
+            {slotPickerOpen && canModifySlots && (
               <div className="space-y-3 pt-1">
+                {liveAvailWarning && (
+                  <p className="rounded-xl bg-[var(--amber-soft)] px-3.5 py-2 text-xs text-[var(--amber-ink)]">
+                    {liveAvailWarning}
+                  </p>
+                )}
                 <SlotPickerCard
                   title="Propose a 1-hour appointment slot"
                   subtitle="Any change to date or time creates a new version and resets prior confirmations."

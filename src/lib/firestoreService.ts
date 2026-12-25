@@ -692,95 +692,6 @@ export async function createAndDispatchRequestFs(params: {
   }
 }
 
-/**
- * Concurrency-safe first-eligible-provider provisional acceptance using a Firestore transaction.
- * Atomically checks eligibility, prevents double assignment, proposes agreement v1,
- * and marks all competing PENDING invitations CLOSED_OTHER_ACCEPTED.
- */
-export async function acceptInvitationTx(
-  requestId: string,
-  proId: string,
-  proName: string,
-  expectedArrivalMin: number,
-  proVisitCharge: number
-): Promise<{ ok: boolean; reason?: string }> {
-  const reqRef = doc(db, 'serviceRequests', requestId);
-  const myInvRef = doc(db, 'serviceRequests', requestId, 'invitations', proId);
-  const proRef = doc(db, 'professionals', proId);
-
-  try {
-    await runTransaction(db, async (tx) => {
-      const [reqSnap, invSnap, proSnap] = await Promise.all([tx.get(reqRef), tx.get(myInvRef), tx.get(proRef)]);
-      if (!reqSnap.exists()) throw new Error('REQUEST_NOT_FOUND');
-      if (!proSnap.exists() || proSnap.data().isEligible !== true) throw new Error('PRO_NOT_ELIGIBLE');
-      const proStatus = String(proSnap.data().verificationStatus || '');
-      if (['Temporarily Suspended', 'Deactivated', 'Verification Rejected'].includes(proStatus)) {
-        throw new Error('PRO_NOT_ELIGIBLE');
-      }
-      if (!invSnap.exists() || invSnap.data().status !== 'PENDING') throw new Error('INVITATION_CLOSED');
-
-      const data = reqSnap.data();
-      if (data.assignedProId !== null && data.assignedProId !== undefined) throw new Error('ALREADY_ASSIGNED');
-      if (data.status !== 'SENT_TO_PROVIDERS') throw new Error('INVALID_STATE');
-
-      const nowIso = new Date().toISOString();
-      const prevTimeline = Array.isArray(data.timeline) ? data.timeline : [];
-
-      tx.update(reqRef, {
-        assignedProId: proId,
-        assignedProName: proName,
-        visitCharge: proVisitCharge,
-        status: 'MUTUAL_AGREEMENT_PENDING',
-        agreementVersion: 1,
-        proAgreedVersion: 1,
-        userAgreedVersion: 0,
-        timeline: [
-          ...prevTimeline,
-          { at: nowIso, actor: proName, label: 'Provisionally accepted (atomic reservation)', status: 'PROVISIONALLY_ACCEPTED' },
-          { at: nowIso, actor: proName, label: 'Proposed agreement v1 — pending customer confirmation', status: 'MUTUAL_AGREEMENT_PENDING' },
-        ],
-        updatedAt: serverTimestamp(),
-      });
-
-      tx.update(myInvRef, {
-        status: 'ACCEPTED',
-        respondedAt: nowIso,
-        updatedAt: serverTimestamp(),
-      });
-
-      const agrRef = doc(db, 'serviceRequests', requestId, 'agreements', 'v1');
-      tx.set(agrRef, {
-        version: 1,
-        proposedBy: proId,
-        proposedByRole: 'SERVICE_PROFESSIONAL',
-        visitCharge: proVisitCharge,
-        inspectionTerms: 'Visit charge covers on-site inspection and diagnosis. Repair work begins only after estimate approval.',
-        initialEstimate: 0,
-        expectedArrival: `Approx. ${expectedArrivalMin} mins after mutual confirmation`,
-        materialPartsTerms: 'Parts billed transparently with prior approval.',
-        additionalRequirements: 'Ensure safe access to service area.',
-        additionalConditions: 'Exact address is released only after both parties confirm this version.',
-        notes: '',
-        userConfirmed: false,
-        proConfirmed: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      // Provisional acceptance & v1 agreement proposal are recorded authoritatively in `timeline`
-      // and `agreements/v1`. Client writes with senderRole: 'SYSTEM' are rejected by firestore.rules.
-    });
-
-    return { ok: true };
-  } catch (err) {
-    const code = err instanceof Error ? err.message : String(err);
-    if (code === 'ALREADY_ASSIGNED') return { ok: false, reason: 'Another eligible professional already accepted first.' };
-    if (code === 'PRO_NOT_ELIGIBLE') return { ok: false, reason: 'Only verified, eligible professionals may accept requests.' };
-    if (code === 'INVITATION_CLOSED') return { ok: false, reason: 'This invitation is no longer open.' };
-    return { ok: false, reason: `Transaction rejected: ${code}` };
-  }
-}
-
 export async function rejectInvitationFs(requestId: string, proId: string): Promise<void> {
   try {
     await updateDoc(doc(db, 'serviceRequests', requestId, 'invitations', proId), {
@@ -1870,23 +1781,6 @@ export function subscribeProviderAvailabilityFs(
     },
     (err) => console.warn('providerAvailability listener error:', err)
   );
-}
-
-export async function saveProviderAvailabilityFs(schedule: ProviderAvailabilitySchedule): Promise<void> {
-  try {
-    await setDoc(doc(db, 'providerAvailability', schedule.proId), {
-      proId: schedule.proId,
-      timezone: schedule.timezone,
-      workingDays: schedule.workingDays.slice(0, 7),
-      startHour: Math.max(6, Math.min(20, Math.floor(schedule.startHour))),
-      endHour: Math.max(7, Math.min(21, Math.floor(schedule.endHour))),
-      blockedDates: schedule.blockedDates.slice(0, 90),
-      blockedPeriods: schedule.blockedPeriods.slice(0, 60),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `providerAvailability/${schedule.proId}`);
-  }
 }
 
 export interface SchedulingApiResponse<T = Record<string, unknown>> {

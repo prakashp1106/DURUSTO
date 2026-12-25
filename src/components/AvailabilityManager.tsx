@@ -64,7 +64,7 @@ export const AvailabilityManager: React.FC<AvailabilityManagerProps> = ({ pro, s
       endTime: periodEnd,
       reason: periodReason.trim() || undefined,
     };
-    const check = validateBlockedPeriod(candidate);
+    const check = validateBlockedPeriod(candidate, timezone);
     if (!check.valid) {
       setFeedback({ ok: false, text: check.message || 'Invalid blocked period.' });
       return;
@@ -82,6 +82,13 @@ export const AvailabilityManager: React.FC<AvailabilityManagerProps> = ({ pro, s
     if (workingDays.length === 0) {
       setFeedback({ ok: false, text: 'Select at least one working day.' });
       return;
+    }
+    for (const period of blockedPeriods) {
+      const check = validateBlockedPeriod(period, timezone);
+      if (!check.valid) {
+        setFeedback({ ok: false, text: check.message || `Invalid blocked period on ${period.date}.` });
+        return;
+      }
     }
     setSaving(true);
     setFeedback(null);

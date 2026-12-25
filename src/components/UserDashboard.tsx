@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bell,
   Camera,
@@ -34,12 +34,12 @@ import { PrivacyRightsPanel } from './PrivacyRightsPanel';
 import { HelpSupportPanel } from './HelpSupportPanel';
 import { SlotPickerCard } from './SlotPickerCard';
 import { DEFAULT_APP_TIMEZONE, getDefaultAppointmentDate, validateOneHourSlot } from '../lib/scheduling';
-import { MAX_DISPATCH_PROS } from '../lib/firestoreService';
+import { fetchProviderAvailabilityApi, MAX_DISPATCH_PROS } from '../lib/firestoreService';
 import { computeFairLocationMatchScore, formatDistanceKm, formatDurationMinutes, isValidLatLng } from '../lib/geo';
 import { mapplsApi, type MapplsDistanceEntry } from '../lib/mapplsClient';
 import { authorizedFetch, hasAiConsentOptInHint } from '../lib/apiClient';
 import { PRIVACY_NOTICE_VERSION } from '../data/complianceRegistry';
-import type { AddressLabelType, GeoCoordinates, TimeSlotWindow } from '../types';
+import type { AddressLabelType, GeoCoordinates, ProviderAvailabilitySchedule, TimeSlotWindow } from '../types';
 
 type UserTab = 'discover' | 'categories' | 'bookings' | 'cards' | 'addresses' | 'notifications' | 'profile' | 'privacy' | 'support';
 
@@ -59,6 +59,7 @@ export const UserDashboard: React.FC = () => {
     repairCards,
     complaints,
     notifications,
+    providerAvailabilityMap,
     signOut,
     updateUserProfile,
     addSavedAddress,
@@ -98,6 +99,50 @@ export const UserDashboard: React.FC = () => {
     });
     return res.valid && res.slot ? res.slot : null;
   });
+  const [livePickerSchedule, setLivePickerSchedule] = useState<ProviderAvailabilitySchedule | null>(null);
+  const [livePickerLocks, setLivePickerLocks] = useState<Array<{ startUtc: string; endUtc: string; requestId: string; status: 'LOCKED' }>>([]);
+  const [livePickerNote, setLivePickerNote] = useState('');
+
+  useEffect(() => {
+    if (isSandboxMode || selectedProIds.length === 0) {
+      setLivePickerSchedule(null);
+      setLivePickerLocks([]);
+      setLivePickerNote('');
+      return;
+    }
+    const targetProId = selectedProIds[0];
+    let cancelled = false;
+    setLivePickerNote('');
+    fetchProviderAvailabilityApi(targetProId, preferredDate)
+      .then((res) => {
+        if (cancelled) return;
+        if (res.ok && res.data) {
+          setLivePickerSchedule(res.data.schedule);
+          setLivePickerLocks(
+            res.data.bookedSlots.map((b, idx) => ({
+              requestId: `busy_${idx}`,
+              startUtc: b.startUtc,
+              endUtc: b.endUtc,
+              status: 'LOCKED' as const,
+            }))
+          );
+        } else {
+          setLivePickerSchedule(null);
+          setLivePickerLocks([]);
+          setLivePickerNote(res.message || 'Live availability preview unavailable right now; slots are re-checked on acceptance.');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLivePickerSchedule(null);
+          setLivePickerLocks([]);
+          setLivePickerNote('Live availability preview unavailable right now; slots are re-checked on acceptance.');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isSandboxMode, selectedProIds, preferredDate]);
 
   // Address form (structured Mappls-ready location)
   const [addrLabelType, setAddrLabelType] = useState<AddressLabelType>('Home');
@@ -901,14 +946,45 @@ export const UserDashboard: React.FC = () => {
                     </p>
                   )}
 
-                  {selectedProIds.length > 0 && (
+                  {selectedProIds.length > 0 && (() => {
+                    const previewProId = selectedProIds[0];
+                    const previewPro = professionals.find((p) => p.uid === previewProId);
+                    const previewSchedule = isSandboxMode
+                      ? providerAvailabilityMap[previewProId] || null
+                      : livePickerSchedule?.proId === previewProId
+                        ? livePickerSchedule
+                        : null;
+                    const previewLocks = isSandboxMode
+                      ? requests
+                          .filter((r) => r.assignedProId === previewProId && r.scheduledSlot?.status === 'CONFIRMED')
+                          .map((r) => ({
+                            requestId: r.id,
+                            startUtc: r.scheduledSlot!.startUtc,
+                            endUtc: r.scheduledSlot!.endUtc,
+                            status: 'LOCKED' as const,
+                          }))
+                      : livePickerLocks;
+                    return (
                     <div className="space-y-4">
+                      {livePickerNote && !isSandboxMode && (
+                        <p className="rounded-xl bg-[var(--amber-soft)] px-4 py-2 text-xs text-[var(--amber-ink)]">
+                          {livePickerNote}
+                        </p>
+                      )}
+                      {selectedProIds.length > 1 && (
+                        <p className="text-xs text-[var(--muted)]">
+                          Showing availability preview for {previewPro?.displayName || 'first selected professional'}. Each invited professional confirms slot availability when accepting.
+                        </p>
+                      )}
                       <SlotPickerCard
                         title="Choose preferred 1-hour appointment slot"
                         subtitle="Professionals can accept this slot or propose an alternate 1-hour window before final confirmation."
-                        timezone={DEFAULT_APP_TIMEZONE}
+                        timezone={previewSchedule?.timezone || DEFAULT_APP_TIMEZONE}
                         selectedDate={preferredDate}
                         selectedStartTime={preferredStartTime}
+                        availabilitySchedule={previewSchedule}
+                        availabilityStatus={previewPro?.availability || 'AVAILABLE'}
+                        existingLocks={previewLocks}
                         onChangeDate={setPreferredDate}
                         onChangeStartTime={setPreferredStartTime}
                         onSelectValidSlot={setPreferredSlot}
@@ -927,7 +1003,8 @@ export const UserDashboard: React.FC = () => {
                         </button>
                       </div>
                     </div>
-                  )}
+                    );
+                  })()}
                 </section>
               )}
             </div>
