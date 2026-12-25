@@ -127,21 +127,25 @@ function createInMemorySchedulingStore() {
           async saveProviderLock(lock) {
             locks.set(lock.id, structuredClone(lock));
           },
-          async releaseBookingLocks(requestId, proId) {
-            const released: string[] = [];
-            for (const [id, lock] of locks.entries()) {
-              if (lock.requestId === requestId && lock.proId === proId && lock.status === 'LOCKED') {
+          async listBookingLocks(requestId: string, proId: string) {
+            return Array.from(locks.values())
+              .filter((lock) => lock.requestId === requestId && lock.proId === proId)
+              .map((lock) => structuredClone(lock));
+          },
+          async releaseLocksByIds(lockIds: string[]) {
+            for (const id of lockIds) {
+              const lock = locks.get(id);
+              if (lock && lock.status === 'LOCKED') {
                 locks.set(id, { ...lock, status: 'RELEASED' });
-                released.push(id);
               }
             }
-            return released;
           },
-          async createAgreementIfMissing(requestId, agreement) {
+          async agreementExists(requestId: string, version: number) {
+            return agreements.has(`${requestId}:v${version}`);
+          },
+          async createAgreement(requestId, agreement) {
             const key = `${requestId}:v${agreement.version}`;
-            if (agreements.has(key)) return false;
             agreements.set(key, structuredClone(agreement) as unknown as Record<string, unknown>);
-            return true;
           },
           async appendStructuredChatMessage(requestId, msg) {
             const list = chatMessages.get(requestId) || [];
