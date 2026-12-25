@@ -813,8 +813,16 @@ async function main() {
     await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_sched', 'slotProposals', 'sp_spoof'), {
       id: 'sp_spoof', requestId: 'req_sched', status: 'ACCEPTED',
     }));
-    // providerAvailability: owner write ok; cross-pro write denied; out-of-bounds hours denied
-    await assertSucceeds(setDoc(doc(pro1, 'providerAvailability', 'pro_1'), {
+    // providerAvailability: ALL client writes denied (Admin-SDK-only via PUT /api/scheduling/availability); reads scoped
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'providerAvailability', 'pro_1'), {
+        proId: 'pro_1', timezone: 'Asia/Kolkata', workingDays: ['Mon', 'Tue', 'Wed'],
+        startHour: 9, endHour: 18, blockedDates: [], blockedPeriods: [], updatedAt: new Date(),
+      });
+    });
+    await assertSucceeds(getDoc(doc(pro1, 'providerAvailability', 'pro_1')));
+    await assertSucceeds(getDoc(doc(userA, 'providerAvailability', 'pro_1')));
+    await assertFails(setDoc(doc(pro1, 'providerAvailability', 'pro_1'), {
       proId: 'pro_1', timezone: 'Asia/Kolkata', workingDays: ['Mon', 'Tue', 'Wed'],
       startHour: 9, endHour: 18, blockedDates: [], blockedPeriods: [], updatedAt: serverTimestamp(),
     }));
@@ -822,11 +830,11 @@ async function main() {
       proId: 'pro_1', timezone: 'Asia/Kolkata', workingDays: ['Mon'],
       startHour: 9, endHour: 18, blockedDates: [], blockedPeriods: [], updatedAt: serverTimestamp(),
     }));
-    await assertFails(setDoc(doc(pro1, 'providerAvailability', 'pro_1'), {
+    await assertFails(setDoc(doc(admin, 'providerAvailability', 'pro_1'), {
       proId: 'pro_1', timezone: 'Asia/Kolkata', workingDays: ['Mon'],
-      startHour: 4, endHour: 22, blockedDates: [], blockedPeriods: [], updatedAt: serverTimestamp(),
+      startHour: 9, endHour: 18, blockedDates: [], blockedPeriods: [], updatedAt: serverTimestamp(),
     }));
-    console.log('PASS [18] Phase 2 Milestone 1 scheduling rules, slotLocks deny-all, slotProposals server-write-only & address privacy verified');
+    console.log('PASS [18] Phase 2 Milestone 1 scheduling rules, slotLocks deny-all, slotProposals & providerAvailability server-write-only & address privacy verified');
 
     // 19. Milestone 1 Remediation: Forged scheduledSlot create, SLOT_PROPOSAL message forgery & providerAvailability hardening
     // Forged scheduledSlot on create MUST fail
@@ -914,14 +922,75 @@ async function main() {
       blockedPeriods: [{ id: 'b1', date: '2026-12-28', startTime: '14:00', endTime: '13:00' }],
       updatedAt: serverTimestamp(),
     }));
-    // Valid blocked date + blocked period accepted for registered pro
-    await assertSucceeds(setDoc(doc(pro1, 'providerAvailability', 'pro_1'), {
+    // Client writes to providerAvailability are strictly forbidden even for valid schemas
+    await assertFails(setDoc(doc(pro1, 'providerAvailability', 'pro_1'), {
       proId: 'pro_1', timezone: 'Asia/Kolkata', workingDays: ['Mon', 'Tue'],
       startHour: 9, endHour: 18, blockedDates: ['2026-12-30'],
       blockedPeriods: [{ id: 'b1', date: '2026-12-28', startTime: '13:00', endTime: '14:00', reason: 'Lunch' }],
       updatedAt: serverTimestamp(),
     }));
-    console.log('PASS [19] Forged scheduledSlot/version create, SLOT_PROPOSAL message forgery & providerAvailability role/schema hardening verified');
+    console.log('PASS [19] Forged scheduledSlot/version create, SLOT_PROPOSAL message forgery & providerAvailability client-write deny verified');
+
+    // 20. P0 #2 & P1 B Remediation: Direct client CANCELLED bypass on lock-holding states & strict slot/date rules
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      for (const [id, status] of [
+        ['req_lock_conf', 'CONFIRMED'],
+        ['req_lock_arr', 'PROVIDER_ARRIVED'],
+        ['req_lock_prog', 'IN_PROGRESS'],
+        ['req_pre_conf', 'SENT_TO_PROVIDERS'],
+      ] as const) {
+        await setDoc(doc(db, 'serviceRequests', id), {
+          id, repairId: `REP-${id}`, userId: 'user_a', userName: 'User A',
+          assignedProId: status === 'SENT_TO_PROVIDERS' ? null : 'pro_1',
+          assignedProName: status === 'SENT_TO_PROVIDERS' ? null : 'Pro One',
+          categoryId: 'plumbing', problemText: 'Cancel bypass test', status,
+          agreementVersion: 1, userAgreedVersion: 1, proAgreedVersion: 1, slotProposalVersion: 1,
+          invitedProIds: ['pro_1'], createdAt: new Date(), updatedAt: new Date(),
+        });
+      }
+    });
+    // Customer, assigned pro, and admin web client CANNOT directly cancel CONFIRMED / PROVIDER_ARRIVED / IN_PROGRESS
+    await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_lock_conf'), { status: 'CANCELLED', updatedAt: serverTimestamp() }));
+    await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_lock_conf'), { status: 'CANCELLED', updatedAt: serverTimestamp() }));
+    await assertFails(updateDoc(doc(admin, 'serviceRequests', 'req_lock_conf'), { status: 'CANCELLED', updatedAt: serverTimestamp() }));
+    await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_lock_arr'), { status: 'CANCELLED', updatedAt: serverTimestamp() }));
+    await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_lock_prog'), { status: 'CANCELLED', updatedAt: serverTimestamp() }));
+    // Pre-confirmation cancellation still succeeds
+    await assertSucceeds(updateDoc(doc(userA, 'serviceRequests', 'req_pre_conf'), { status: 'CANCELLED', updatedAt: serverTimestamp() }));
+
+    // P1 B: Invalid calendar dates & multi-hour requestedSlot rejected on create
+    await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_feb30'), {
+      id: 'req_feb30', repairId: 'REP-F30', userId: 'user_a', userName: 'User A',
+      assignedProId: null, categoryId: 'plumbing', problemText: 'Feb 30',
+      status: 'SENT_TO_PROVIDERS', agreementVersion: 0, slotProposalVersion: 0,
+      requestedSlot: {
+        date: '2026-02-30', startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata',
+        startUtc: '2026-02-30T04:30:00.000Z', endUtc: '2026-02-30T05:30:00.000Z',
+      },
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_apr31'), {
+      id: 'req_apr31', repairId: 'REP-A31', userId: 'user_a', userName: 'User A',
+      assignedProId: null, categoryId: 'plumbing', problemText: 'Apr 31',
+      status: 'SENT_TO_PROVIDERS', agreementVersion: 0, slotProposalVersion: 0,
+      requestedSlot: {
+        date: '2026-04-31', startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata',
+        startUtc: '2026-04-30T04:30:00.000Z', endUtc: '2026-04-30T05:30:00.000Z',
+      },
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_2hr_slot'), {
+      id: 'req_2hr_slot', repairId: 'REP-2H', userId: 'user_a', userName: 'User A',
+      assignedProId: null, categoryId: 'plumbing', problemText: '2 hour window',
+      status: 'SENT_TO_PROVIDERS', agreementVersion: 0, slotProposalVersion: 0,
+      requestedSlot: {
+        date: '2026-12-28', startTime: '10:00', endTime: '12:00', timezone: 'Asia/Kolkata',
+        startUtc: '2026-12-28T04:30:00.000Z', endUtc: '2026-12-28T06:30:00.000Z',
+      },
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    console.log('PASS [20] P0 #2 & P1 B: Direct client CANCELLED on lock-holding states, Feb 30 / Apr 31 dates & multi-hour requestedSlot blocked');
 
     console.log('ALL FIRESTORE EMULATOR SECURITY, CONCURRENCY & AGREEMENT TESTS PASSED.');
   } finally {
