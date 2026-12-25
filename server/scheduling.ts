@@ -18,12 +18,14 @@ import { getAdminFirestore } from './authority';
 import { logSecurityEvent } from './security';
 import { canTransition } from '../src/lib/bookingStateMachine';
 import {
+  addDaysToDateString,
   buildDefaultAvailabilitySchedule,
   buildSlotLockKey,
   canAcceptSlotProposal,
   checkSlotAgainstAvailability,
   DEFAULT_APP_TIMEZONE,
   formatSlotSummary,
+  isSchedulingEligibleStatus,
   isValidCalendarDate,
   isValidTimeZone,
   SLOT_MAX_END_HOUR,
@@ -146,6 +148,22 @@ export interface SchedulingTxContext {
   listProviderLocks(proId: string, dateHint?: string): Promise<ProviderSlotLock[]>;
   saveProviderLock(lock: ProviderSlotLock): Promise<void>;
   releaseBookingLocks(requestId: string, proId: string): Promise<string[]>;
+  createAgreementIfMissing(
+    requestId: string,
+    agreement: {
+      version: number;
+      proposedBy: string;
+      proposedByRole: 'USER' | 'SERVICE_PROFESSIONAL' | 'ADMIN' | 'SYSTEM';
+      visitCharge: number;
+      inspectionTerms: string;
+      initialEstimate: number;
+      expectedArrival: string;
+      userConfirmed: boolean;
+      proConfirmed: boolean;
+      createdAt: string;
+      updatedAt: string;
+    }
+  ): Promise<boolean>;
   appendStructuredChatMessage(
     requestId: string,
     msg: {
@@ -388,29 +406,54 @@ function createFirestoreSchedulingStore(): SchedulingStore {
                 { ...proposal, updatedAt: new Date() }
               );
             },
-            async listProviderLocks(proId: string) {
-              const q = db
-                .collection('providerSlotLocks')
-                .where('proId', '==', proId)
-                .where('status', '==', 'LOCKED')
-                .limit(200);
-              const snap = await fTx.get(q);
-              return snap.docs.map((doc) => {
-                const d = doc.data() || {};
-                return {
-                  id: doc.id,
-                  proId: String(d.proId || proId),
-                  requestId: String(d.requestId || ''),
-                  repairId: String(d.repairId || ''),
-                  date: String(d.date || ''),
-                  startUtc: String(d.startUtc || ''),
-                  endUtc: String(d.endUtc || ''),
-                  timezone: String(d.timezone || DEFAULT_APP_TIMEZONE),
-                  status: (d.status as ProviderSlotLock['status']) || 'LOCKED',
-                  createdAt: toIso(d.createdAt),
-                  updatedAt: toIso(d.updatedAt),
-                };
-              });
+            async listProviderLocks(proId: string, dateHint?: string) {
+              const PAGE_SIZE = 200;
+              const MAX_PAGES = 25; // Safe upper bound: 5,000 active locks per query window
+              const locks: ProviderSlotLock[] = [];
+              const dateWindow =
+                dateHint && isValidCalendarDate(dateHint)
+                  ? [
+                      addDaysToDateString(dateHint, -1),
+                      dateHint,
+                      addDaysToDateString(dateHint, 1),
+                    ]
+                  : null;
+
+              let lastDoc: FirebaseFirestore.QueryDocumentSnapshot | null = null;
+              for (let page = 0; page < MAX_PAGES; page += 1) {
+                let q: FirebaseFirestore.Query = db
+                  .collection('providerSlotLocks')
+                  .where('proId', '==', proId)
+                  .where('status', '==', 'LOCKED');
+                if (dateWindow) {
+                  q = q.where('date', 'in', dateWindow);
+                }
+                q = q.limit(PAGE_SIZE);
+                if (lastDoc) {
+                  q = q.startAfter(lastDoc);
+                }
+                const snap = await fTx.get(q);
+                if (snap.empty) break;
+                for (const doc of snap.docs) {
+                  const d = doc.data() || {};
+                  locks.push({
+                    id: doc.id,
+                    proId: String(d.proId || proId),
+                    requestId: String(d.requestId || ''),
+                    repairId: String(d.repairId || ''),
+                    date: String(d.date || ''),
+                    startUtc: String(d.startUtc || ''),
+                    endUtc: String(d.endUtc || ''),
+                    timezone: String(d.timezone || DEFAULT_APP_TIMEZONE),
+                    status: (d.status as ProviderSlotLock['status']) || 'LOCKED',
+                    createdAt: toIso(d.createdAt),
+                    updatedAt: toIso(d.updatedAt),
+                  });
+                }
+                if (snap.docs.length < PAGE_SIZE) break;
+                lastDoc = snap.docs[snap.docs.length - 1];
+              }
+              return locks;
             },
             async saveProviderLock(lock: ProviderSlotLock) {
               fTx.set(db.collection('providerSlotLocks').doc(lock.id), {
@@ -419,23 +462,49 @@ function createFirestoreSchedulingStore(): SchedulingStore {
               });
             },
             async releaseBookingLocks(requestId: string, proId: string): Promise<string[]> {
-              const q = db
-                .collection('providerSlotLocks')
-                .where('proId', '==', proId)
-                .where('requestId', '==', requestId)
-                .where('status', '==', 'LOCKED')
-                .limit(20);
-              const snap = await fTx.get(q);
+              const PAGE_SIZE = 20;
+              const MAX_PAGES = 10;
               const released: string[] = [];
-              snap.docs.forEach((doc) => {
-                const d = doc.data() || {};
-                // Strict ownership guard: never release locks belonging to another booking or provider.
-                if (d.requestId === requestId && d.proId === proId && d.status === 'LOCKED') {
-                  fTx.update(doc.ref, { status: 'RELEASED', updatedAt: new Date() });
-                  released.push(doc.id);
+              let lastDoc: FirebaseFirestore.QueryDocumentSnapshot | null = null;
+              for (let page = 0; page < MAX_PAGES; page += 1) {
+                let q: FirebaseFirestore.Query = db
+                  .collection('providerSlotLocks')
+                  .where('proId', '==', proId)
+                  .where('requestId', '==', requestId)
+                  .where('status', '==', 'LOCKED')
+                  .limit(PAGE_SIZE);
+                if (lastDoc) {
+                  q = q.startAfter(lastDoc);
                 }
-              });
+                const snap = await fTx.get(q);
+                if (snap.empty) break;
+                snap.docs.forEach((doc) => {
+                  const d = doc.data() || {};
+                  // Strict ownership guard: never release locks belonging to another booking or provider.
+                  if (d.requestId === requestId && d.proId === proId && d.status === 'LOCKED') {
+                    fTx.update(doc.ref, { status: 'RELEASED', updatedAt: new Date() });
+                    released.push(doc.id);
+                  }
+                });
+                if (snap.docs.length < PAGE_SIZE) break;
+                lastDoc = snap.docs[snap.docs.length - 1];
+              }
               return released;
+            },
+            async createAgreementIfMissing(requestId, agreement) {
+              const ref = db
+                .collection('serviceRequests')
+                .doc(requestId)
+                .collection('agreements')
+                .doc(`v${agreement.version}`);
+              const snap = await fTx.get(ref);
+              if (snap.exists) return false;
+              fTx.set(ref, {
+                ...agreement,
+                createdAt: new Date(),
+                updatedAt: new Date(),
+              });
+              return true;
             },
             async appendStructuredChatMessage(requestId, msg) {
               fTx.set(db.collection('serviceRequests').doc(requestId).collection('messages').doc(msg.id), {
@@ -663,6 +732,14 @@ export async function acceptRequestProvisionally(input: {
           message: 'Only verified, eligible professionals can accept requests.',
         };
       }
+      if (pro.availability === 'OFFLINE') {
+        return {
+          ok: false,
+          statusCode: 409,
+          code: 'PRO_OFFLINE',
+          message: 'You are currently offline. Set your status to Available before accepting new requests.',
+        };
+      }
       if (!inv) {
         return { ok: false, statusCode: 403, code: 'INVITATION_NOT_FOUND', message: 'You were not invited to this request.' };
       }
@@ -688,7 +765,42 @@ export async function acceptRequestProvisionally(input: {
         return { ok: false, statusCode: 409, code: 'INVITATION_CLOSED', message: 'This invitation is no longer open.' };
       }
 
-      const allInvs = await tx.listInvitations(booking.id);
+      const [allInvs, existingAvail] = await Promise.all([
+        tx.listInvitations(booking.id),
+        tx.getAvailability(input.actorUid),
+      ]);
+      const requestedSlot = booking.requestedSlot;
+      let validRequestedSlot: TimeSlotWindow | null = null;
+      let skippedSlotReason: string | null = null;
+
+      if (requestedSlot) {
+        const slotValidation = validateOneHourSlot(requestedSlot, { now });
+        if (!slotValidation.valid || !slotValidation.slot) {
+          skippedSlotReason = slotValidation.message || 'Requested slot is no longer valid.';
+        } else {
+          const schedule =
+            existingAvail ||
+            buildDefaultAvailabilitySchedule({
+              proId: pro.uid,
+              workingDays: pro.workingDays,
+              workingHours: pro.workingHours,
+            });
+          const existingLocks = await tx.listProviderLocks(pro.uid, slotValidation.slot.date);
+          const availCheck = checkSlotAgainstAvailability({
+            slot: slotValidation.slot,
+            schedule,
+            availabilityStatus: pro.availability,
+            existingLocks,
+            ignoreRequestId: booking.id,
+          });
+          if (!availCheck.available) {
+            skippedSlotReason = availCheck.message || 'Requested slot is not available in provider schedule.';
+          } else {
+            validRequestedSlot = slotValidation.slot;
+          }
+        }
+      }
+
       await tx.updateInvitation(booking.id, input.actorUid, { status: 'ACCEPTED' });
       for (const other of allInvs) {
         if (other.proId !== input.actorUid && other.status === 'PENDING') {
@@ -696,7 +808,31 @@ export async function acceptRequestProvisionally(input: {
         }
       }
 
-      const hasRequestedSlot = Boolean(booking.requestedSlot);
+      // Initialize agreements/v1 safely without implicit consent from either party.
+      let agreementVersion = booking.agreementVersion || 0;
+      let userAgreedVersion = booking.userAgreedVersion || 0;
+      let proAgreedVersion = booking.proAgreedVersion || 0;
+      if (agreementVersion === 0) {
+        const createdV1 = await tx.createAgreementIfMissing(booking.id, {
+          version: 1,
+          proposedBy: input.actorUid,
+          proposedByRole: 'SERVICE_PROFESSIONAL',
+          visitCharge: pro.visitCharge,
+          inspectionTerms: 'On-site inspection required before final estimate approval.',
+          initialEstimate: booking.initialEstimate || pro.visitCharge,
+          expectedArrival: `~${pro.expectedArrivalMin} mins`,
+          userConfirmed: false,
+          proConfirmed: false,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        if (createdV1) {
+          agreementVersion = 1;
+          userAgreedVersion = 0;
+          proAgreedVersion = 0;
+        }
+      }
+
       let createdProposal: SlotProposalRecord | undefined;
       let nextVersion = booking.slotProposalVersion || 0;
       const timeline = [
@@ -710,21 +846,23 @@ export async function acceptRequestProvisionally(input: {
         {
           at: nowIso,
           actor: pro.displayName,
-          label: hasRequestedSlot
-            ? `Reviewing requested slot: ${formatSlotSummary(booking.requestedSlot)}`
-            : 'Entered appointment slot negotiation',
+          label: validRequestedSlot
+            ? `Reviewing requested slot: ${formatSlotSummary(validRequestedSlot)}`
+            : skippedSlotReason
+              ? `Entered slot negotiation — requested slot skipped (${skippedSlotReason})`
+              : 'Entered appointment slot negotiation',
           status: 'SLOT_NEGOTIATION' as BookingStatus,
         },
       ];
 
-      if (hasRequestedSlot && booking.requestedSlot) {
+      if (validRequestedSlot) {
         nextVersion += 1;
         const propId = `sp_v${nextVersion}_${crypto.randomBytes(3).toString('hex')}`;
         createdProposal = {
           id: propId,
           requestId: booking.id,
           repairId: booking.repairId,
-          ...booking.requestedSlot,
+          ...validRequestedSlot,
           proposedBy: booking.userId,
           proposedByName: booking.userName,
           proposedByRole: 'USER',
@@ -742,17 +880,17 @@ export async function acceptRequestProvisionally(input: {
           senderId: booking.userId,
           senderName: booking.userName,
           senderRole: 'USER',
-          body: `Requested appointment slot v${nextVersion}: ${formatSlotSummary(booking.requestedSlot)}`,
+          body: `Requested appointment slot v${nextVersion}: ${formatSlotSummary(validRequestedSlot)}`,
           messageType: 'SLOT_PROPOSAL',
           slotProposal: {
             proposalId: propId,
             requestId: booking.id,
-            date: booking.requestedSlot.date,
-            startTime: booking.requestedSlot.startTime,
-            endTime: booking.requestedSlot.endTime,
-            timezone: booking.requestedSlot.timezone,
-            startUtc: booking.requestedSlot.startUtc,
-            endUtc: booking.requestedSlot.endUtc,
+            date: validRequestedSlot.date,
+            startTime: validRequestedSlot.startTime,
+            endTime: validRequestedSlot.endTime,
+            timezone: validRequestedSlot.timezone,
+            startUtc: validRequestedSlot.startUtc,
+            endUtc: validRequestedSlot.endUtc,
             proposedBy: booking.userId,
             proposedByName: booking.userName,
             proposedByRole: 'USER',
@@ -769,12 +907,15 @@ export async function acceptRequestProvisionally(input: {
         assignedProName: pro.displayName,
         visitCharge: pro.visitCharge,
         status: 'SLOT_NEGOTIATION',
+        agreementVersion,
+        userAgreedVersion,
+        proAgreedVersion,
         slotProposalVersion: nextVersion,
         timeline,
-        ...(createdProposal
+        ...(createdProposal && validRequestedSlot
           ? {
               scheduledSlot: {
-                ...booking.requestedSlot!,
+                ...validRequestedSlot,
                 version: nextVersion,
                 proposalId: createdProposal.id,
                 status: 'PENDING',
@@ -897,6 +1038,14 @@ export async function createSlotProposal(input: {
       }
       if (isTerminalStatus(booking.status)) {
         return { ok: false, statusCode: 409, code: 'BOOKING_CLOSED', message: 'Cannot modify slots on a closed/cancelled booking.' };
+      }
+      if (!isSchedulingEligibleStatus(booking.status)) {
+        return {
+          ok: false,
+          statusCode: 409,
+          code: 'INVALID_BOOKING_TRANSITION',
+          message: `Appointment slots cannot be modified while booking is in status ${booking.status}.`,
+        };
       }
 
       const [pro, existingAvail, existingLocks, priorProposals] = await Promise.all([
@@ -1096,6 +1245,14 @@ export async function respondToSlotProposal(input: {
       if (!proposal) return { ok: false, statusCode: 404, code: 'PROPOSAL_NOT_FOUND', message: 'Slot proposal not found.' };
       if (isTerminalStatus(booking.status)) {
         return { ok: false, statusCode: 409, code: 'BOOKING_CLOSED', message: 'Booking is already closed or cancelled.' };
+      }
+      if (!isSchedulingEligibleStatus(booking.status) || booking.status === 'CONFIRMED') {
+        return {
+          ok: false,
+          statusCode: 409,
+          code: 'INVALID_BOOKING_TRANSITION',
+          message: `Slot proposals cannot be accepted or rejected while booking is in status ${booking.status}.`,
+        };
       }
       if (proposal.version !== input.expectedVersion) {
         return {
