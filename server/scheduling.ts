@@ -147,8 +147,10 @@ export interface SchedulingTxContext {
   saveProposal(proposal: SlotProposalRecord): Promise<void>;
   listProviderLocks(proId: string, dateHint?: string): Promise<ProviderSlotLock[]>;
   saveProviderLock(lock: ProviderSlotLock): Promise<void>;
-  releaseBookingLocks(requestId: string, proId: string): Promise<string[]>;
-  createAgreementIfMissing(
+  listBookingLocks(requestId: string, proId: string): Promise<ProviderSlotLock[]>;
+  releaseLocksByIds(lockIds: string[]): Promise<void>;
+  agreementExists(requestId: string, version: number): Promise<boolean>;
+  createAgreement(
     requestId: string,
     agreement: {
       version: number;
@@ -163,7 +165,7 @@ export interface SchedulingTxContext {
       createdAt: string;
       updatedAt: string;
     }
-  ): Promise<boolean>;
+  ): Promise<void>;
   appendStructuredChatMessage(
     requestId: string,
     msg: {
@@ -273,13 +275,15 @@ function mapBookingData(id: string, d: Record<string, unknown>): SchedulingBooki
   };
 }
 
-function createFirestoreSchedulingStore(): SchedulingStore {
+export function createFirestoreSchedulingStore(
+  getDb: () => ReturnType<typeof getAdminFirestore> = getAdminFirestore
+): SchedulingStore {
   return {
     mode: 'FIRESTORE_ADMIN',
     async runAtomic<T>(fn: (tx: SchedulingTxContext) => Promise<T>): Promise<T> {
       let db: ReturnType<typeof getAdminFirestore>;
       try {
-        db = getAdminFirestore();
+        db = getDb();
       } catch (err) {
         throw new SchedulingStoreUnavailableError(
           err instanceof Error ? err.message : 'FIRESTORE_ADMIN_NOT_INITIALIZED'
@@ -461,10 +465,10 @@ function createFirestoreSchedulingStore(): SchedulingStore {
                 updatedAt: new Date(),
               });
             },
-            async releaseBookingLocks(requestId: string, proId: string): Promise<string[]> {
+            async listBookingLocks(requestId: string, proId: string): Promise<ProviderSlotLock[]> {
               const PAGE_SIZE = 20;
               const MAX_PAGES = 10;
-              const released: string[] = [];
+              const matched: ProviderSlotLock[] = [];
               let lastDoc: FirebaseFirestore.QueryDocumentSnapshot | null = null;
               for (let page = 0; page < MAX_PAGES; page += 1) {
                 let q: FirebaseFirestore.Query = db
@@ -478,33 +482,59 @@ function createFirestoreSchedulingStore(): SchedulingStore {
                 }
                 const snap = await fTx.get(q);
                 if (snap.empty) break;
-                snap.docs.forEach((doc) => {
+                for (const doc of snap.docs) {
                   const d = doc.data() || {};
-                  // Strict ownership guard: never release locks belonging to another booking or provider.
+                  // Strict ownership guard: only include active locks owned by this exact booking & provider.
                   if (d.requestId === requestId && d.proId === proId && d.status === 'LOCKED') {
-                    fTx.update(doc.ref, { status: 'RELEASED', updatedAt: new Date() });
-                    released.push(doc.id);
+                    matched.push({
+                      id: doc.id,
+                      proId: String(d.proId),
+                      requestId: String(d.requestId),
+                      repairId: String(d.repairId || ''),
+                      date: String(d.date || ''),
+                      startUtc: String(d.startUtc || ''),
+                      endUtc: String(d.endUtc || ''),
+                      timezone: String(d.timezone || DEFAULT_APP_TIMEZONE),
+                      status: 'LOCKED',
+                      createdAt: toIso(d.createdAt),
+                      updatedAt: toIso(d.updatedAt),
+                    });
                   }
-                });
+                }
                 if (snap.docs.length < PAGE_SIZE) break;
                 lastDoc = snap.docs[snap.docs.length - 1];
               }
-              return released;
+              return matched;
             },
-            async createAgreementIfMissing(requestId, agreement) {
+            async releaseLocksByIds(lockIds: string[]): Promise<void> {
+              for (const lockId of lockIds) {
+                fTx.update(db.collection('providerSlotLocks').doc(lockId), {
+                  status: 'RELEASED',
+                  updatedAt: new Date(),
+                });
+              }
+            },
+            async agreementExists(requestId: string, version: number): Promise<boolean> {
+              const snap = await fTx.get(
+                db
+                  .collection('serviceRequests')
+                  .doc(requestId)
+                  .collection('agreements')
+                  .doc(`v${version}`)
+              );
+              return snap.exists;
+            },
+            async createAgreement(requestId, agreement): Promise<void> {
               const ref = db
                 .collection('serviceRequests')
                 .doc(requestId)
                 .collection('agreements')
                 .doc(`v${agreement.version}`);
-              const snap = await fTx.get(ref);
-              if (snap.exists) return false;
               fTx.set(ref, {
                 ...agreement,
                 createdAt: new Date(),
                 updatedAt: new Date(),
               });
-              return true;
             },
             async appendStructuredChatMessage(requestId, msg) {
               fTx.set(db.collection('serviceRequests').doc(requestId).collection('messages').doc(msg.id), {
@@ -765,9 +795,12 @@ export async function acceptRequestProvisionally(input: {
         return { ok: false, statusCode: 409, code: 'INVITATION_CLOSED', message: 'This invitation is no longer open.' };
       }
 
-      const [allInvs, existingAvail] = await Promise.all([
+      // READ PHASE — complete EVERY Firestore read before queuing ANY transaction write.
+      const needsAgreementV1Check = (booking.agreementVersion || 0) === 0;
+      const [allInvs, existingAvail, agreementV1Exists] = await Promise.all([
         tx.listInvitations(booking.id),
         tx.getAvailability(input.actorUid),
+        needsAgreementV1Check ? tx.agreementExists(booking.id, 1) : Promise.resolve(true),
       ]);
       const requestedSlot = booking.requestedSlot;
       let validRequestedSlot: TimeSlotWindow | null = null;
@@ -801,6 +834,7 @@ export async function acceptRequestProvisionally(input: {
         }
       }
 
+      // WRITE PHASE — zero Firestore reads permitted below this line.
       await tx.updateInvitation(booking.id, input.actorUid, { status: 'ACCEPTED' });
       for (const other of allInvs) {
         if (other.proId !== input.actorUid && other.status === 'PENDING') {
@@ -809,11 +843,12 @@ export async function acceptRequestProvisionally(input: {
       }
 
       // Initialize agreements/v1 safely without implicit consent from either party.
+      // Never overwrite an existing agreements/v1 record on retries or partial states.
       let agreementVersion = booking.agreementVersion || 0;
       let userAgreedVersion = booking.userAgreedVersion || 0;
       let proAgreedVersion = booking.proAgreedVersion || 0;
-      if (agreementVersion === 0) {
-        const createdV1 = await tx.createAgreementIfMissing(booking.id, {
+      if (needsAgreementV1Check && !agreementV1Exists) {
+        await tx.createAgreement(booking.id, {
           version: 1,
           proposedBy: input.actorUid,
           proposedByRole: 'SERVICE_PROFESSIONAL',
@@ -826,11 +861,9 @@ export async function acceptRequestProvisionally(input: {
           createdAt: nowIso,
           updatedAt: nowIso,
         });
-        if (createdV1) {
-          agreementVersion = 1;
-          userAgreedVersion = 0;
-          proAgreedVersion = 0;
-        }
+        agreementVersion = 1;
+        userAgreedVersion = 0;
+        proAgreedVersion = 0;
       }
 
       let createdProposal: SlotProposalRecord | undefined;
@@ -1048,11 +1081,17 @@ export async function createSlotProposal(input: {
         };
       }
 
-      const [pro, existingAvail, existingLocks, priorProposals] = await Promise.all([
+      // READ PHASE — gather any active booking locks to release BEFORE any transaction write.
+      const shouldReleaseConfirmedLocks =
+        booking.status === 'CONFIRMED' || booking.scheduledSlot?.status === 'CONFIRMED';
+      const [pro, existingAvail, existingLocks, priorProposals, bookingLocksToRelease] = await Promise.all([
         tx.getProfessional(booking.assignedProId),
         tx.getAvailability(booking.assignedProId),
         tx.listProviderLocks(booking.assignedProId, slot.date),
         tx.listProposals(booking.id),
+        shouldReleaseConfirmedLocks
+          ? tx.listBookingLocks(booking.id, booking.assignedProId)
+          : Promise.resolve([]),
       ]);
       if (!pro || !pro.isEligible || RESTRICTED_PRO_STATUSES.has(pro.verificationStatus)) {
         return { ok: false, statusCode: 409, code: 'PRO_NOT_ELIGIBLE', message: 'Assigned professional is not currently eligible.' };
@@ -1126,8 +1165,8 @@ export async function createSlotProposal(input: {
         booking.scheduledSlot?.status === 'CONFIRMED' ||
         booking.userAgreedVersion > 0 ||
         booking.proAgreedVersion > 0;
-      if (booking.scheduledSlot?.status === 'CONFIRMED') {
-        await tx.releaseBookingLocks(booking.id, booking.assignedProId);
+      if (bookingLocksToRelease.length > 0) {
+        await tx.releaseLocksByIds(bookingLocksToRelease.map((l) => l.id));
       }
 
       const patch: Partial<SchedulingBookingDoc> = {
@@ -1686,12 +1725,14 @@ export async function cancelScheduledBooking(input: {
         return { ok: false, statusCode: 409, code: 'BOOKING_CLOSED', message: 'Closed bookings cannot be cancelled.' };
       }
 
-      // Idempotent retry: safely release any leftover lock owned strictly by this booking.
+      // Idempotent retry: read leftover owned locks first, then release in write phase.
       if (booking.status === 'CANCELLED') {
-        const releasedLockIds = booking.assignedProId
-          ? await tx.releaseBookingLocks(booking.id, booking.assignedProId)
+        const residualLocks = booking.assignedProId
+          ? await tx.listBookingLocks(booking.id, booking.assignedProId)
           : [];
+        const releasedLockIds = residualLocks.map((l) => l.id);
         if (releasedLockIds.length > 0) {
+          await tx.releaseLocksByIds(releasedLockIds);
           await tx.appendAuditEvent({
             id: newAuditId(),
             actorId: input.actorUid,
@@ -1720,10 +1761,17 @@ export async function cancelScheduledBooking(input: {
         };
       }
 
-      const [invs, proposals] = await Promise.all([
+      // READ PHASE — read invitations, proposals, and owned locks BEFORE any transaction write.
+      const [invs, proposals, ownedLocks] = await Promise.all([
         tx.listInvitations(booking.id),
         tx.listProposals(booking.id),
+        booking.assignedProId
+          ? tx.listBookingLocks(booking.id, booking.assignedProId)
+          : Promise.resolve([]),
       ]);
+      const releasedLockIds = ownedLocks.map((l) => l.id);
+
+      // WRITE PHASE — zero Firestore reads permitted below this line.
       for (const inv of invs) {
         if (inv.status === 'PENDING') {
           await tx.updateInvitation(booking.id, inv.proId, { status: 'CANCELLED' });
@@ -1734,10 +1782,9 @@ export async function cancelScheduledBooking(input: {
           await tx.saveProposal({ ...p, status: 'EXPIRED', updatedAt: nowIso });
         }
       }
-
-      const releasedLockIds = booking.assignedProId
-        ? await tx.releaseBookingLocks(booking.id, booking.assignedProId)
-        : [];
+      if (releasedLockIds.length > 0) {
+        await tx.releaseLocksByIds(releasedLockIds);
+      }
 
       const patch: Partial<SchedulingBookingDoc> = {
         status: 'CANCELLED',
