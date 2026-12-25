@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Bell,
   Briefcase,
   CheckCircle2,
   ClipboardList,
@@ -14,7 +15,7 @@ import {
   User as UserIcon,
 } from 'lucide-react';
 import { useDurusto } from '../context/DurustoContext';
-import { getCategoryName } from '../data/categories';
+import { getCategoryName, SERVICE_CATEGORIES } from '../data/categories';
 import type { ProfessionalVerificationStatus, VerificationDocumentRecord } from '../types';
 import { SafeImage } from './SafeImage';
 import { BookingWorkspace } from './BookingWorkspace';
@@ -22,8 +23,10 @@ import { RepairCardView } from './RepairCardView';
 import { LocationPicker } from './LocationPicker';
 import { PrivacyRightsPanel } from './PrivacyRightsPanel';
 import { HelpSupportPanel } from './HelpSupportPanel';
+import { AvailabilityManager } from './AvailabilityManager';
+import { formatSlotSummary } from '../lib/scheduling';
 
-type ProTab = 'requests' | 'active' | 'verification' | 'profile' | 'history' | 'privacy' | 'appeals';
+type ProTab = 'requests' | 'active' | 'alerts' | 'verification' | 'profile' | 'history' | 'privacy' | 'appeals';
 
 const ALL_PRO_VERIFICATION_STATUSES: ProfessionalVerificationStatus[] = [
   'Registration Incomplete',
@@ -53,11 +56,15 @@ export const ProfessionalDashboard: React.FC = () => {
     requests,
     repairCards,
     complaints,
+    notifications,
     signOut,
     updateProProfile,
     submitProVerificationDoc,
     acceptInvitation,
     rejectInvitation,
+    markNotificationRead,
+    providerAvailabilityMap,
+    updateProviderAvailability,
   } = useDurusto();
 
   const [tab, setTab] = useState<ProTab>('requests');
@@ -73,8 +80,9 @@ export const ProfessionalDashboard: React.FC = () => {
   // Complaint preset when jumping from an active job
   const [complaintPreset, setComplaintPreset] = useState<{ requestId: string; repairId: string } | null>(null);
 
-  // Service area chip input
+  // Service area & skill chip inputs
   const [newServiceArea, setNewServiceArea] = useState('');
+  const [newSkill, setNewSkill] = useState('');
 
   const incomingRequests = useMemo(() => {
     if (!currentProProfile) return [];
@@ -96,6 +104,8 @@ export const ProfessionalDashboard: React.FC = () => {
   }, [repairCards, currentProProfile, isSandboxMode]);
 
   const myComplaints = complaints.filter((c) => !currentProProfile || c.againstProId === currentProProfile.uid);
+  const myNotifications = notifications.filter((n) => n.recipientRole === 'SERVICE_PROFESSIONAL');
+  const unreadCount = myNotifications.filter((n) => !n.read).length;
   const activeBooking = myActiveBookings.find((r) => r.id === activeRequestId) ?? myActiveBookings[0] ?? null;
 
   if (!currentProProfile) {
@@ -115,6 +125,7 @@ export const ProfessionalDashboard: React.FC = () => {
   const navItems: Array<{ id: ProTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { id: 'requests', label: `Incoming (${incomingRequests.length})`, icon: Inbox },
     { id: 'active', label: `Active Jobs (${myActiveBookings.length})`, icon: ClipboardList },
+    { id: 'alerts', label: unreadCount ? `Alerts (${unreadCount})` : 'Alerts', icon: Bell },
     { id: 'verification', label: 'Verification Centre', icon: FileCheck2 },
     { id: 'profile', label: 'Skills & Areas', icon: UserIcon },
     { id: 'history', label: 'Repair Records', icon: Briefcase },
@@ -182,10 +193,48 @@ export const ProfessionalDashboard: React.FC = () => {
       <div className="flex min-w-0 flex-1 flex-col pb-20 lg:pb-8">
         <header className="sticky top-0 z-20 flex items-center justify-between border-b border-[var(--line)] bg-[var(--surface)]/95 px-4 py-3 backdrop-blur-md lg:hidden">
           <span className="font-display text-base font-extrabold text-[var(--brand)]">DURUSTO Pro</span>
-          <button type="button" onClick={signOut} className="flex h-9 items-center gap-1 rounded-lg border border-[var(--line)] px-3 text-xs">
-            <LogOut className="h-3.5 w-3.5" /> Exit
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setTab('alerts')}
+              className="relative flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--line)]"
+              aria-label="Open alerts"
+            >
+              <Bell className="h-4 w-4" />
+              {unreadCount > 0 && (
+                <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--brand)] px-1 text-[10px] font-bold text-[var(--brand-ink)]">
+                  {unreadCount}
+                </span>
+              )}
+            </button>
+            <button type="button" onClick={signOut} className="flex h-9 items-center gap-1 rounded-lg border border-[var(--line)] px-3 text-xs">
+              <LogOut className="h-3.5 w-3.5" /> Exit
+            </button>
+          </div>
         </header>
+
+        {/* Compact mobile quick-link bar for secondary tabs */}
+        <div className="flex gap-1.5 overflow-x-auto border-b border-[var(--line)] bg-[var(--surface)] px-4 py-2 text-[11px] font-medium lg:hidden">
+          {([
+            { id: 'profile' as ProTab, label: 'Skills & Areas' },
+            { id: 'alerts' as ProTab, label: unreadCount ? `Alerts (${unreadCount})` : 'Alerts' },
+            { id: 'privacy' as ProTab, label: 'Privacy' },
+            { id: 'appeals' as ProTab, label: 'Support & Appeals' },
+          ]).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              className={`shrink-0 rounded-lg border px-2.5 py-1.5 ${
+                tab === t.id
+                  ? 'border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-ink)]'
+                  : 'border-[var(--line)] text-[var(--muted)]'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
 
         <main className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6 sm:py-8 space-y-6">
           {dbError && (
@@ -257,7 +306,12 @@ export const ProfessionalDashboard: React.FC = () => {
                           {req.repairId} · {getCategoryName(req.categoryId, lang)} · {req.subcategory}
                         </p>
                         <p className="mt-1 text-sm font-medium text-[var(--ink)]">{req.problemText}</p>
-                        <p className="mt-1 text-xs text-[var(--muted)]">Exact address hidden until mutual agreement is confirmed.</p>
+                        {req.requestedSlot && (
+                          <p className="mt-1.5 inline-flex items-center rounded-md border border-teal-500/30 bg-teal-500/10 px-2 py-0.5 text-[11px] font-medium text-teal-800 dark:text-teal-200">
+                            Requested slot: {formatSlotSummary(req.requestedSlot)}
+                          </p>
+                        )}
+                        <p className="mt-1 text-xs text-[var(--muted)]">Exact address hidden until both slot and agreement are confirmed.</p>
                       </div>
                       <span className="font-mono-data text-sm font-semibold text-[var(--ink)]">₹{currentProProfile.visitCharge} visit</span>
                     </div>
@@ -296,19 +350,91 @@ export const ProfessionalDashboard: React.FC = () => {
           {tab === 'active' && (
             <section className="space-y-4">
               <h1 className="font-display text-2xl font-bold text-[var(--ink)]">Accepted &amp; active bookings</h1>
+              {myActiveBookings.some((b) => b.scheduledSlot?.status === 'CONFIRMED') && (
+                <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-4 space-y-2">
+                  <h2 className="text-xs font-semibold uppercase tracking-wide text-emerald-800 dark:text-emerald-200">
+                    Upcoming Confirmed Appointments
+                  </h2>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {myActiveBookings
+                      .filter((b) => b.scheduledSlot?.status === 'CONFIRMED')
+                      .map((b) => (
+                        <button
+                          key={b.id}
+                          type="button"
+                          onClick={() => setActiveRequestId(b.id)}
+                          className="text-left rounded-xl border border-emerald-500/25 bg-[var(--surface)] p-3 hover:border-emerald-500 cursor-pointer"
+                        >
+                          <p className="font-mono-data text-[11px] text-[var(--muted)]">{b.repairId} · {b.subcategory}</p>
+                          <p className="mt-0.5 text-xs font-semibold text-[var(--ink)]">{formatSlotSummary(b.scheduledSlot)}</p>
+                        </button>
+                      ))}
+                  </div>
+                </div>
+              )}
               {!activeBooking ? (
                 <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-8 text-center text-sm text-[var(--muted)]">
-                  No assigned bookings yet. Accept an incoming request to open private negotiation.
+                  No assigned bookings yet. Accept an incoming request to open private slot &amp; agreement negotiation.
                 </div>
               ) : (
-                <BookingWorkspace
-                  request={activeBooking}
-                  viewerRole="SERVICE_PROFESSIONAL"
-                  onRaiseComplaint={(requestId, repairId) => {
-                    setComplaintPreset({ requestId, repairId });
-                    setTab('appeals');
-                  }}
-                />
+                <>
+                  {myActiveBookings.length > 1 && (
+                    <div className="flex flex-wrap gap-2">
+                      {myActiveBookings.map((r) => (
+                        <button
+                          key={r.id}
+                          type="button"
+                          onClick={() => setActiveRequestId(r.id)}
+                          className={`rounded-lg border px-3 py-1.5 text-xs font-mono-data cursor-pointer ${
+                            activeBooking.id === r.id
+                              ? 'border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-ink)]'
+                              : 'border-[var(--line)] bg-[var(--surface)] text-[var(--ink)]'
+                          }`}
+                        >
+                          {r.repairId}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <BookingWorkspace
+                    request={activeBooking}
+                    viewerRole="SERVICE_PROFESSIONAL"
+                    onRaiseComplaint={(requestId, repairId) => {
+                      setComplaintPreset({ requestId, repairId });
+                      setTab('appeals');
+                    }}
+                  />
+                </>
+              )}
+            </section>
+          )}
+
+          {/* ALERTS / NOTIFICATIONS */}
+          {tab === 'alerts' && (
+            <section className="space-y-4">
+              <h1 className="font-display text-2xl font-bold text-[var(--ink)]">Notifications</h1>
+              {myNotifications.length === 0 ? (
+                <p className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-6 text-center text-sm text-[var(--muted)]">
+                  No alerts yet. Invitations, agreement updates, and verification decisions appear here.
+                </p>
+              ) : (
+                myNotifications.map((n) => (
+                  <div key={n.id} className="flex items-start justify-between gap-4 rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-4 text-sm">
+                    <div>
+                      <p className={`font-semibold ${n.read ? 'text-[var(--muted)]' : 'text-[var(--ink)]'}`}>{n.title}</p>
+                      <p className="mt-1 text-xs text-[var(--muted)]">{n.body}</p>
+                    </div>
+                    {!n.read && (
+                      <button
+                        type="button"
+                        onClick={() => markNotificationRead(n.id)}
+                        className="shrink-0 text-xs font-semibold text-[var(--brand)] cursor-pointer"
+                      >
+                        Mark read
+                      </button>
+                    )}
+                  </div>
+                ))
               )}
             </section>
           )}
@@ -424,7 +550,13 @@ export const ProfessionalDashboard: React.FC = () => {
 
           {/* SKILLS & AREAS */}
           {tab === 'profile' && (
-            <section className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-6 space-y-5">
+            <div className="space-y-6">
+              <AvailabilityManager
+                pro={currentProProfile}
+                schedule={providerAvailabilityMap[currentProProfile.uid]}
+                onSave={updateProviderAvailability}
+              />
+              <section className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-6 space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <ShieldCheck className="h-5 w-5 text-[var(--brand)]" />
@@ -569,10 +701,104 @@ export const ProfessionalDashboard: React.FC = () => {
                 privacyNote="Set your public operating hub only — NEVER enter your private residential address here."
               />
 
-              <p className="text-xs text-[var(--muted)]">
-                Categories: {getCategoryName(currentProProfile.primaryCategory, lang)} · Subcategories: {currentProProfile.subcategories.join(', ')}
-              </p>
+              {/* Primary Category, Subcategories & Skills Editor */}
+              <div className="space-y-4 border-t border-[var(--line)] pt-4">
+                <label className="block text-sm">
+                  <span className="font-medium text-[var(--ink)]">Primary Service Category</span>
+                  <select
+                    value={currentProProfile.primaryCategory}
+                    onChange={(e) => {
+                      const nextCatId = e.target.value;
+                      updateProProfile({
+                        primaryCategory: nextCatId,
+                        subcategories: [],
+                      });
+                    }}
+                    className="mt-1 min-h-[42px] w-full rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm"
+                  >
+                    {SERVICE_CATEGORIES.map((cat) => (
+                      <option key={cat.id} value={cat.id}>
+                        Phase {cat.phase}: {cat.nameEn}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <div className="space-y-2">
+                  <p className="text-xs font-semibold text-[var(--ink)]">
+                    Subcategories for {getCategoryName(currentProProfile.primaryCategory, lang)}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {(SERVICE_CATEGORIES.find((c) => c.id === currentProProfile.primaryCategory)?.subcategories || []).map((sub) => {
+                      const selected = currentProProfile.subcategories.includes(sub);
+                      return (
+                        <button
+                          key={sub}
+                          type="button"
+                          onClick={() => {
+                            const next = selected
+                              ? currentProProfile.subcategories.filter((s) => s !== sub)
+                              : [...currentProProfile.subcategories, sub].slice(0, 15);
+                            updateProProfile({ subcategories: next });
+                          }}
+                          className={`min-h-[32px] rounded-lg border px-2.5 text-xs font-medium cursor-pointer ${
+                            selected
+                              ? 'border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-ink)]'
+                              : 'border-[var(--line)] text-[var(--muted)] hover:border-[var(--brand)]'
+                          }`}
+                        >
+                          {sub}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <p className="text-xs font-semibold text-[var(--ink)]">Skills ({currentProProfile.skills.length}/20)</p>
+                  <div className="flex flex-wrap gap-2">
+                    {currentProProfile.skills.map((skill) => (
+                      <span key={skill} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs text-[var(--ink)]">
+                        {skill}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateProProfile({
+                              skills: currentProProfile.skills.filter((s) => s !== skill),
+                            })
+                          }
+                          className="text-[var(--muted)] hover:text-[var(--danger)] cursor-pointer"
+                          aria-label={`Remove ${skill}`}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      value={newSkill}
+                      onChange={(e) => setNewSkill(e.target.value)}
+                      placeholder="Add skill (e.g. Concealed pipe leak detection)"
+                      className="min-h-[38px] flex-1 rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const trimmed = newSkill.trim();
+                        if (!trimmed || currentProProfile.skills.includes(trimmed) || currentProProfile.skills.length >= 20) return;
+                        updateProProfile({ skills: [...currentProProfile.skills, trimmed] });
+                        setNewSkill('');
+                      }}
+                      className="min-h-[38px] rounded-xl border border-[var(--brand)] px-4 text-xs font-semibold text-[var(--brand)] cursor-pointer"
+                    >
+                      Add skill
+                    </button>
+                  </div>
+                </div>
+              </div>
             </section>
+            </div>
           )}
 
           {/* HISTORY */}

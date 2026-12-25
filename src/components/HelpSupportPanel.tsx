@@ -237,8 +237,16 @@ export const HelpSupportPanel: React.FC<HelpSupportPanelProps> = ({
         setReplyDrafts((prev) => ({ ...prev, [cmp.id]: '' }));
         setActionFeedback((prev) => ({ ...prev, [cmp.id]: 'Response recorded in complaint timeline.' }));
         loadServerComplaints();
+      } else if (res.status === 503) {
+        setActionFeedback((prev) => ({
+          ...prev,
+          [cmp.id]: 'Complaint service is temporarily unavailable while server Admin IAM is unconfigured.',
+        }));
       } else {
-        setActionFeedback((prev) => ({ ...prev, [cmp.id]: 'Could not submit response right now.' }));
+        setActionFeedback((prev) => ({
+          ...prev,
+          [cmp.id]: `Could not submit response right now (HTTP ${res.status}).`,
+        }));
       }
       return;
     }
@@ -462,7 +470,11 @@ export const HelpSupportPanel: React.FC<HelpSupportPanelProps> = ({
           <div className="flex flex-wrap items-center gap-3 text-xs">
             <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-xl border border-[var(--line)] px-3.5 font-medium text-[var(--ink)] hover:border-[var(--brand)]">
               <Paperclip className="h-3.5 w-3.5 text-[var(--brand)]" aria-hidden="true" />
-              <span>{evidenceFileName ? `Selected: ${evidenceFileName}` : 'Attach supporting evidence (optional)'}</span>
+              <span>
+                {evidenceFileName
+                  ? `Reference selected: ${evidenceFileName}`
+                  : 'Attach evidence filename reference (not uploaded)'}
+              </span>
               <input
                 type="file"
                 accept="image/*,video/*,.pdf"
@@ -471,7 +483,7 @@ export const HelpSupportPanel: React.FC<HelpSupportPanelProps> = ({
               />
             </label>
             <span className="text-[var(--muted)]">
-              Never attach identity documents or verification codes.
+              Records filename metadata only—file bytes are not uploaded to cloud storage. Never attach identity documents or verification codes.
             </span>
           </div>
 

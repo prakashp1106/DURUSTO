@@ -221,7 +221,7 @@ export function createProductionRateLimiters() {
     aiLimiter: makeLimiter({
       scope: 'ai',
       windowMs: 15 * 60 * 1000,
-      max: 20,
+      max: (process.env.ZERO_COST_MODE || 'true').trim().toLowerCase() !== 'false' ? 5 : 20,
       message: 'Too many AI classification requests. Please wait a few minutes and try again.',
       redis,
     }),

@@ -3,23 +3,34 @@ import { onAuthStateChanged, signInWithPopup, signOut as fbSignOut, type User as
 import { auth, googleProvider, testFirestoreConnection } from '../lib/firebase';
 import { canRevealExactAddress, canTransition } from '../lib/bookingStateMachine';
 import {
-  acceptInvitationTx,
+  buildDefaultAvailabilitySchedule,
+  checkSlotAgainstAvailability,
+  formatSlotSummary,
+  validateOneHourSlot,
+} from '../lib/scheduling';
+import {
+  acceptRequestSchedulingApi,
   addEvidenceMetadataFs,
   adminUpdateComplaintFs,
   adminUpdateProVerificationFs,
   appendAuditLogFs,
+  cancelScheduledBookingApi,
   closeCompetingInvitationsFs,
   confirmAgreementTx,
+  confirmScheduledBookingApi,
   createAndDispatchRequestFs,
   createComplaintFs,
+  createSlotProposalApi,
   ensureAndHydrateAccount,
   getPrivateAddressFs,
   linkComplaintToRepairCardFs,
   markNotificationReadFs,
   proposeAgreementTx,
   rejectInvitationFs,
+  respondSlotProposalApi,
   respondToComplaintFs,
   savePrivateAddressFs,
+  saveProviderAvailabilityFs,
   saveRepairCardFs,
   sendChatMessageFs,
   submitProVerificationDocFs,
@@ -31,6 +42,7 @@ import {
   subscribeProfessionals,
   subscribeProInvitationGroup,
   subscribeProInvitedRequests,
+  subscribeProviderAvailabilityFs,
   subscribeRepairCards,
   subscribeRequestSubcollections,
   subscribeUserRequests,
@@ -59,10 +71,13 @@ import type {
   NotificationRecord,
   ProfessionalProfile,
   ProfessionalVerificationStatus,
+  ProviderAvailabilitySchedule,
   ProviderInvitation,
   RepairCardRecord,
   SavedAddress,
   ServiceRequestRecord,
+  SlotProposalRecord,
+  TimeSlotWindow,
   UserProfile,
   VerificationDocumentRecord,
 } from '../types';
@@ -158,6 +173,10 @@ interface DurustoContextValue {
   adminUpdateComplaint: (complaintId: string, status: ComplaintRecord['status'], adminNotes: string) => void;
 
   // Booking Engine actions
+  providerAvailabilityMap: Record<string, ProviderAvailabilitySchedule>;
+  updateProviderAvailability: (
+    schedule: ProviderAvailabilitySchedule
+  ) => Promise<{ ok: boolean; message?: string }>;
   createAndDispatchRequest: (payload: {
     categoryId: string;
     subcategory: string;
@@ -166,10 +185,29 @@ interface DurustoContextValue {
     aiRecommendedCategory?: string;
     discoveryMediaName?: string;
     selectedProIds: string[];
+    requestedSlot?: TimeSlotWindow;
   }) => Promise<ServiceRequestRecord | null>;
   acceptInvitation: (requestId: string, proId: string) => Promise<{ ok: boolean; reason?: string }>;
   rejectInvitation: (requestId: string, proId: string) => void;
   sendChatMessage: (requestId: string, body: string, senderRole: 'USER' | 'SERVICE_PROFESSIONAL') => void;
+  proposeSlot: (
+    requestId: string,
+    slotInput: { date: string; startTime: string; endTime: string; timezone?: string; note?: string },
+    byRole: 'USER' | 'SERVICE_PROFESSIONAL'
+  ) => Promise<{ ok: boolean; message?: string }>;
+  respondSlotProposal: (
+    requestId: string,
+    proposalId: string,
+    decision: 'ACCEPT' | 'REJECT',
+    expectedVersion: number,
+    byRole: 'USER' | 'SERVICE_PROFESSIONAL'
+  ) => Promise<{ ok: boolean; message?: string }>;
+  confirmScheduledBooking: (
+    requestId: string,
+    expectedSlotVersion: number,
+    expectedAgreementVersion: number,
+    byRole: 'USER' | 'SERVICE_PROFESSIONAL'
+  ) => Promise<{ ok: boolean; message?: string }>;
   proposeAgreement: (requestId: string, terms: AgreementTermsInput, byRole: 'USER' | 'SERVICE_PROFESSIONAL') => void;
   confirmAgreementVersion: (requestId: string, version: number, byRole: 'USER' | 'SERVICE_PROFESSIONAL') => void;
   savePrivateAddress: (
@@ -337,7 +375,19 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [subAgreements, setSubAgreements] = useState<Record<string, AgreementVersion[]>>({});
   const [subInvitations, setSubInvitations] = useState<Record<string, ProviderInvitation[]>>({});
   const [subEvidence, setSubEvidence] = useState<Record<string, EvidenceRecord[]>>({});
+  const [subSlotProposals, setSubSlotProposals] = useState<Record<string, SlotProposalRecord[]>>({});
   const [subPrivateAddr, setSubPrivateAddr] = useState<Record<string, ServiceRequestRecord['privateAddress']>>({});
+  const [providerAvailabilityMap, setProviderAvailabilityMap] = useState<Record<string, ProviderAvailabilitySchedule>>(() => {
+    const seeded: Record<string, ProviderAvailabilitySchedule> = {};
+    SAMPLE_PROFESSIONALS.forEach((p) => {
+      seeded[p.uid] = buildDefaultAvailabilitySchedule({
+        proId: p.uid,
+        workingDays: p.workingDays,
+        workingHours: p.workingHours,
+      });
+    });
+    return seeded;
+  });
 
   // Avoid duplicate competing-invitation cleanup calls
   const syncedClosedReqIds = useRef<Set<string>>(new Set());
@@ -389,6 +439,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
         agreements: subAgreements[req.id] ?? req.agreements,
         invitations: normalizedInvs,
         evidence: subEvidence[req.id] ?? req.evidence,
+        slotProposals: subSlotProposals[req.id] ?? req.slotProposals ?? [],
         privateAddress: subPrivateAddr[req.id] ?? req.privateAddress,
       };
     });
@@ -405,6 +456,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     subAgreements,
     subInvitations,
     subEvidence,
+    subSlotProposals,
     subPrivateAddr,
   ]);
 
@@ -609,8 +661,15 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
         onAgreements: (agrs) => setSubAgreements((prev) => ({ ...prev, [activeRequestId]: agrs })),
         onInvitations: (invs) => setSubInvitations((prev) => ({ ...prev, [activeRequestId]: invs })),
         onEvidence: (evs) => setSubEvidence((prev) => ({ ...prev, [activeRequestId]: evs })),
+        onSlotProposals: (proposals) => setSubSlotProposals((prev) => ({ ...prev, [activeRequestId]: proposals })),
       }
     );
+    let unsubAvail: (() => void) | undefined;
+    if (req.assignedProId) {
+      unsubAvail = subscribeProviderAvailabilityFs(req.assignedProId, (sched) => {
+        if (sched) setProviderAvailabilityMap((prev) => ({ ...prev, [sched.proId]: sched }));
+      });
+    }
 
     const allowedAddress = canRevealExactAddress(req.status, isAssigned, isOwner) || (activeRole === 'ADMIN' && isAuthorizedAdmin);
     if (allowedAddress) {
@@ -626,7 +685,10 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
     }
 
-    return unsub;
+    return () => {
+      unsub();
+      if (unsubAvail) unsubAvail();
+    };
   }, [
     isLive,
     firebaseUser,
@@ -822,6 +884,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setSubAgreements({});
     setSubInvitations({});
     setSubEvidence({});
+    setSubSlotProposals({});
     setSubPrivateAddr({});
   };
 
@@ -1021,7 +1084,48 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     appendAudit('admin_sandbox', 'ADMIN', 'COMPLAINT_REVIEWED', 'COMPLAINT', complaintId, `Complaint ${complaintId} marked ${status}.`);
   };
 
-  // ---- Booking Engine ----
+  // ---- Booking Engine & Phase 2 Milestone 1 Scheduling ----
+  const updateProviderAvailability = async (
+    schedule: ProviderAvailabilitySchedule
+  ): Promise<{ ok: boolean; message?: string }> => {
+    const previousSchedule = providerAvailabilityMap[schedule.proId];
+    setProviderAvailabilityMap((prev) => ({ ...prev, [schedule.proId]: schedule }));
+    if (isLive && firebaseUser) {
+      try {
+        await saveProviderAvailabilityFs(schedule);
+        appendAudit(
+          firebaseUser.uid,
+          activeRole || 'SERVICE_PROFESSIONAL',
+          'PROVIDER_AVAILABILITY_UPDATED',
+          'AVAILABILITY',
+          schedule.proId,
+          `Updated working schedule (${schedule.timezone}, ${schedule.startHour}:00–${schedule.endHour}:00).`
+        );
+        return { ok: true, message: 'Availability schedule saved.' };
+      } catch (err) {
+        // Roll back optimistic state so the UI never displays an unsaved schedule as saved.
+        setProviderAvailabilityMap((prev) => {
+          const next = { ...prev };
+          if (previousSchedule) next[schedule.proId] = previousSchedule;
+          else delete next[schedule.proId];
+          return next;
+        });
+        const msg = extractErrorMessage(err);
+        reportDbError(err);
+        return { ok: false, message: msg };
+      }
+    }
+    appendAudit(
+      schedule.proId,
+      'SERVICE_PROFESSIONAL',
+      'PROVIDER_AVAILABILITY_UPDATED',
+      'AVAILABILITY',
+      schedule.proId,
+      `Updated working schedule (${schedule.timezone}, ${schedule.startHour}:00–${schedule.endHour}:00).`
+    );
+    return { ok: true, message: 'Availability schedule saved.' };
+  };
+
   const createAndDispatchRequest = async (payload: {
     categoryId: string;
     subcategory: string;
@@ -1030,6 +1134,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     aiRecommendedCategory?: string;
     discoveryMediaName?: string;
     selectedProIds: string[];
+    requestedSlot?: TimeSlotWindow;
   }): Promise<ServiceRequestRecord | null> => {
     const user = currentUserProfile ?? createInitialSandboxUser();
     const requestId = uid('req');
@@ -1069,12 +1174,22 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
       agreementVersion: 0,
       userAgreedVersion: 0,
       proAgreedVersion: 0,
+      requestedSlot: payload.requestedSlot,
+      slotProposalVersion: 0,
+      slotProposals: [],
       agreements: [],
       invitations,
       messages: [],
       evidence: [],
       timeline: [
-        { at: now, actor: user.displayName, label: `Confirmed recommendation & sent to ${invitations.length} eligible professional(s)`, status: 'SENT_TO_PROVIDERS' },
+        {
+          at: now,
+          actor: user.displayName,
+          label: `Confirmed recommendation & sent to ${invitations.length} eligible professional(s)${
+            payload.requestedSlot ? ` — preferred slot ${formatSlotSummary(payload.requestedSlot)}` : ''
+          }`,
+          status: 'SENT_TO_PROVIDERS',
+        },
       ],
       isDemo: !isLive,
       createdAt: now,
@@ -1094,6 +1209,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
           aiSummary: payload.aiSummary,
           aiRecommendedCategory: payload.aiRecommendedCategory,
           discoveryMediaName: payload.discoveryMediaName,
+          requestedSlot: payload.requestedSlot,
           invitedPros: eligiblePros.map((p) => ({ uid: p.uid, displayName: p.displayName, visitCharge: p.visitCharge })),
         });
         appendAudit(firebaseUser.uid, 'USER', 'REQUEST_DISPATCHED', 'REQUEST', requestId, `Dispatched ${repairId} to ${eligiblePros.length} eligible pros.`);
@@ -1129,10 +1245,23 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (proId !== firebaseUser.uid) {
         return { ok: false, reason: 'Simulated cross-account acceptance is disabled for live Firestore requests.' };
       }
-      const res = await acceptInvitationTx(requestId, pro.uid, pro.displayName, pro.expectedArrivalMin, pro.visitCharge);
-      if (!res.ok) setDbError(res.reason || 'Transaction rejected.');
-      else appendAudit(pro.uid, 'SERVICE_PROFESSIONAL', 'PROVISIONAL_ACCEPTANCE', 'REQUEST', requestId, `${pro.displayName} won atomic provisional reservation.`);
-      return res;
+      // Live mode is strictly server-authoritative: surface 503/401/403/409/network failures honestly, never fall back to client tx.
+      try {
+        const apiRes = await acceptRequestSchedulingApi(requestId);
+        if (apiRes.ok) {
+          appendAudit(pro.uid, 'SERVICE_PROFESSIONAL', 'PROVISIONAL_ACCEPTANCE', 'REQUEST', requestId, `${pro.displayName} won server-authoritative provisional reservation.`);
+          return { ok: true };
+        }
+        const reason =
+          apiRes.message ||
+          `Could not accept request (HTTP ${apiRes.status}). Scheduling service may be unavailable.`;
+        setDbError(reason);
+        return { ok: false, reason };
+      } catch (err) {
+        const reason = extractErrorMessage(err) || 'Scheduling server is unreachable. Please retry later.';
+        setDbError(reason);
+        return { ok: false, reason };
+      }
     }
 
     let accepted = false;
@@ -1169,16 +1298,50 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
           createdAt: now,
           updatedAt: now,
         };
+        const hasRequestedSlot = Boolean(r.requestedSlot);
+        const slotPropId = hasRequestedSlot ? uid('sp') : '';
+        const initialProposal: SlotProposalRecord | null =
+          hasRequestedSlot && r.requestedSlot
+            ? {
+                id: slotPropId,
+                requestId: r.id,
+                repairId: r.repairId,
+                ...r.requestedSlot,
+                proposedBy: r.userId,
+                proposedByName: r.userName,
+                proposedByRole: 'USER',
+                version: 1,
+                status: 'PENDING',
+                userConfirmed: true,
+                proConfirmed: false,
+                note: 'Customer preferred appointment slot included with request.',
+                createdAt: now,
+                updatedAt: now,
+              }
+            : null;
         return {
           ...r,
           assignedProId: pro.uid,
           assignedProName: pro.displayName,
           visitCharge: pro.visitCharge,
-          status: 'MUTUAL_AGREEMENT_PENDING',
+          status: hasRequestedSlot ? 'SLOT_NEGOTIATION' : 'MUTUAL_AGREEMENT_PENDING',
           agreementVersion: 1,
           proAgreedVersion: 1,
           userAgreedVersion: 0,
           agreements: [defaultTerms],
+          slotProposalVersion: initialProposal ? 1 : 0,
+          slotProposals: initialProposal ? [initialProposal] : [],
+          scheduledSlot:
+            initialProposal && r.requestedSlot
+              ? {
+                  ...r.requestedSlot,
+                  version: 1,
+                  proposalId: initialProposal.id,
+                  status: 'PENDING',
+                  userConfirmedVersion: 1,
+                  proConfirmedVersion: 0,
+                }
+              : r.scheduledSlot,
           invitations: r.invitations.map((item) =>
             item.proId === proId
               ? { ...item, status: 'ACCEPTED', respondedAt: now }
@@ -1193,14 +1356,46 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
               senderId: 'system',
               senderName: 'DURUSTO',
               senderRole: 'SYSTEM',
-              body: `${pro.displayName} received a provisional reservation. Exact address stays hidden until both parties confirm the same agreement version.`,
+              body: `${pro.displayName} received a provisional reservation. Exact address stays hidden until both parties confirm the same slot and agreement version.`,
               createdAt: now,
             },
+            ...(initialProposal
+              ? [
+                  {
+                    id: uid('msg_sp'),
+                    senderId: r.userId,
+                    senderName: r.userName,
+                    senderRole: 'USER' as const,
+                    body: `Requested appointment slot v1: ${formatSlotSummary(initialProposal)}`,
+                    messageType: 'SLOT_PROPOSAL' as const,
+                    slotProposal: {
+                      proposalId: initialProposal.id,
+                      requestId: r.id,
+                      date: initialProposal.date,
+                      startTime: initialProposal.startTime,
+                      endTime: initialProposal.endTime,
+                      timezone: initialProposal.timezone,
+                      startUtc: initialProposal.startUtc,
+                      endUtc: initialProposal.endUtc,
+                      proposedBy: r.userId,
+                      proposedByName: r.userName,
+                      proposedByRole: 'USER' as const,
+                      version: 1,
+                      status: 'PENDING' as const,
+                      note: initialProposal.note,
+                    },
+                    createdAt: now,
+                  },
+                ]
+              : []),
           ],
           timeline: [
             ...r.timeline,
             { at: now, actor: pro.displayName, label: 'Provisionally accepted (competing invitations closed)', status: 'PROVISIONALLY_ACCEPTED' },
-            { at: now, actor: pro.displayName, label: 'Proposed agreement v1', status: 'MUTUAL_AGREEMENT_PENDING' },
+            ...(initialProposal
+              ? [{ at: now, actor: pro.displayName, label: `Reviewing requested slot v1: ${formatSlotSummary(initialProposal)}`, status: 'SLOT_NEGOTIATION' as BookingStatus }]
+              : []),
+            { at: now, actor: pro.displayName, label: 'Proposed agreement v1', status: hasRequestedSlot ? 'SLOT_NEGOTIATION' : 'MUTUAL_AGREEMENT_PENDING' },
           ],
           updatedAt: now,
         };
@@ -1262,6 +1457,357 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     );
   };
 
+  const proposeSlot = async (
+    requestId: string,
+    slotInput: { date: string; startTime: string; endTime: string; timezone?: string; note?: string },
+    byRole: 'USER' | 'SERVICE_PROFESSIONAL'
+  ): Promise<{ ok: boolean; message?: string }> => {
+    const check = validateOneHourSlot(slotInput);
+    if (!check.valid || !check.slot) {
+      return { ok: false, message: check.message || 'Invalid 1-hour appointment slot.' };
+    }
+    if (isLive && firebaseUser) {
+      const res = await createSlotProposalApi(requestId, slotInput);
+      if (!res.ok) {
+        const msg = res.message || `Slot proposal failed (${res.status}).`;
+        setDbError(msg);
+        return { ok: false, message: msg };
+      }
+      return { ok: true, message: 'Appointment slot proposal sent.' };
+    }
+    const slot = check.slot;
+    const req = sandboxRequests.find((r) => r.id === requestId);
+    if (!req || !req.assignedProId) {
+      return { ok: false, message: 'A professional must provisionally accept before scheduling.' };
+    }
+    const pro = sandboxPros.find((p) => p.uid === req.assignedProId);
+    if (!pro) return { ok: false, message: 'Assigned professional not found.' };
+    const schedule =
+      providerAvailabilityMap[pro.uid] ||
+      buildDefaultAvailabilitySchedule({ proId: pro.uid, workingDays: pro.workingDays, workingHours: pro.workingHours });
+    const confirmedLocks = sandboxRequests
+      .filter((other) => other.id !== req.id && other.assignedProId === pro.uid && other.scheduledSlot?.status === 'CONFIRMED')
+      .map((other) => ({
+        requestId: other.id,
+        startUtc: other.scheduledSlot!.startUtc,
+        endUtc: other.scheduledSlot!.endUtc,
+        status: 'LOCKED' as const,
+      }));
+    const availCheck = checkSlotAgainstAvailability({
+      slot,
+      schedule,
+      availabilityStatus: pro.availability,
+      existingLocks: confirmedLocks,
+      ignoreRequestId: req.id,
+    });
+    if (!availCheck.available) {
+      return { ok: false, message: availCheck.message || 'Selected slot is unavailable.' };
+    }
+
+    const now = nowIso();
+    const actorName = byRole === 'USER' ? req.userName : req.assignedProName || 'Professional';
+    const actorUid = byRole === 'USER' ? req.userId : req.assignedProId;
+    const nextVersion = Math.max(req.slotProposalVersion || 0, ...(req.slotProposals || []).map((p) => p.version), 0) + 1;
+    const proposalId = uid('sp');
+    const cleanNote = slotInput.note?.trim().slice(0, 300);
+    const proposal: SlotProposalRecord = {
+      id: proposalId,
+      requestId: req.id,
+      repairId: req.repairId,
+      ...slot,
+      proposedBy: actorUid,
+      proposedByName: actorName,
+      proposedByRole: byRole,
+      version: nextVersion,
+      status: 'PENDING',
+      userConfirmed: byRole === 'USER',
+      proConfirmed: byRole === 'SERVICE_PROFESSIONAL',
+      ...(cleanNote ? { note: cleanNote } : {}),
+      createdAt: now,
+      updatedAt: now,
+    };
+    const hadConfirmed = req.status === 'CONFIRMED' || req.scheduledSlot?.status === 'CONFIRMED';
+
+    setSandboxRequests((prev) =>
+      prev.map((r) => {
+        if (r.id !== requestId) return r;
+        const prior = (r.slotProposals || []).map((p) =>
+          p.status === 'PENDING' || p.status === 'ACCEPTED' || p.status === 'CONFIRMED'
+            ? { ...p, status: 'SUPERSEDED' as const, updatedAt: now }
+            : p
+        );
+        return {
+          ...r,
+          status: 'SLOT_NEGOTIATION',
+          slotProposalVersion: nextVersion,
+          slotProposals: [proposal, ...prior],
+          scheduledSlot: {
+            ...slot,
+            version: nextVersion,
+            proposalId,
+            status: 'PENDING',
+            userConfirmedVersion: byRole === 'USER' ? nextVersion : 0,
+            proConfirmedVersion: byRole === 'SERVICE_PROFESSIONAL' ? nextVersion : 0,
+          },
+          userAgreedVersion: hadConfirmed ? 0 : r.userAgreedVersion,
+          proAgreedVersion: hadConfirmed ? 0 : r.proAgreedVersion,
+          messages: [
+            ...r.messages,
+            {
+              id: uid('msg_sp'),
+              senderId: actorUid,
+              senderName: actorName,
+              senderRole: byRole,
+              body: `Slot proposal v${nextVersion}: ${formatSlotSummary(slot)}${cleanNote ? ` — ${cleanNote}` : ''}`,
+              messageType: 'SLOT_PROPOSAL',
+              slotProposal: {
+                proposalId,
+                requestId: r.id,
+                date: slot.date,
+                startTime: slot.startTime,
+                endTime: slot.endTime,
+                timezone: slot.timezone,
+                startUtc: slot.startUtc,
+                endUtc: slot.endUtc,
+                proposedBy: actorUid,
+                proposedByName: actorName,
+                proposedByRole: byRole,
+                version: nextVersion,
+                status: 'PENDING',
+                ...(cleanNote ? { note: cleanNote } : {}),
+              },
+              createdAt: now,
+            },
+          ],
+          timeline: [
+            ...r.timeline,
+            {
+              at: now,
+              actor: actorName,
+              label: `Proposed slot v${nextVersion}: ${formatSlotSummary(slot)}${hadConfirmed ? ' — prior confirmations invalidated' : ''}`,
+              status: 'SLOT_NEGOTIATION',
+            },
+          ],
+          updatedAt: now,
+        };
+      })
+    );
+    appendAudit(
+      actorUid,
+      byRole,
+      hadConfirmed ? 'BOOKING_CONFIRMATION_INVALIDATED' : 'SLOT_PROPOSAL_CREATED',
+      'SLOT_PROPOSAL',
+      proposalId,
+      `Proposed slot v${nextVersion} (${formatSlotSummary(slot)}) on ${req.repairId}.`
+    );
+    return { ok: true, message: `Slot proposal v${nextVersion} sent.` };
+  };
+
+  const respondSlotProposal = async (
+    requestId: string,
+    proposalId: string,
+    decision: 'ACCEPT' | 'REJECT',
+    expectedVersion: number,
+    byRole: 'USER' | 'SERVICE_PROFESSIONAL'
+  ): Promise<{ ok: boolean; message?: string }> => {
+    if (isLive && firebaseUser) {
+      const res = await respondSlotProposalApi(requestId, proposalId, { decision, expectedVersion });
+      if (!res.ok) {
+        const msg = res.message || `Could not update slot proposal (${res.status}).`;
+        setDbError(msg);
+        return { ok: false, message: msg };
+      }
+      return { ok: true, message: decision === 'ACCEPT' ? 'Slot mutually accepted.' : 'Slot rejected.' };
+    }
+
+    const req = sandboxRequests.find((r) => r.id === requestId);
+    const proposal = req?.slotProposals?.find((p) => p.id === proposalId);
+    if (!req || !proposal) return { ok: false, message: 'Slot proposal not found.' };
+    if (proposal.version !== expectedVersion || proposal.version !== (req.slotProposalVersion || proposal.version)) {
+      return { ok: false, message: 'A newer slot proposal exists. Please review the latest version.' };
+    }
+    if (proposal.proposedByRole === byRole) {
+      return { ok: false, message: 'You cannot accept your own slot proposal.' };
+    }
+    if (proposal.status !== 'PENDING') {
+      return { ok: false, message: 'This slot proposal is no longer pending.' };
+    }
+    if (decision === 'ACCEPT' && req.assignedProId) {
+      const pro = sandboxPros.find((p) => p.uid === req.assignedProId);
+      if (!pro) return { ok: false, message: 'Professional not found.' };
+      const schedule =
+        providerAvailabilityMap[pro.uid] ||
+        buildDefaultAvailabilitySchedule({ proId: pro.uid, workingDays: pro.workingDays, workingHours: pro.workingHours });
+      const confirmedLocks = sandboxRequests
+        .filter((other) => other.id !== req.id && other.assignedProId === pro.uid && other.scheduledSlot?.status === 'CONFIRMED')
+        .map((other) => ({
+          requestId: other.id,
+          startUtc: other.scheduledSlot!.startUtc,
+          endUtc: other.scheduledSlot!.endUtc,
+          status: 'LOCKED' as const,
+        }));
+      const availCheck = checkSlotAgainstAvailability({
+        slot: proposal,
+        schedule,
+        availabilityStatus: pro.availability,
+        existingLocks: confirmedLocks,
+        ignoreRequestId: req.id,
+      });
+      if (!availCheck.available) {
+        return { ok: false, message: availCheck.message || 'Slot is no longer available.' };
+      }
+    }
+
+    const now = nowIso();
+    const actorName = byRole === 'USER' ? req.userName : req.assignedProName || 'Professional';
+    const nextStatus: BookingStatus = decision === 'ACCEPT' ? 'MUTUAL_SLOT_ACCEPTED' : 'SLOT_NEGOTIATION';
+
+    setSandboxRequests((prev) =>
+      prev.map((r) => {
+        if (r.id !== requestId) return r;
+        return {
+          ...r,
+          status: nextStatus,
+          slotProposals: (r.slotProposals || []).map((p) =>
+            p.id === proposalId
+              ? {
+                  ...p,
+                  status: decision === 'ACCEPT' ? 'ACCEPTED' : 'REJECTED',
+                  userConfirmed: decision === 'ACCEPT' ? true : p.userConfirmed,
+                  proConfirmed: decision === 'ACCEPT' ? true : p.proConfirmed,
+                  respondedAt: now,
+                  updatedAt: now,
+                }
+              : p
+          ),
+          scheduledSlot: {
+            date: proposal.date,
+            startTime: proposal.startTime,
+            endTime: proposal.endTime,
+            timezone: proposal.timezone,
+            startUtc: proposal.startUtc,
+            endUtc: proposal.endUtc,
+            version: proposal.version,
+            proposalId: proposal.id,
+            status: decision === 'ACCEPT' ? 'MUTUAL_ACCEPTED' : 'PENDING',
+            userConfirmedVersion: decision === 'ACCEPT' ? proposal.version : 0,
+            proConfirmedVersion: decision === 'ACCEPT' ? proposal.version : 0,
+          },
+          messages: r.messages.map((m) =>
+            m.messageType === 'SLOT_PROPOSAL' && m.slotProposal?.proposalId === proposalId
+              ? { ...m, slotProposal: { ...m.slotProposal, status: decision === 'ACCEPT' ? 'ACCEPTED' : 'REJECTED' } }
+              : m
+          ),
+          timeline: [
+            ...r.timeline,
+            {
+              at: now,
+              actor: actorName,
+              label:
+                decision === 'ACCEPT'
+                  ? `Mutually accepted slot v${proposal.version}: ${formatSlotSummary(proposal)}`
+                  : `Rejected slot v${proposal.version}: ${formatSlotSummary(proposal)}`,
+              status: nextStatus,
+            },
+          ],
+          updatedAt: now,
+        };
+      })
+    );
+    return {
+      ok: true,
+      message: decision === 'ACCEPT' ? 'Time slot accepted by both parties. Confirm agreement to finalize booking.' : 'Slot rejected. Propose an alternate 1-hour slot.',
+    };
+  };
+
+  const confirmScheduledBooking = async (
+    requestId: string,
+    expectedSlotVersion: number,
+    expectedAgreementVersion: number,
+    byRole: 'USER' | 'SERVICE_PROFESSIONAL'
+  ): Promise<{ ok: boolean; message?: string }> => {
+    if (isLive && firebaseUser) {
+      const res = await confirmScheduledBookingApi(requestId, { expectedSlotVersion, expectedAgreementVersion });
+      if (!res.ok) {
+        const msg = res.message || `Could not confirm booking (${res.status}).`;
+        setDbError(msg);
+        return { ok: false, message: msg };
+      }
+      return { ok: true, message: 'Appointment confirmed by server.' };
+    }
+    const req = sandboxRequests.find((r) => r.id === requestId);
+    if (!req || !req.assignedProId) return { ok: false, message: 'Booking or professional missing.' };
+    const slot = req.scheduledSlot;
+    if (!slot || slot.status !== 'MUTUAL_ACCEPTED' || slot.version !== expectedSlotVersion) {
+      return { ok: false, message: 'Both parties must mutually accept the same latest time slot first.' };
+    }
+    if (
+      req.agreementVersion <= 0 ||
+      req.agreementVersion !== expectedAgreementVersion ||
+      req.userAgreedVersion !== req.agreementVersion ||
+      req.proAgreedVersion !== req.agreementVersion
+    ) {
+      return { ok: false, message: 'Both parties must confirm the exact same latest service agreement version first.' };
+    }
+    const pro = sandboxPros.find((p) => p.uid === req.assignedProId);
+    if (!pro) return { ok: false, message: 'Professional not found.' };
+    const schedule =
+      providerAvailabilityMap[pro.uid] ||
+      buildDefaultAvailabilitySchedule({ proId: pro.uid, workingDays: pro.workingDays, workingHours: pro.workingHours });
+    const confirmedLocks = sandboxRequests
+      .filter((other) => other.id !== req.id && other.assignedProId === pro.uid && other.scheduledSlot?.status === 'CONFIRMED')
+      .map((other) => ({
+        requestId: other.id,
+        startUtc: other.scheduledSlot!.startUtc,
+        endUtc: other.scheduledSlot!.endUtc,
+        status: 'LOCKED' as const,
+      }));
+    const availCheck = checkSlotAgainstAvailability({
+      slot,
+      schedule,
+      availabilityStatus: pro.availability,
+      existingLocks: confirmedLocks,
+      ignoreRequestId: req.id,
+    });
+    if (!availCheck.available) {
+      return { ok: false, message: availCheck.message || 'Slot conflict detected.' };
+    }
+
+    const now = nowIso();
+    const actorName = byRole === 'USER' ? req.userName : req.assignedProName || 'Professional';
+    setSandboxRequests((prev) =>
+      prev.map((r) =>
+        r.id !== requestId
+          ? r
+          : {
+              ...r,
+              status: 'CONFIRMED',
+              startOtp: r.startOtp || generateDemoOtp(),
+              scheduledSlot: { ...slot, status: 'CONFIRMED', confirmedAt: now },
+              slotProposals: (r.slotProposals || []).map((p) =>
+                p.id === slot.proposalId ? { ...p, status: 'CONFIRMED', updatedAt: now } : p
+              ),
+              messages: r.messages.map((m) =>
+                m.messageType === 'SLOT_PROPOSAL' && m.slotProposal?.proposalId === slot.proposalId
+                  ? { ...m, slotProposal: { ...m.slotProposal, status: 'CONFIRMED' } }
+                  : m
+              ),
+              timeline: [
+                ...r.timeline,
+                {
+                  at: now,
+                  actor: actorName,
+                  label: `Appointment CONFIRMED for ${formatSlotSummary(slot)} (slot v${slot.version}, agreement v${r.agreementVersion})`,
+                  status: 'CONFIRMED',
+                },
+              ],
+              updatedAt: now,
+            }
+      )
+    );
+    return { ok: true, message: 'Appointment confirmed! Exact address access is now unlocked.' };
+  };
+
   const proposeAgreement = (requestId: string, terms: AgreementTermsInput, byRole: 'USER' | 'SERVICE_PROFESSIONAL') => {
     if (isLive && firebaseUser) {
       const actorName = byRole === 'USER' ? currentUserProfile?.displayName || 'Customer' : currentProProfile?.displayName || 'Professional';
@@ -1283,6 +1829,14 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
           createdAt: now,
           updatedAt: now,
         };
+        const scheduledStatus = r.scheduledSlot?.status;
+        const hadConfirmedSlot = scheduledStatus === 'CONFIRMED';
+        const nextStatus: BookingStatus =
+          scheduledStatus === 'MUTUAL_ACCEPTED' || hadConfirmedSlot
+            ? 'AGREEMENT_CONFIRMATION'
+            : scheduledStatus === 'PENDING'
+              ? 'SLOT_NEGOTIATION'
+              : 'MUTUAL_AGREEMENT_PENDING';
         return {
           ...r,
           agreementVersion: nextVer,
@@ -1290,15 +1844,23 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
           proAgreedVersion: byRole === 'SERVICE_PROFESSIONAL' ? nextVer : 0,
           visitCharge: terms.visitCharge,
           initialEstimate: terms.initialEstimate,
-          status: 'MUTUAL_AGREEMENT_PENDING',
+          status: nextStatus,
+          scheduledSlot: hadConfirmedSlot && r.scheduledSlot
+            ? { ...r.scheduledSlot, status: 'MUTUAL_ACCEPTED', confirmedAt: undefined }
+            : r.scheduledSlot,
+          slotProposals: hadConfirmedSlot
+            ? (r.slotProposals || []).map((p) =>
+                p.id === r.scheduledSlot?.proposalId ? { ...p, status: 'ACCEPTED' as const, updatedAt: now } : p
+              )
+            : r.slotProposals,
           agreements: [newAgreement, ...r.agreements],
           timeline: [
             ...r.timeline,
             {
               at: now,
               actor: byRole === 'USER' ? r.userName : r.assignedProName || 'Professional',
-              label: `Updated terms to agreement v${nextVer} — both confirmations required`,
-              status: 'MUTUAL_AGREEMENT_PENDING',
+              label: `Updated terms to agreement v${nextVer} — both confirmations required${hadConfirmedSlot ? ' (prior booking confirmation cleared)' : ''}`,
+              status: nextStatus,
             },
           ],
           updatedAt: now,
@@ -1320,14 +1882,23 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const userAgreed = byRole === 'USER' ? version : r.userAgreedVersion;
         const proAgreed = byRole === 'SERVICE_PROFESSIONAL' ? version : r.proAgreedVersion;
         const bothAgreed = userAgreed === version && proAgreed === version;
-        const nextStatus: BookingStatus = bothAgreed ? 'CONFIRMED' : 'MUTUAL_AGREEMENT_PENDING';
+        const hasPendingSlot = Boolean(r.scheduledSlot && r.scheduledSlot.status !== 'MUTUAL_ACCEPTED' && r.scheduledSlot.status !== 'CONFIRMED');
+        const nextStatus: BookingStatus = bothAgreed
+          ? hasPendingSlot
+            ? 'SLOT_NEGOTIATION'
+            : r.scheduledSlot?.status === 'MUTUAL_ACCEPTED'
+              ? 'AGREEMENT_CONFIRMATION'
+              : 'CONFIRMED'
+          : r.scheduledSlot?.status === 'MUTUAL_ACCEPTED'
+            ? 'AGREEMENT_CONFIRMATION'
+            : 'MUTUAL_AGREEMENT_PENDING';
 
         return {
           ...r,
           userAgreedVersion: userAgreed,
           proAgreedVersion: proAgreed,
           status: nextStatus,
-          startOtp: bothAgreed ? r.startOtp || generateDemoOtp() : r.startOtp,
+          startOtp: nextStatus === 'CONFIRMED' ? r.startOtp || generateDemoOtp() : r.startOtp,
           agreements: r.agreements.map((a) =>
             a.version === version
               ? {
@@ -1343,9 +1914,12 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
             {
               at: now,
               actor: byRole === 'USER' ? r.userName : r.assignedProName || 'Professional',
-              label: bothAgreed
-                ? `Mutual agreement v${version} confirmed — booking CONFIRMED & address access enabled`
-                : `${byRole === 'USER' ? 'Customer' : 'Professional'} confirmed agreement v${version}`,
+              label:
+                nextStatus === 'CONFIRMED'
+                  ? `Mutual agreement v${version} confirmed — booking CONFIRMED & address access enabled`
+                  : bothAgreed
+                    ? `Mutual agreement v${version} confirmed by both parties — finalize appointment slot to confirm booking`
+                    : `${byRole === 'USER' ? 'Customer' : 'Professional'} confirmed agreement v${version}`,
               status: nextStatus,
             },
           ],
@@ -1369,12 +1943,17 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const cancelRequest = (requestId: string, reason?: string) => {
     if (isLive && firebaseUser) {
-      transitionBookingTx(
-        requestId,
-        'CANCELLED',
-        activeRole || 'USER',
-        `Cancelled${reason ? `: ${reason}` : ''} (address access revoked)`
-      ).catch(reportDbError);
+      cancelScheduledBookingApi(requestId, { reason })
+        .then((res) => {
+          if (!res.ok) {
+            setDbError(
+              res.message || `Could not cancel booking (HTTP ${res.status}). Slot lock was not modified.`
+            );
+          }
+        })
+        .catch((err) => {
+          setDbError(extractErrorMessage(err) || 'Cancellation service is unreachable. Please retry.');
+        });
       return;
     }
     const now = nowIso();
@@ -1384,11 +1963,21 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return {
           ...r,
           status: 'CANCELLED',
+          userAgreedVersion: 0,
+          proAgreedVersion: 0,
           privateAddress: undefined,
+          scheduledSlot: r.scheduledSlot
+            ? { ...r.scheduledSlot, status: 'PENDING', userConfirmedVersion: 0, proConfirmedVersion: 0 }
+            : undefined,
+          slotProposals: (r.slotProposals || []).map((p) =>
+            p.status === 'PENDING' || p.status === 'ACCEPTED' || p.status === 'CONFIRMED'
+              ? { ...p, status: 'EXPIRED' as const, updatedAt: now }
+              : p
+          ),
           invitations: r.invitations.map((i) => ({ ...i, status: i.status === 'PENDING' ? 'CANCELLED' : i.status })),
           timeline: [
             ...r.timeline,
-            { at: now, actor: activeRole || 'USER', label: `Cancelled${reason ? `: ${reason}` : ''} (address access revoked)`, status: 'CANCELLED' },
+            { at: now, actor: activeRole || 'USER', label: `Cancelled${reason ? `: ${reason}` : ''} (slot lock released, address access revoked)`, status: 'CANCELLED' },
           ],
           updatedAt: now,
         };
@@ -1471,15 +2060,19 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     if (isLive && firebaseUser) {
-      addEvidenceMetadataFs(requestId, ev).catch(reportDbError);
-      if (nextStatus !== req.status) {
-        transitionBookingTx(
-          requestId,
-          nextStatus,
-          activeRole === 'SERVICE_PROFESSIONAL' ? req.assignedProName || 'Professional' : req.userName,
-          `${record.stage === 'BEFORE' ? 'Before' : 'After'}-service evidence logged (${record.storageProvider})`
-        ).catch(reportDbError);
-      }
+      addEvidenceMetadataFs(requestId, ev)
+        .then(() => {
+          if (nextStatus !== req.status) {
+            return transitionBookingTx(
+              requestId,
+              nextStatus,
+              activeRole === 'SERVICE_PROFESSIONAL' ? req.assignedProName || 'Professional' : req.userName,
+              `${record.stage === 'BEFORE' ? 'Before' : 'After'}-service evidence logged (${record.storageProvider})`
+            );
+          }
+          return undefined;
+        })
+        .catch(reportDbError);
       return;
     }
 
@@ -1725,12 +2318,12 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
       beforeEvidenceSummary: beforeEv
         ? beforeEv.skippedReason
           ? `Exception: ${beforeEv.skippedReason}`
-          : `${beforeEv.fileName || 'Video'} (${beforeEv.durationSec || 0}s, ${beforeEv.storageProvider})`
+          : `${beforeEv.fileName || 'Video'} (${beforeEv.durationSec || 0}s, ${beforeEv.storageProvider === 'CLOUDINARY' ? 'Cloudinary uploaded' : beforeEv.storageProvider === 'EXCEPTION_LOGGED' ? 'Exception logged' : 'local preview only — NOT cloud uploaded'})`
         : 'Not recorded',
       afterEvidenceSummary: afterEv
         ? afterEv.skippedReason
           ? `Exception: ${afterEv.skippedReason}`
-          : `${afterEv.fileName || 'Video'} (${afterEv.durationSec || 0}s, ${afterEv.storageProvider})`
+          : `${afterEv.fileName || 'Video'} (${afterEv.durationSec || 0}s, ${afterEv.storageProvider === 'CLOUDINARY' ? 'Cloudinary uploaded' : afterEv.storageProvider === 'EXCEPTION_LOGGED' ? 'Exception logged' : 'local preview only — NOT cloud uploaded'})`
         : 'Not recorded',
       completionStatus: target.completionCodeVerifiedAt
         ? 'Provider reported complete · Completion code verified'
@@ -1750,19 +2343,24 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
 
     if (isLive && firebaseUser) {
-      saveRepairCardFs(card).catch(reportDbError);
-      transitionBookingTx(
-        requestId,
-        nextStatus,
-        target.userName,
-        `Customer outcome: ${resolution.replace(/_/g, ' ')} (paid ₹${paidAmount}${hasPriceDiscrepancy ? ' — discrepancy flagged' : ''})`,
-        {
-          resolution,
-          customerConfirmedPaid: paidAmount,
-          feedback: feedback ? { ...feedback, submittedAt: now } : null,
-        }
-      ).catch(reportDbError);
-      appendAudit(firebaseUser.uid, 'USER', 'REPAIR_CARD_GENERATED', 'REPAIR_CARD', card.id, `Repair Card ${card.id} persisted to Firestore with outcome ${resolution}.`);
+      saveRepairCardFs(card)
+        .then(() =>
+          transitionBookingTx(
+            requestId,
+            nextStatus,
+            target.userName,
+            `Customer outcome: ${resolution.replace(/_/g, ' ')} (paid ₹${paidAmount}${hasPriceDiscrepancy ? ' — discrepancy flagged' : ''})`,
+            {
+              resolution,
+              customerConfirmedPaid: paidAmount,
+              feedback: feedback ? { ...feedback, submittedAt: now } : null,
+            }
+          )
+        )
+        .then(() => {
+          appendAudit(firebaseUser.uid, 'USER', 'REPAIR_CARD_GENERATED', 'REPAIR_CARD', card.id, `Repair Card ${card.id} persisted to Firestore with outcome ${resolution}.`);
+        })
+        .catch(reportDbError);
       return card;
     }
 
@@ -1795,20 +2393,28 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     details: string;
   }): ComplaintRecord => {
     const now = nowIso();
+    const targetReq = requests.find((r) => r.id === payload.requestId);
+    const complaintActorRole = activeRole ?? 'USER';
     const cmp: ComplaintRecord = {
       id: `CMP-${Math.floor(1000 + Math.random() * 9000)}`,
       ...payload,
       raisedBy: isLive && firebaseUser ? firebaseUser.uid : currentUserProfile?.uid || 'demo_user_anita',
-      raisedByName: currentUserProfile?.displayName || 'Customer',
+      raisedByName: currentUserProfile?.displayName || currentProProfile?.displayName || 'Participant',
+      raisedByRole: complaintActorRole,
+      customerUid: targetReq?.userId,
+      assignedProId: targetReq?.assignedProId || undefined,
       status: 'OPEN',
       createdAt: now,
       updatedAt: now,
     };
 
     if (isLive && firebaseUser) {
-      createComplaintFs(cmp).catch(reportDbError);
-      linkComplaintToRepairCardFs(payload.repairId, cmp.id).catch(() => {});
-      appendAudit(firebaseUser.uid, 'USER', 'COMPLAINT_OPENED', 'COMPLAINT', cmp.id, `Complaint ${cmp.id} raised on ${payload.repairId}.`);
+      createComplaintFs(cmp)
+        .then(() => linkComplaintToRepairCardFs(payload.repairId, cmp.id).catch(() => {}))
+        .then(() => {
+          appendAudit(firebaseUser.uid, complaintActorRole, 'COMPLAINT_OPENED', 'COMPLAINT', cmp.id, `Complaint ${cmp.id} raised on ${payload.repairId}.`);
+        })
+        .catch(reportDbError);
       return cmp;
     }
 
@@ -1888,10 +2494,15 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
         submitProVerificationDoc,
         adminUpdateProVerification,
         adminUpdateComplaint,
+        providerAvailabilityMap,
+        updateProviderAvailability,
         createAndDispatchRequest,
         acceptInvitation,
         rejectInvitation,
         sendChatMessage,
+        proposeSlot,
+        respondSlotProposal,
+        confirmScheduledBooking,
         proposeAgreement,
         confirmAgreementVersion,
         savePrivateAddress,

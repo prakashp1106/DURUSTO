@@ -27,6 +27,9 @@ export type BookingStatus =
   | 'MATCHING'
   | 'SENT_TO_PROVIDERS'
   | 'PROVISIONALLY_ACCEPTED'
+  | 'SLOT_NEGOTIATION'
+  | 'MUTUAL_SLOT_ACCEPTED'
+  | 'AGREEMENT_CONFIRMATION'
   | 'CHAT_OPEN'
   | 'MUTUAL_AGREEMENT_PENDING'
   | 'CONFIRMED'
@@ -194,12 +197,79 @@ export interface AgreementVersion {
   updatedAt: string;
 }
 
+export type WeekdayShort = 'Sun' | 'Mon' | 'Tue' | 'Wed' | 'Thu' | 'Fri' | 'Sat';
+
+export interface BlockedTimePeriod {
+  id: string;
+  date: string; // YYYY-MM-DD in provider timezone
+  startTime: string; // HH:MM
+  endTime: string; // HH:MM
+  reason?: string;
+}
+
+export interface ProviderAvailabilitySchedule {
+  proId: string;
+  timezone: string; // IANA timezone, default Asia/Kolkata
+  workingDays: WeekdayShort[];
+  startHour: number; // 6..20
+  endHour: number; // 7..21
+  blockedDates: string[]; // YYYY-MM-DD[]
+  blockedPeriods: BlockedTimePeriod[];
+  updatedAt: string;
+}
+
+export interface TimeSlotWindow {
+  date: string; // YYYY-MM-DD in `timezone`
+  startTime: string; // HH:00 (06:00..20:00)
+  endTime: string; // HH:00 (07:00..21:00)
+  timezone: string; // IANA timezone, default Asia/Kolkata
+  startUtc: string; // ISO-8601 UTC timestamp
+  endUtc: string; // ISO-8601 UTC timestamp
+}
+
+export type SlotProposalStatus = 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'SUPERSEDED' | 'CONFIRMED' | 'EXPIRED';
+
+export interface SlotProposalRecord extends TimeSlotWindow {
+  id: string;
+  requestId: string;
+  repairId: string;
+  proposedBy: string;
+  proposedByName: string;
+  proposedByRole: 'USER' | 'SERVICE_PROFESSIONAL';
+  version: number;
+  status: SlotProposalStatus;
+  userConfirmed: boolean;
+  proConfirmed: boolean;
+  note?: string;
+  respondedBy?: string;
+  respondedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ChatMessage {
   id: string;
   senderId: string;
   senderName: string;
   senderRole: 'USER' | 'SERVICE_PROFESSIONAL' | 'SYSTEM';
   body: string;
+  messageType?: 'TEXT' | 'SLOT_PROPOSAL';
+  slotProposal?: {
+    proposalId: string;
+    requestId: string;
+    date: string;
+    startTime: string;
+    endTime: string;
+    timezone: string;
+    startUtc: string;
+    endUtc: string;
+    proposedBy: string;
+    proposedByName: string;
+    proposedByRole: 'USER' | 'SERVICE_PROFESSIONAL';
+    version: number;
+    status: SlotProposalStatus;
+    note?: string;
+  };
   createdAt: string;
 }
 
@@ -256,6 +326,17 @@ export interface ServiceRequestRecord {
   agreementVersion: number;
   userAgreedVersion: number;
   proAgreedVersion: number;
+  requestedSlot?: TimeSlotWindow;
+  scheduledSlot?: TimeSlotWindow & {
+    version: number;
+    proposalId: string;
+    status: 'PENDING' | 'MUTUAL_ACCEPTED' | 'CONFIRMED';
+    userConfirmedVersion: number;
+    proConfirmedVersion: number;
+    confirmedAt?: string;
+  };
+  slotProposalVersion?: number;
+  slotProposals?: SlotProposalRecord[];
   agreements: AgreementVersion[];
   invitations: ProviderInvitation[];
   messages: ChatMessage[];

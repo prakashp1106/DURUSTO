@@ -71,6 +71,62 @@ const PROJECT_ID = (process.env.FIREBASE_PROJECT_ID || appletConfig.projectId ||
 let liveTokenVerifiedCount = 0;
 let liveAppCheckVerifiedCount = 0;
 let initError: string | null = null;
+type AppCheckVerifierFn = (token: string) => Promise<void>;
+let testAppCheckVerifier: AppCheckVerifierFn | null = null;
+
+/**
+ * Strictly for automated tests — never allowed when NODE_ENV === 'production'.
+ */
+export function setTestAppCheckVerifier(verifier: AppCheckVerifierFn | null): void {
+  if (process.env.NODE_ENV === 'production' && verifier !== null) {
+    throw new Error('TEST_APP_CHECK_VERIFIER_FORBIDDEN_IN_PRODUCTION');
+  }
+  testAppCheckVerifier = verifier;
+}
+
+export function classifyAppCheckError(err: unknown): {
+  statusCode: 401 | 503;
+  code: 'APP_CHECK_EXPIRED' | 'APP_CHECK_INVALID' | 'APP_CHECK_INFRA_UNAVAILABLE';
+  reason: string;
+} {
+  const rawCode =
+    err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : '';
+  const msg = err instanceof Error ? err.message : '';
+  const lower = `${rawCode} ${msg}`.toLowerCase();
+
+  if (
+    rawCode === 'app-check/internal-error' ||
+    lower.includes('permission_denied') ||
+    lower.includes('insufficient-permission') ||
+    lower.includes('credential') ||
+    lower.includes('jwks') ||
+    lower.includes('econnrefused') ||
+    lower.includes('etimedout') ||
+    lower.includes('enotfound') ||
+    lower.includes('fetch failed') ||
+    lower.includes('network')
+  ) {
+    return {
+      statusCode: 503,
+      code: 'APP_CHECK_INFRA_UNAVAILABLE',
+      reason: rawCode || 'APP_CHECK_INFRA_ERROR',
+    };
+  }
+  if (lower.includes('expired')) {
+    return {
+      statusCode: 401,
+      code: 'APP_CHECK_EXPIRED',
+      reason: rawCode || 'APP_CHECK_EXPIRED',
+    };
+  }
+  return {
+    statusCode: 401,
+    code: 'APP_CHECK_INVALID',
+    reason: rawCode || 'APP_CHECK_INVALID',
+  };
+}
 
 function getAdminApp(): App | null {
   if (!PROJECT_ID) {
@@ -369,29 +425,40 @@ export async function verifyAppCheck(
   }
 
   try {
-    await getAppCheck(app).verifyToken(token);
+    if (testAppCheckVerifier) {
+      await testAppCheckVerifier(token);
+    } else {
+      await getAppCheck(app).verifyToken(token);
+    }
     liveAppCheckVerifiedCount += 1;
     if (req.auth) {
       req.auth.appCheckVerified = true;
     }
     next();
   } catch (err) {
-    const code =
-      err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
-        ? (err as { code: string }).code
-        : 'APP_CHECK_INVALID';
+    const classified = classifyAppCheckError(err);
     logSecurityEvent({
-      level: 'WARN',
-      code: 'APP_CHECK_INVALID_TOKEN',
+      level: classified.statusCode === 503 ? 'ERROR' : 'WARN',
+      code:
+        classified.code === 'APP_CHECK_INFRA_UNAVAILABLE'
+          ? 'APP_CHECK_INFRA_ERROR'
+          : classified.code === 'APP_CHECK_EXPIRED'
+            ? 'APP_CHECK_EXPIRED_TOKEN'
+            : 'APP_CHECK_INVALID_TOKEN',
       requestId: req.requestId,
       method: req.method,
       path: req.path,
-      statusCode: 401,
-      meta: { reason: code },
+      statusCode: classified.statusCode,
+      meta: { reason: classified.reason },
     });
-    res.status(401).json({
-      code: 'APP_CHECK_INVALID',
-      error: 'Invalid or expired Firebase App Check token.',
+    res.status(classified.statusCode).json({
+      code: classified.code,
+      error:
+        classified.statusCode === 503
+          ? 'App Check verification service is temporarily unavailable.'
+          : classified.code === 'APP_CHECK_EXPIRED'
+            ? 'Firebase App Check token has expired. Please refresh and retry.'
+            : 'Invalid Firebase App Check token.',
     });
   }
 }
@@ -425,6 +492,7 @@ export function getAuthSecurityStatus() {
         : 'ENFORCED_NOT_LIVE_VERIFIED'
       : 'NOT_ENFORCED',
     appCheckSiteKeyConfigured: siteKeyConfigured,
+    appCheckDebugTokenEnvPresent: Boolean((process.env.FIREBASE_APP_CHECK_DEBUG_TOKEN || '').trim()),
     debugTokensShipped: false,
     liveTokenVerifiedCount,
     liveAppCheckVerifiedCount,

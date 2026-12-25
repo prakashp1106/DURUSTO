@@ -43,7 +43,19 @@ import {
   validateStartupConfiguration,
 } from '../server/security';
 import { buildCompositeKey, isOtpReplayed, markOtpUsed, otpAbuseGuard, recordOtpResult } from '../server/rateLimit';
-import { getAuthSecurityStatus, verifyAppCheck, type AuthedRequest } from '../server/auth';
+import {
+  checkAndConsumeDailyQuota,
+  getBudgetGuardConfig,
+  getBudgetGuardStatus,
+  resetDailyQuotasForTests,
+} from '../server/budgetGuard';
+import {
+  classifyAppCheckError,
+  getAuthSecurityStatus,
+  setTestAppCheckVerifier,
+  verifyAppCheck,
+  type AuthedRequest,
+} from '../server/auth';
 import {
   AuthorityStoreUnavailableError,
   setTestAuthorityStore,
@@ -1276,6 +1288,39 @@ async function testCloudinaryPrivateMediaAndBackupAutomation() {
     assert.equal(dupDel.statusCode, 409);
     assert.equal(dupDel.code, 'MEDIA_ALREADY_DELETED');
     assert.equal(destroyCalls, 1, 'Duplicate delete must not call upstream twice');
+
+    // Upstream not-found returns 404 MEDIA_NOT_FOUND
+    const notFoundId = 'durusto/repairs/REP-MEDIA-1/after/REP-MEDIA-1_nf01';
+    setTestMediaDestroyTransport(async () => ({ ok: true, status: 200, json: { result: 'not found' } }));
+    const nfRes = await executeCloudinaryDestroy({ config: testConfig, resourceType: 'image', publicId: notFoundId, nowSec });
+    assert.equal(nfRes.deleted, false);
+    assert.equal(nfRes.statusCode, 404);
+    assert.equal(nfRes.code, 'MEDIA_NOT_FOUND');
+
+    // Upstream non-OK HTTP status returns 502 MEDIA_DELETE_FAILED
+    const httpErrId = 'durusto/repairs/REP-MEDIA-1/after/REP-MEDIA-1_err01';
+    setTestMediaDestroyTransport(async () => ({ ok: false, status: 500, json: { error: { message: 'upstream' } } }));
+    const httpErrRes = await executeCloudinaryDestroy({ config: testConfig, resourceType: 'video', publicId: httpErrId, nowSec });
+    assert.equal(httpErrRes.deleted, false);
+    assert.equal(httpErrRes.statusCode, 502);
+    assert.equal(httpErrRes.code, 'MEDIA_DELETE_FAILED');
+
+    // Upstream unexpected result string returns 502 MEDIA_DELETE_FAILED
+    const badResultId = 'durusto/repairs/REP-MEDIA-1/after/REP-MEDIA-1_bad01';
+    setTestMediaDestroyTransport(async () => ({ ok: true, status: 200, json: { result: 'pending' } }));
+    const badRes = await executeCloudinaryDestroy({ config: testConfig, resourceType: 'video', publicId: badResultId, nowSec });
+    assert.equal(badRes.deleted, false);
+    assert.equal(badRes.statusCode, 502);
+    assert.equal(badRes.code, 'MEDIA_DELETE_FAILED');
+
+    // Network/timeout throw returns 502 MEDIA_DELETE_FAILED without leaking secrets
+    const netErrId = 'durusto/repairs/REP-MEDIA-1/after/REP-MEDIA-1_net01';
+    setTestMediaDestroyTransport(async () => { throw new Error('AbortError: timeout'); });
+    const netRes = await executeCloudinaryDestroy({ config: testConfig, resourceType: 'video', publicId: netErrId, nowSec });
+    assert.equal(netRes.deleted, false);
+    assert.equal(netRes.statusCode, 502);
+    assert.equal(netRes.code, 'MEDIA_DELETE_FAILED');
+    assert.equal(netRes.message.includes(testConfig.apiSecret), false);
   } finally {
     setTestMediaDestroyTransport(null);
     clearDeletedMediaTrackingForTests();
@@ -1375,6 +1420,368 @@ async function testCloudinaryPrivateMediaAndBackupAutomation() {
   console.log('PASS [16] Cloudinary private delivery, deletion RBAC/legal-hold/idempotency, unauth 401s, backup automation & CI invariants');
 }
 
+async function testPhase2FirebaseAppCheckAndStartupGates() {
+  const prevEnf = process.env.FIREBASE_APP_CHECK_ENFORCED;
+  const prevNodeEnv = process.env.NODE_ENV;
+  const savedEnvKeys = [
+    'STRICT_PROD_STARTUP',
+    'FIREBASE_APP_CHECK_DEBUG_TOKEN',
+    'FIREBASE_PROJECT_ID',
+    'FIRESTORE_DATABASE_ID',
+    'APP_URL',
+    'RENDER_EXTERNAL_URL',
+    'CORS_ALLOWED_ORIGINS',
+    'OTP_HMAC_SECRET',
+    'REDIS_URL',
+    'REQUIRE_REDIS_RATE_LIMIT',
+    'SMS_PROVIDER',
+    'SMS_API_KEY',
+    'CERTIN_LOG_SINK_URL',
+    'GEMINI_API_KEY',
+    'CLOUDINARY_CLOUD_NAME',
+    'MAPPLS_CLIENT_ID',
+    'MAPPLS_REST_KEY',
+  ] as const;
+  const saved: Record<string, string | undefined> = {};
+  for (const k of savedEnvKeys) saved[k] = process.env[k];
+
+  try {
+    // 1. Unenforced mode: passes without X-Firebase-AppCheck and does NOT set appCheckVerified=true
+    process.env.FIREBASE_APP_CHECK_ENFORCED = 'false';
+    const unenfReq = {
+      headers: {},
+      method: 'POST',
+      path: '/api/ai/classify',
+      auth: { uid: 'u_1', appCheckVerified: false },
+    } as unknown as AuthedRequest;
+    let unenfNext = false;
+    let unenfStatus = 0;
+    await verifyAppCheck(
+      unenfReq,
+      { status: (c: number) => { unenfStatus = c; return { json: () => undefined }; } } as unknown as Response,
+      () => { unenfNext = true; }
+    );
+    assert.equal(unenfNext, true);
+    assert.equal(unenfStatus, 0);
+    assert.equal(unenfReq.auth?.appCheckVerified, false);
+
+    // 2. Enforced mode: valid, expired (401 APP_CHECK_EXPIRED), invalid (401 APP_CHECK_INVALID), infra (503)
+    process.env.FIREBASE_APP_CHECK_ENFORCED = 'true';
+    setTestAppCheckVerifier(async () => undefined);
+    const validReq = {
+      headers: { 'x-firebase-appcheck': 'valid.app.check.token' },
+      method: 'POST',
+      path: '/api/ai/classify',
+      auth: { uid: 'u_1', appCheckVerified: false },
+    } as unknown as AuthedRequest;
+    let validNext = false;
+    await verifyAppCheck(
+      validReq,
+      { status: () => ({ json: () => undefined }) } as unknown as Response,
+      () => { validNext = true; }
+    );
+    assert.equal(validNext, true);
+    assert.equal(validReq.auth?.appCheckVerified, true);
+
+    setTestAppCheckVerifier(async () => {
+      const e = new Error('Decoding App Check token failed: token expired');
+      (e as { code?: string }).code = 'app-check/invalid-argument';
+      throw e;
+    });
+    let expStatus = 0;
+    let expCode = '';
+    await verifyAppCheck(
+      { headers: { 'x-firebase-appcheck': 'expired.token' }, method: 'POST', path: '/api/ai/classify' } as unknown as AuthedRequest,
+      { status: (c: number) => { expStatus = c; return { json: (o: { code?: string }) => { expCode = o.code || ''; } }; } } as unknown as Response,
+      () => { assert.fail('Expired App Check token must not call next()'); }
+    );
+    assert.equal(expStatus, 401);
+    assert.equal(expCode, 'APP_CHECK_EXPIRED');
+
+    setTestAppCheckVerifier(async () => {
+      const e = new Error('Failed to fetch JWKS certificate');
+      (e as { code?: string }).code = 'app-check/internal-error';
+      throw e;
+    });
+    let infStatus = 0;
+    let infCode = '';
+    await verifyAppCheck(
+      { headers: { 'x-firebase-appcheck': 'any.token' }, method: 'POST', path: '/api/ai/classify' } as unknown as AuthedRequest,
+      { status: (c: number) => { infStatus = c; return { json: (o: { code?: string }) => { infCode = o.code || ''; } }; } } as unknown as Response,
+      () => { assert.fail('App Check infra failure must fail closed with 503'); }
+    );
+    assert.equal(infStatus, 503);
+    assert.equal(infCode, 'APP_CHECK_INFRA_UNAVAILABLE');
+
+    assert.equal(classifyAppCheckError({ code: 'app-check/invalid-argument' }).code, 'APP_CHECK_INVALID');
+
+    // 3. Prod guard on setTestAppCheckVerifier
+    process.env.NODE_ENV = 'production';
+    assert.throws(
+      () => setTestAppCheckVerifier(async () => undefined),
+      /TEST_APP_CHECK_VERIFIER_FORBIDDEN_IN_PRODUCTION/
+    );
+    setTestAppCheckVerifier(null);
+    process.env.NODE_ENV = prevNodeEnv;
+
+    // 4. STRICT_PROD_STARTUP gates: debug token hard block, missing critical vars block, optional vars allowed
+    process.env.STRICT_PROD_STARTUP = 'false';
+    process.env.FIREBASE_APP_CHECK_DEBUG_TOKEN = 'debug-token-never-in-prod';
+    assert.throws(
+      () => validateStartupConfiguration(true, false, { projectId: 'wise-leaf-ljp90', databaseId: PROD_DB }),
+      /APP_CHECK_DEBUG_TOKEN_FORBIDDEN_IN_PRODUCTION/
+    );
+    delete process.env.FIREBASE_APP_CHECK_DEBUG_TOKEN;
+
+    process.env.STRICT_PROD_STARTUP = 'true';
+    process.env.FIREBASE_PROJECT_ID = 'wise-leaf-ljp90';
+    process.env.FIRESTORE_DATABASE_ID = PROD_DB;
+    process.env.APP_URL = 'https://durusto.onrender.com';
+    process.env.CORS_ALLOWED_ORIGINS = 'https://durusto.onrender.com';
+    process.env.OTP_HMAC_SECRET = '9f2c8b4e6a1d7f3c0b5e8a2d4f6c9e1b3a5d7f9c2e4b6a8d';
+    process.env.REQUIRE_REDIS_RATE_LIMIT = 'false';
+    process.env.FIREBASE_APP_CHECK_ENFORCED = 'false';
+    delete process.env.REDIS_URL;
+    delete process.env.SMS_PROVIDER;
+    delete process.env.SMS_API_KEY;
+    delete process.env.CERTIN_LOG_SINK_URL;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.CLOUDINARY_CLOUD_NAME;
+    delete process.env.MAPPLS_CLIENT_ID;
+    delete process.env.MAPPLS_REST_KEY;
+
+    // Minimal required config MUST pass even with all optional integrations unset
+    assert.doesNotThrow(() =>
+      validateStartupConfiguration(true, false, { projectId: 'wise-leaf-ljp90', databaseId: PROD_DB })
+    );
+
+    // Missing projectId, (default) DB, missing HTTPS origin, weak secret, and enforced App Check without key MUST fail
+    assert.throws(
+      () => validateStartupConfiguration(true, false, { projectId: '', databaseId: PROD_DB }),
+      /FIREBASE_PROJECT_ID/
+    );
+    assert.throws(
+      () => validateStartupConfiguration(true, false, { projectId: 'wise-leaf-ljp90', databaseId: '(default)' }),
+      /FIRESTORE_DATABASE_ID/
+    );
+    process.env.APP_URL = '';
+    process.env.RENDER_EXTERNAL_URL = '';
+    process.env.CORS_ALLOWED_ORIGINS = '';
+    assert.throws(
+      () => validateStartupConfiguration(true, false, { projectId: 'wise-leaf-ljp90', databaseId: PROD_DB }),
+      /No valid HTTPS origin/
+    );
+    process.env.APP_URL = 'https://durusto.onrender.com';
+    process.env.OTP_HMAC_SECRET = 'changeme-weak-placeholder-123456';
+    assert.throws(
+      () => validateStartupConfiguration(true, false, { projectId: 'wise-leaf-ljp90', databaseId: PROD_DB }),
+      /weak placeholder/
+    );
+    process.env.OTP_HMAC_SECRET = '9f2c8b4e6a1d7f3c0b5e8a2d4f6c9e1b3a5d7f9c2e4b6a8d';
+    process.env.FIREBASE_APP_CHECK_ENFORCED = 'true';
+    assert.throws(
+      () => validateStartupConfiguration(true, false, { projectId: 'wise-leaf-ljp90', databaseId: PROD_DB }),
+      /VITE_FIREBASE_APP_CHECK_SITE_KEY/
+    );
+
+    // 5. CSP & apiClient refresh-retry contracts
+    const serverSrc = fs.readFileSync(path.resolve('server.ts'), 'utf8');
+    assert.ok(serverSrc.includes("'https://www.google.com'") && serverSrc.includes("'https://www.recaptcha.net'"), 'Prod CSP must allow reCAPTCHA v3 hosts');
+    const apiClientSrc = fs.readFileSync(path.resolve('src/lib/apiClient.ts'), 'utf8');
+    assert.ok(apiClientSrc.includes("body?.code === 'APP_CHECK_EXPIRED' || body?.code === 'APP_CHECK_INVALID'"), 'apiClient must handle expired/invalid App Check tokens');
+    assert.ok(apiClientSrc.includes('getAppCheckTokenString(true)'), 'apiClient must force-refresh App Check token once on expiry');
+
+    console.log('PASS [17] Phase 2 App Check enforced/unenforced/expired/503, debug-token block, STRICT_PROD_STARTUP gates, CSP & retry contracts');
+  } finally {
+    setTestAppCheckVerifier(null);
+    if (prevEnf === undefined) delete process.env.FIREBASE_APP_CHECK_ENFORCED;
+    else process.env.FIREBASE_APP_CHECK_ENFORCED = prevEnf;
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+    for (const k of savedEnvKeys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  }
+}
+
+function testZeroCostBudgetGuardsAndFallbacks() {
+  const prevEnv = {
+    NODE_ENV: process.env.NODE_ENV,
+    ZERO_COST_MODE: process.env.ZERO_COST_MODE,
+    AI_DAILY_USER_LIMIT: process.env.AI_DAILY_USER_LIMIT,
+    AI_DAILY_GLOBAL_LIMIT: process.env.AI_DAILY_GLOBAL_LIMIT,
+    MAPPLS_DAILY_GLOBAL_LIMIT: process.env.MAPPLS_DAILY_GLOBAL_LIMIT,
+    CLOUDINARY_DAILY_GLOBAL_LIMIT: process.env.CLOUDINARY_DAILY_GLOBAL_LIMIT,
+  };
+  try {
+    delete process.env.NODE_ENV;
+    delete process.env.ZERO_COST_MODE;
+    delete process.env.AI_DAILY_USER_LIMIT;
+    delete process.env.AI_DAILY_GLOBAL_LIMIT;
+    delete process.env.MAPPLS_DAILY_GLOBAL_LIMIT;
+    delete process.env.CLOUDINARY_DAILY_GLOBAL_LIMIT;
+    resetDailyQuotasForTests();
+
+    // 1. Default zero-cost caps are conservative
+    const cfg = getBudgetGuardConfig();
+    assert.equal(cfg.zeroCostMode, true);
+    assert.equal(cfg.aiDailyUserLimit, 5);
+    assert.equal(cfg.aiDailyGlobalLimit, 50);
+    assert.equal(cfg.mapplsDailyGlobalLimit, 500);
+    assert.equal(cfg.cloudinaryDailyGlobalLimit, 30);
+    assert.equal(cfg.cloudinaryMaxImageBytes, 5_000_000);
+    assert.equal(cfg.cloudinaryMaxVideoBytes, 25_000_000);
+
+    // 2. Per-user daily limit & global daily limit fail closed without inflating counts
+    const day1 = Date.UTC(2026, 5, 1, 12, 0, 0);
+    assert.equal(
+      checkAndConsumeDailyQuota({ scope: 'ai_classify', globalLimit: 3, userLimit: 2, uid: 'u_a', nowMs: day1 }).allowed,
+      true
+    );
+    assert.equal(
+      checkAndConsumeDailyQuota({ scope: 'ai_classify', globalLimit: 3, userLimit: 2, uid: 'u_a', nowMs: day1 }).allowed,
+      true
+    );
+    const userBlocked = checkAndConsumeDailyQuota({
+      scope: 'ai_classify',
+      globalLimit: 3,
+      userLimit: 2,
+      uid: 'u_a',
+      nowMs: day1,
+    });
+    assert.equal(userBlocked.allowed, false);
+    assert.equal(userBlocked.reason, 'USER_DAILY_LIMIT');
+    assert.equal(userBlocked.globalUsed, 2, 'Blocked call must not consume global quota');
+    assert.ok(userBlocked.retryAfterSec >= 60);
+
+    // Second user can still use remaining global slot
+    assert.equal(
+      checkAndConsumeDailyQuota({ scope: 'ai_classify', globalLimit: 3, userLimit: 2, uid: 'u_b', nowMs: day1 }).allowed,
+      true
+    );
+    const globalBlocked = checkAndConsumeDailyQuota({
+      scope: 'ai_classify',
+      globalLimit: 3,
+      userLimit: 2,
+      uid: 'u_c',
+      nowMs: day1,
+    });
+    assert.equal(globalBlocked.allowed, false);
+    assert.equal(globalBlocked.reason, 'GLOBAL_DAILY_LIMIT');
+    assert.equal(globalBlocked.globalUsed, 3);
+
+    // 3. Auto-reset at next UTC day
+    const day2 = Date.UTC(2026, 5, 2, 0, 1, 0);
+    assert.equal(
+      checkAndConsumeDailyQuota({ scope: 'ai_classify', globalLimit: 3, userLimit: 2, uid: 'u_a', nowMs: day2 }).allowed,
+      true
+    );
+
+    // 4. Limit 0 disables scope fail-closed
+    const disabled = checkAndConsumeDailyQuota({ scope: 'mappls_outbound', globalLimit: 0, nowMs: day2 });
+    assert.equal(disabled.allowed, false);
+    assert.equal(disabled.reason, 'SCOPE_DISABLED');
+
+    // 5. Status snapshot exposes aggregate counts only (no UIDs)
+    const statusJson = JSON.stringify(getBudgetGuardStatus(day2));
+    assert.equal(statusJson.includes('u_a'), false, 'Status must never leak UIDs');
+    assert.equal(statusJson.includes('IN_MEMORY_UTC_DAILY_BOUNDED'), true);
+
+    // 6. Test reset helper refuses execution in production
+    process.env.NODE_ENV = 'production';
+    assert.throws(() => resetDailyQuotasForTests(), /TEST_QUOTA_RESET_FORBIDDEN_IN_PRODUCTION/);
+    delete process.env.NODE_ENV;
+    resetDailyQuotasForTests();
+
+    // 7. Static billing-safety checks across render.yaml, server.ts, server/mappls.ts, backup-firestore.sh
+    const renderYaml = fs.readFileSync(path.resolve('render.yaml'), 'utf8');
+    assert.ok(/^\s*plan:\s*free\s*$/m.test(renderYaml), 'render.yaml must use free plan (not paid starter)');
+    assert.equal(/^\s*plan:\s*starter\s*$/m.test(renderYaml), false, 'render.yaml must NOT specify paid starter plan');
+    assert.ok(renderYaml.includes('ZERO_COST_MODE'), 'render.yaml must declare ZERO_COST_MODE');
+
+    const serverSrc = fs.readFileSync(path.resolve('server.ts'), 'utf8');
+    const consentIdx = serverSrc.indexOf("purposeId: 'AI_PROBLEM_CLASSIFICATION'");
+    const aiCacheIdx = serverSrc.indexOf('getCachedAiResult(aiCacheKey)');
+    const aiQuotaIdx = serverSrc.indexOf("scope: 'ai_classify'");
+    const geminiCallIdx = serverSrc.indexOf('ai.interactions.create(');
+    assert.ok(consentIdx > 0 && aiCacheIdx > consentIdx, 'DPDP consent must be checked BEFORE AI cache lookup');
+    assert.ok(aiQuotaIdx > aiCacheIdx && geminiCallIdx > aiQuotaIdx, 'Daily AI quota must be enforced BEFORE calling Gemini');
+    assert.ok(serverSrc.includes("scope: 'cloudinary_upload_sig'"), 'Cloudinary upload signature route must enforce daily quota');
+    assert.ok(serverSrc.includes('budgetCfg.cloudinaryMaxVideoBytes'), 'Video uploads must honor zero-cost size cap');
+
+    const mapplsSrc = fs.readFileSync(path.resolve('server/mappls.ts'), 'utf8');
+    for (const prefix of ['text:', 'nearby:', 'dm:', 'route:', 'poi:']) {
+      assert.ok(mapplsSrc.includes(`\`${prefix}`), `Mappls endpoint missing cache key prefix ${prefix}`);
+    }
+    assert.ok(mapplsSrc.includes('enforceMapplsDailyQuota(res)'), 'Mappls routes must enforce daily outbound quota');
+
+    const backupSrc = fs.readFileSync(path.resolve('scripts/backup-firestore.sh'), 'utf8');
+    assert.ok(backupSrc.includes('--execute'), 'Firestore backup script must remain dry-run by default');
+
+    console.log('PASS [18] Zero-cost guardrails: Render free plan, daily UTC user/global quotas, AI consent-first cache, Mappls 5-route caching & Cloudinary caps');
+  } finally {
+    if (prevEnv.NODE_ENV === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevEnv.NODE_ENV;
+    if (prevEnv.ZERO_COST_MODE === undefined) delete process.env.ZERO_COST_MODE;
+    else process.env.ZERO_COST_MODE = prevEnv.ZERO_COST_MODE;
+    if (prevEnv.AI_DAILY_USER_LIMIT === undefined) delete process.env.AI_DAILY_USER_LIMIT;
+    else process.env.AI_DAILY_USER_LIMIT = prevEnv.AI_DAILY_USER_LIMIT;
+    if (prevEnv.AI_DAILY_GLOBAL_LIMIT === undefined) delete process.env.AI_DAILY_GLOBAL_LIMIT;
+    else process.env.AI_DAILY_GLOBAL_LIMIT = prevEnv.AI_DAILY_GLOBAL_LIMIT;
+    if (prevEnv.MAPPLS_DAILY_GLOBAL_LIMIT === undefined) delete process.env.MAPPLS_DAILY_GLOBAL_LIMIT;
+    else process.env.MAPPLS_DAILY_GLOBAL_LIMIT = prevEnv.MAPPLS_DAILY_GLOBAL_LIMIT;
+    if (prevEnv.CLOUDINARY_DAILY_GLOBAL_LIMIT === undefined) delete process.env.CLOUDINARY_DAILY_GLOBAL_LIMIT;
+    else process.env.CLOUDINARY_DAILY_GLOBAL_LIMIT = prevEnv.CLOUDINARY_DAILY_GLOBAL_LIMIT;
+  }
+}
+
+function testProductCompletionPhase1Guards() {
+  const fsSvcSrc = fs.readFileSync(path.resolve('src/lib/firestoreService.ts'), 'utf8');
+  assert.ok(fsSvcSrc.includes('export async function loadProVerificationPrivateFs'), 'Must expose on-demand private verification loader');
+  const subProsStart = fsSvcSrc.indexOf('export function subscribeProfessionals');
+  const subProsEnd = fsSvcSrc.indexOf('export function subscribeUserRequests');
+  const subProsBlock = fsSvcSrc.slice(subProsStart, subProsEnd);
+  assert.equal(subProsBlock.includes('private'), false, 'Public subscribeProfessionals listener must NEVER bulk-read private verification docs');
+  assert.ok(fsSvcSrc.includes('...(cmp.customerUid ? { customerUid: cmp.customerUid } : {})'), 'createComplaintFs must persist customerUid when available');
+  assert.ok(fsSvcSrc.includes('...(cmp.assignedProId ? { assignedProId: cmp.assignedProId } : {})'), 'createComplaintFs must persist assignedProId when available');
+
+  const ctxSrc = fs.readFileSync(path.resolve('src/context/DurustoContext.tsx'), 'utf8');
+  assert.ok(ctxSrc.includes('saveRepairCardFs(card)\n        .then('), 'confirmCustomerResolution must sequence repairCard write before booking transition');
+  assert.ok(ctxSrc.includes('addEvidenceMetadataFs(requestId, ev)\n        .then('), 'addEvidenceRecord must sequence evidence write before booking transition');
+  assert.ok(ctxSrc.includes('createComplaintFs(cmp)\n        .then('), 'raiseComplaint must sequence complaint write before repair card link');
+
+  const entrySrc = fs.readFileSync(path.resolve('src/components/EntryScreen.tsx'), 'utf8');
+  assert.equal(entrySrc.includes('Demo fallback'), false, 'EntryScreen must not hardcode misleading Demo fallback status');
+  assert.equal(entrySrc.includes('Local preview'), false, 'EntryScreen must not hardcode misleading Local preview status');
+
+  const bwSrc = fs.readFileSync(path.resolve('src/components/BookingWorkspace.tsx'), 'utf8');
+  assert.ok(bwSrc.includes('if (file.size > 25_000_000)'), 'BookingWorkspace must enforce zero-cost 25 MB client video check');
+  assert.ok(bwSrc.includes('res.status === 413') && bwSrc.includes('res.status === 429'), 'BookingWorkspace must handle HTTP 413 and 429 distinctly');
+  assert.ok(bwSrc.includes('if (editTermsOpen) return;'), 'BookingWorkspace must resync agreement terms when newer version arrives while editor is closed');
+  assert.ok(bwSrc.includes('codeStatusNote'), 'BookingWorkspace must surface honest verification-code server status instead of silent failure');
+  assert.ok(bwSrc.includes('Local preview only — NOT uploaded to cloud'), 'BookingWorkspace must label local-only evidence honestly');
+
+  const helpSrc = fs.readFileSync(path.resolve('src/components/HelpSupportPanel.tsx'), 'utf8');
+  assert.ok(helpSrc.includes('filename reference') && helpSrc.includes('not uploaded to cloud storage'), 'HelpSupportPanel must clarify attachments are filename metadata only');
+  assert.ok(helpSrc.includes('res.status === 503'), 'HelpSupportPanel reply action must surface honest HTTP 503 status');
+
+  const proDashSrc = fs.readFileSync(path.resolve('src/components/ProfessionalDashboard.tsx'), 'utf8');
+  assert.ok(proDashSrc.includes('myActiveBookings.length > 1'), 'ProfessionalDashboard must offer multi-booking switcher');
+  assert.ok(proDashSrc.includes("id: 'alerts'") && proDashSrc.includes('markNotificationRead'), 'ProfessionalDashboard must display in-app notifications');
+  assert.ok(proDashSrc.includes('Primary Service Category') && proDashSrc.includes('Add skill'), 'ProfessionalDashboard must allow editing category, subcategories, and skills');
+
+  const adminDashSrc = fs.readFileSync(path.resolve('src/components/AdminDashboard.tsx'), 'utf8');
+  assert.ok(adminDashSrc.includes('loadProVerificationPrivateFs(proId)'), 'AdminDashboard must load private verification docs on demand');
+  assert.ok(adminDashSrc.includes('docsErrorByPro'), 'AdminDashboard must surface inline error if private doc read fails');
+  assert.ok(adminDashSrc.includes('expandedBookingId'), 'AdminDashboard must provide expandable read-only booking detail view');
+
+  const adminCompSrc = fs.readFileSync(path.resolve('src/components/AdminCompliancePanel.tsx'), 'utf8');
+  assert.ok(adminCompSrc.includes('zeroCostGuardrails'), 'AdminCompliancePanel must expose zero-cost quota guardrails when returned by server');
+
+  console.log('PASS [19] Product Completion Phase 1: on-demand private doc review, sequenced Firestore writes, honest status/evidence/attachment copy, 25 MB/413/429 handling, pro onboarding editor & alerts');
+}
+
 async function main() {
   testComplianceRegistry();
   testConsentErasureAndExports();
@@ -1392,6 +1799,9 @@ async function main() {
   await testRootLevelArchitectureRemediations();
   testMission01ClosureGuards();
   await testCloudinaryPrivateMediaAndBackupAutomation();
+  await testPhase2FirebaseAppCheckAndStartupGates();
+  testZeroCostBudgetGuardsAndFallbacks();
+  testProductCompletionPhase1Guards();
   console.log('ALL ENTERPRISE SECURITY, DPDP & INDIA COMPLIANCE VERIFICATION TESTS PASSED.');
 }
 

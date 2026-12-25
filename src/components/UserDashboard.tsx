@@ -32,12 +32,14 @@ import { BookingWorkspace } from './BookingWorkspace';
 import { LocationPicker, type LocationPickerValue } from './LocationPicker';
 import { PrivacyRightsPanel } from './PrivacyRightsPanel';
 import { HelpSupportPanel } from './HelpSupportPanel';
+import { SlotPickerCard } from './SlotPickerCard';
+import { DEFAULT_APP_TIMEZONE, getDefaultAppointmentDate, validateOneHourSlot } from '../lib/scheduling';
 import { MAX_DISPATCH_PROS } from '../lib/firestoreService';
 import { computeFairLocationMatchScore, formatDistanceKm, formatDurationMinutes, isValidLatLng } from '../lib/geo';
 import { mapplsApi, type MapplsDistanceEntry } from '../lib/mapplsClient';
 import { authorizedFetch, hasAiConsentOptInHint } from '../lib/apiClient';
 import { PRIVACY_NOTICE_VERSION } from '../data/complianceRegistry';
-import type { AddressLabelType, GeoCoordinates } from '../types';
+import type { AddressLabelType, GeoCoordinates, TimeSlotWindow } from '../types';
 
 type UserTab = 'discover' | 'categories' | 'bookings' | 'cards' | 'addresses' | 'notifications' | 'profile' | 'privacy' | 'support';
 
@@ -85,6 +87,17 @@ export const UserDashboard: React.FC = () => {
   const [dispatching, setDispatching] = useState(false);
   const [dispatchError, setDispatchError] = useState('');
   const [detailPro, setDetailPro] = useState<ProfessionalProfile | null>(null);
+  const [preferredDate, setPreferredDate] = useState(() => getDefaultAppointmentDate(new Date(), DEFAULT_APP_TIMEZONE));
+  const [preferredStartTime, setPreferredStartTime] = useState('10:00');
+  const [preferredSlot, setPreferredSlot] = useState<TimeSlotWindow | null>(() => {
+    const res = validateOneHourSlot({
+      date: getDefaultAppointmentDate(new Date(), DEFAULT_APP_TIMEZONE),
+      startTime: '10:00',
+      endTime: '11:00',
+      timezone: DEFAULT_APP_TIMEZONE,
+    });
+    return res.valid && res.slot ? res.slot : null;
+  });
 
   // Address form (structured Mappls-ready location)
   const [addrLabelType, setAddrLabelType] = useState<AddressLabelType>('Home');
@@ -267,8 +280,8 @@ export const UserDashboard: React.FC = () => {
       setAiError('Unsupported file format. Please choose a JPEG, PNG, WebP image, or video file.');
       return;
     }
-    if (file.size > 50_000_000) {
-      setAiError('File exceeds the 50 MB preview limit. Please choose a smaller file.');
+    if (file.size > 25_000_000) {
+      setAiError('File exceeds the 25 MB zero-cost preview limit. Please choose a smaller file.');
       return;
     }
     setAiError('');
@@ -366,11 +379,13 @@ export const UserDashboard: React.FC = () => {
         setAiError(
           res.status === 401
             ? 'Live Gemini AI requires a verified signed-in account. Showing clearly labeled DEMO_FALLBACK keyword suggestion.'
-            : res.status === 503 && code === 'GEMINI_NOT_CONFIGURED'
-              ? 'Live Gemini AI requires GEMINI_API_KEY to be configured on the server. Showing clearly labeled DEMO_FALLBACK keyword suggestion.'
-              : res.status === 504 && code === 'GEMINI_TIMEOUT'
-                ? 'Gemini AI request timed out; showing clearly labeled DEMO_FALLBACK keyword suggestion.'
-                : 'Gemini backend is temporarily unavailable; showing clearly labeled DEMO_FALLBACK keyword suggestion.'
+            : res.status === 429 && code === 'AI_DAILY_QUOTA_REACHED'
+              ? 'Daily free AI classification limit reached; showing clearly labeled DEMO_FALLBACK keyword suggestion. You can also browse categories directly.'
+              : res.status === 503 && code === 'GEMINI_NOT_CONFIGURED'
+                ? 'Live Gemini AI requires GEMINI_API_KEY to be configured on the server. Showing clearly labeled DEMO_FALLBACK keyword suggestion.'
+                : res.status === 504 && code === 'GEMINI_TIMEOUT'
+                  ? 'Gemini AI request timed out; showing clearly labeled DEMO_FALLBACK keyword suggestion.'
+                  : 'Gemini backend is temporarily unavailable; showing clearly labeled DEMO_FALLBACK keyword suggestion.'
         );
       }
     } catch {
@@ -425,6 +440,7 @@ export const UserDashboard: React.FC = () => {
         aiRecommendedCategory: aiResult?.categoryName,
         discoveryMediaName: mediaPreview?.name,
         selectedProIds: selectedProIds.slice(0, MAX_DISPATCH_PROS),
+        requestedSlot: preferredSlot || undefined,
       });
       if (!created) {
         setDispatchError('Could not confirm dispatch with Firestore. Your request was NOT sent — please check your connection or permissions and try again.');
@@ -886,18 +902,30 @@ export const UserDashboard: React.FC = () => {
                   )}
 
                   {selectedProIds.length > 0 && (
-                    <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--brand)] bg-[var(--surface)] p-4">
-                      <p className="text-sm font-medium text-[var(--ink)]">
-                        {selectedProIds.length}/{MAX_DISPATCH_PROS} professional(s) selected. First eligible acceptance wins a provisional slot.
-                      </p>
-                      <button
-                        type="button"
-                        disabled={dispatching}
-                        onClick={handleDispatchSelected}
-                        className="min-h-[46px] rounded-xl bg-[var(--brand)] px-6 text-sm font-semibold text-[var(--brand-ink)] hover:bg-[var(--brand-hover)] disabled:opacity-60 cursor-pointer"
-                      >
-                        {dispatching ? 'Dispatching...' : tr(lang, 'sendRequest')}
-                      </button>
+                    <div className="space-y-4">
+                      <SlotPickerCard
+                        title="Choose preferred 1-hour appointment slot"
+                        subtitle="Professionals can accept this slot or propose an alternate 1-hour window before final confirmation."
+                        timezone={DEFAULT_APP_TIMEZONE}
+                        selectedDate={preferredDate}
+                        selectedStartTime={preferredStartTime}
+                        onChangeDate={setPreferredDate}
+                        onChangeStartTime={setPreferredStartTime}
+                        onSelectValidSlot={setPreferredSlot}
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--brand)] bg-[var(--surface)] p-4">
+                        <p className="text-sm font-medium text-[var(--ink)]">
+                          {selectedProIds.length}/{MAX_DISPATCH_PROS} professional(s) selected. First eligible acceptance enters slot &amp; agreement negotiation.
+                        </p>
+                        <button
+                          type="button"
+                          disabled={dispatching}
+                          onClick={handleDispatchSelected}
+                          className="min-h-[46px] rounded-xl bg-[var(--brand)] px-6 text-sm font-semibold text-[var(--brand-ink)] hover:bg-[var(--brand-hover)] disabled:opacity-60 cursor-pointer"
+                        >
+                          {dispatching ? 'Dispatching...' : tr(lang, 'sendRequest')}
+                        </button>
+                      </div>
                     </div>
                   )}
                 </section>
@@ -1173,23 +1201,29 @@ export const UserDashboard: React.FC = () => {
           {tab === 'notifications' && (
             <div className="space-y-4">
               <h1 className="font-display text-2xl font-bold text-[var(--ink)]">Notifications</h1>
-              {myNotifications.map((n) => (
-                <div key={n.id} className="flex items-start justify-between gap-4 rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-4 text-sm">
-                  <div>
-                    <p className={`font-semibold ${n.read ? 'text-[var(--muted)]' : 'text-[var(--ink)]'}`}>{n.title}</p>
-                    <p className="mt-1 text-xs text-[var(--muted)]">{n.body}</p>
+              {myNotifications.length === 0 ? (
+                <p className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-6 text-center text-sm text-[var(--muted)]">
+                  No alerts yet. Booking updates, agreement changes, and complaint updates appear here.
+                </p>
+              ) : (
+                myNotifications.map((n) => (
+                  <div key={n.id} className="flex items-start justify-between gap-4 rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-4 text-sm">
+                    <div>
+                      <p className={`font-semibold ${n.read ? 'text-[var(--muted)]' : 'text-[var(--ink)]'}`}>{n.title}</p>
+                      <p className="mt-1 text-xs text-[var(--muted)]">{n.body}</p>
+                    </div>
+                    {!n.read && (
+                      <button
+                        type="button"
+                        onClick={() => markNotificationRead(n.id)}
+                        className="text-xs font-semibold text-[var(--brand)] cursor-pointer shrink-0"
+                      >
+                        Mark read
+                      </button>
+                    )}
                   </div>
-                  {!n.read && (
-                    <button
-                      type="button"
-                      onClick={() => markNotificationRead(n.id)}
-                      className="text-xs font-semibold text-[var(--brand)] cursor-pointer shrink-0"
-                    >
-                      Mark read
-                    </button>
-                  )}
-                </div>
-              ))}
+                ))
+              )}
             </div>
           )}
 

@@ -86,5 +86,8 @@ jobs:
       - name: Run Trust, Verification Codes & Complaint Management suite
         run: npm run test:trust
 
-      - name: Run Firestore Emulator security, concurrency & agreement tests (PASS [1]-[17])
+      - name: Run Phase 2 Milestone 1 Scheduling, DST, Proposal Integrity & Lock Lifecycle suite
+        run: npm run test:scheduling
+
+      - name: Run Firestore Emulator security, concurrency, agreement & Milestone 1 remediation tests (PASS [1]-[19])
         run: npx --yes firebase-tools@15 emulators:exec --only firestore --project durusto-rules-test "npx tsx firestore.rules.test.ts"

@@ -44,6 +44,14 @@ async function main() {
         uid: 'user_b', role: 'USER', displayName: 'User B', preferredLanguage: 'en',
         verificationStatus: 'Email Verified', createdAt: new Date(), updatedAt: new Date(),
       });
+      await setDoc(doc(db, 'users', 'pro_1'), {
+        uid: 'pro_1', role: 'SERVICE_PROFESSIONAL', displayName: 'Pro One', preferredLanguage: 'en',
+        verificationStatus: 'Email Verified', createdAt: new Date(), updatedAt: new Date(),
+      });
+      await setDoc(doc(db, 'users', 'pro_2'), {
+        uid: 'pro_2', role: 'SERVICE_PROFESSIONAL', displayName: 'Pro Two', preferredLanguage: 'en',
+        verificationStatus: 'Email Verified', createdAt: new Date(), updatedAt: new Date(),
+      });
       await setDoc(doc(db, 'users', 'user_a', 'private', 'info'), {
         uid: 'user_a', email: 'a@example.com', mobile: '+91 90000 00001', updatedAt: new Date(),
       });
@@ -211,15 +219,39 @@ async function main() {
     await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_1', 'agreements', 'v1'), {
       userConfirmed: true, updatedAt: serverTimestamp(),
     }));
-    // Pro confirms v2 -> booking becomes CONFIRMED -> exact address unlocked ONLY for pro_1
+    // Pro records agreement v2 confirmation WITHOUT directly setting status: CONFIRMED (server-only)
     const confirmV2 = writeBatch(pro1);
     confirmV2.update(doc(pro1, 'serviceRequests', 'req_1', 'agreements', 'v2'), {
       proConfirmed: true, updatedAt: serverTimestamp(),
     });
     confirmV2.update(doc(pro1, 'serviceRequests', 'req_1'), {
-      proAgreedVersion: 2, status: 'CONFIRMED', updatedAt: serverTimestamp(),
+      proAgreedVersion: 2, status: 'MUTUAL_AGREEMENT_PENDING', updatedAt: serverTimestamp(),
     });
     await assertSucceeds(confirmV2.commit());
+    // Direct client CONFIRMED & MUTUAL_SLOT_ACCEPTED bypasses MUST fail for customer, pro, and admin web client
+    await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_1'), {
+      status: 'CONFIRMED', updatedAt: serverTimestamp(),
+    }));
+    await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_1'), {
+      status: 'CONFIRMED', updatedAt: serverTimestamp(),
+    }));
+    await assertFails(updateDoc(doc(admin, 'serviceRequests', 'req_1'), {
+      status: 'CONFIRMED', updatedAt: serverTimestamp(),
+    }));
+    await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_1'), {
+      status: 'MUTUAL_SLOT_ACCEPTED', updatedAt: serverTimestamp(),
+    }));
+    await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_1'), {
+      status: 'MUTUAL_SLOT_ACCEPTED', updatedAt: serverTimestamp(),
+    }));
+    // Address MUST remain locked while status is still pre-CONFIRMED
+    await assertFails(getDoc(doc(pro1, 'serviceRequests', 'req_1', 'private', 'address')));
+    // Trusted server Admin SDK confirms booking (bypasses rules only inside server scheduling tx)
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), 'serviceRequests', 'req_1'), {
+        status: 'CONFIRMED', updatedAt: new Date(),
+      });
+    });
     await assertSucceeds(getDoc(doc(pro1, 'serviceRequests', 'req_1', 'private', 'address')));
     await assertFails(getDoc(doc(pro2, 'serviceRequests', 'req_1', 'private', 'address')));
     // Cannot flip confirmed back to false
@@ -231,7 +263,7 @@ async function main() {
       status: 'PROVIDER_ARRIVED', updatedAt: serverTimestamp(),
     }));
     await assertSucceeds(getDoc(doc(pro1, 'serviceRequests', 'req_1', 'private', 'address')));
-    console.log('PASS [6-7] Invalid transitions blocked, mutual agreement v1->v2 invalidation/locking, post-CONFIRMED address release & PROVIDER_ARRIVED transition');
+    console.log('PASS [6-7] Invalid transitions & direct client CONFIRMED bypass blocked, agreement v1->v2 locking, Admin-SDK CONFIRMED address release & PROVIDER_ARRIVED transition');
 
     // 8. REAL CONCURRENT ACCEPTANCE TRANSACTION TEST (two eligible pros race simultaneously)
     const dispatch = writeBatch(userA);
@@ -744,6 +776,152 @@ async function main() {
       createdAt: serverTimestamp(),
     }));
     console.log('PASS [17] verificationChallenges/counters deny-all, complaint subcollection scoping & evidence mediaType image verified');
+
+    // 18. Phase 2 Milestone 1: Scheduling collections & address privacy across scheduling states
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'serviceRequests', 'req_sched'), {
+        id: 'req_sched', repairId: 'REP-SCHED-1', userId: 'user_a', userName: 'User A',
+        assignedProId: 'pro_1', assignedProName: 'Pro One', categoryId: 'plumbing',
+        problemText: 'Scheduling privacy test', status: 'SLOT_NEGOTIATION',
+        agreementVersion: 1, userAgreedVersion: 0, proAgreedVersion: 0, slotProposalVersion: 1,
+        invitedProIds: ['pro_1'], createdAt: new Date(), updatedAt: new Date(),
+      });
+      await setDoc(doc(db, 'serviceRequests', 'req_sched', 'private', 'address'), {
+        fullAddress: 'Flat 402 Secret Lane', updatedAt: new Date(),
+      });
+      await setDoc(doc(db, 'serviceRequests', 'req_sched', 'slotProposals', 'sp_v1'), {
+        id: 'sp_v1', requestId: 'req_sched', date: '2026-12-28', startTime: '10:00', endTime: '11:00',
+        timezone: 'Asia/Kolkata', version: 1, status: 'PENDING',
+      });
+      await setDoc(doc(db, 'providerSlotLocks', 'lock_test_1'), {
+        id: 'lock_test_1', proId: 'pro_1', requestId: 'req_sched',
+        date: '2026-12-28', startUtc: '2026-12-28T04:30:00.000Z', endUtc: '2026-12-28T05:30:00.000Z', status: 'LOCKED',
+      });
+    });
+    // Exact customer address stays locked during SLOT_NEGOTIATION
+    await assertFails(getDoc(doc(pro1, 'serviceRequests', 'req_sched', 'private', 'address')));
+    // providerSlotLocks deny-all for all clients including admin
+    await assertFails(getDoc(doc(userA, 'providerSlotLocks', 'lock_test_1')));
+    await assertFails(getDoc(doc(pro1, 'providerSlotLocks', 'lock_test_1')));
+    await assertFails(getDoc(doc(admin, 'providerSlotLocks', 'lock_test_1')));
+    await assertFails(setDoc(doc(pro1, 'providerSlotLocks', 'lock_spoof'), { status: 'RELEASED' }));
+    // slotProposals: participants & admin can read; strangers denied; ALL client writes denied
+    await assertSucceeds(getDoc(doc(userA, 'serviceRequests', 'req_sched', 'slotProposals', 'sp_v1')));
+    await assertSucceeds(getDoc(doc(pro1, 'serviceRequests', 'req_sched', 'slotProposals', 'sp_v1')));
+    await assertFails(getDoc(doc(userB, 'serviceRequests', 'req_sched', 'slotProposals', 'sp_v1')));
+    await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_sched', 'slotProposals', 'sp_spoof'), {
+      id: 'sp_spoof', requestId: 'req_sched', status: 'ACCEPTED',
+    }));
+    // providerAvailability: owner write ok; cross-pro write denied; out-of-bounds hours denied
+    await assertSucceeds(setDoc(doc(pro1, 'providerAvailability', 'pro_1'), {
+      proId: 'pro_1', timezone: 'Asia/Kolkata', workingDays: ['Mon', 'Tue', 'Wed'],
+      startHour: 9, endHour: 18, blockedDates: [], blockedPeriods: [], updatedAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(doc(pro2, 'providerAvailability', 'pro_1'), {
+      proId: 'pro_1', timezone: 'Asia/Kolkata', workingDays: ['Mon'],
+      startHour: 9, endHour: 18, blockedDates: [], blockedPeriods: [], updatedAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(doc(pro1, 'providerAvailability', 'pro_1'), {
+      proId: 'pro_1', timezone: 'Asia/Kolkata', workingDays: ['Mon'],
+      startHour: 4, endHour: 22, blockedDates: [], blockedPeriods: [], updatedAt: serverTimestamp(),
+    }));
+    console.log('PASS [18] Phase 2 Milestone 1 scheduling rules, slotLocks deny-all, slotProposals server-write-only & address privacy verified');
+
+    // 19. Milestone 1 Remediation: Forged scheduledSlot create, SLOT_PROPOSAL message forgery & providerAvailability hardening
+    // Forged scheduledSlot on create MUST fail
+    await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_forged_sched'), {
+      id: 'req_forged_sched', repairId: 'REP-FS-1', userId: 'user_a', userName: 'User A',
+      assignedProId: null, categoryId: 'plumbing', problemText: 'Forged scheduled slot',
+      status: 'SENT_TO_PROVIDERS', agreementVersion: 0, slotProposalVersion: 0,
+      scheduledSlot: {
+        date: '2026-12-28', startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata',
+        startUtc: '2026-12-28T04:30:00.000Z', endUtc: '2026-12-28T05:30:00.000Z',
+        version: 1, proposalId: 'sp_fake', status: 'CONFIRMED', userConfirmedVersion: 1, proConfirmedVersion: 1,
+      },
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    // Non-zero slotProposalVersion on create MUST fail
+    await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_forged_ver'), {
+      id: 'req_forged_ver', repairId: 'REP-FV-1', userId: 'user_a', userName: 'User A',
+      assignedProId: null, categoryId: 'plumbing', problemText: 'Forged version',
+      status: 'SENT_TO_PROVIDERS', agreementVersion: 0, slotProposalVersion: 5,
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    // Malformed requestedSlot (out-of-hours) on create MUST fail; valid requestedSlot succeeds
+    await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_bad_slot'), {
+      id: 'req_bad_slot', repairId: 'REP-BS-1', userId: 'user_a', userName: 'User A',
+      assignedProId: null, categoryId: 'plumbing', problemText: 'Bad requested slot',
+      status: 'SENT_TO_PROVIDERS', agreementVersion: 0, slotProposalVersion: 0,
+      requestedSlot: {
+        date: '2026-12-28', startTime: '03:00', endTime: '04:00', timezone: 'Asia/Kolkata',
+        startUtc: '2026-12-27T21:30:00.000Z', endUtc: '2026-12-27T22:30:00.000Z',
+      },
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(setDoc(doc(userA, 'serviceRequests', 'req_good_slot'), {
+      id: 'req_good_slot', repairId: 'REP-GS-1', userId: 'user_a', userName: 'User A',
+      assignedProId: null, categoryId: 'plumbing', problemText: 'Valid requested slot',
+      status: 'SENT_TO_PROVIDERS', agreementVersion: 0, slotProposalVersion: 0,
+      requestedSlot: {
+        date: '2026-12-28', startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata',
+        startUtc: '2026-12-28T04:30:00.000Z', endUtc: '2026-12-28T05:30:00.000Z',
+      },
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    // Forged SLOT_PROPOSAL messages MUST fail for customer, pro, and admin web client
+    const forgedMsg = {
+      id: 'msg_forged_sp', senderId: 'user_a', senderName: 'User A', senderRole: 'USER',
+      body: 'Forged proposal', messageType: 'SLOT_PROPOSAL',
+      slotProposal: {
+        proposalId: 'sp_fake', requestId: 'req_sched', date: '2026-12-28',
+        startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata',
+        startUtc: '2026-12-28T04:30:00.000Z', endUtc: '2026-12-28T05:30:00.000Z',
+        proposedBy: 'user_a', proposedByName: 'User A', proposedByRole: 'USER',
+        version: 1, status: 'PENDING',
+      },
+      createdAt: serverTimestamp(),
+    };
+    await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_sched', 'messages', 'msg_forged_sp'), forgedMsg));
+    await assertFails(setDoc(doc(pro1, 'serviceRequests', 'req_sched', 'messages', 'msg_forged_sp_p'), {
+      ...forgedMsg, id: 'msg_forged_sp_p', senderId: 'pro_1', senderName: 'Pro One', senderRole: 'SERVICE_PROFESSIONAL',
+      slotProposal: { ...forgedMsg.slotProposal, proposedBy: 'pro_1', proposedByRole: 'SERVICE_PROFESSIONAL' },
+    }));
+    await assertFails(setDoc(doc(admin, 'serviceRequests', 'req_sched', 'messages', 'msg_forged_sp_a'), {
+      ...forgedMsg, id: 'msg_forged_sp_a', senderId: 'system', senderName: 'DURUSTO', senderRole: 'SYSTEM',
+    }));
+    // Regular TEXT message still allowed for participants
+    await assertSucceeds(setDoc(doc(userA, 'serviceRequests', 'req_sched', 'messages', 'msg_text_ok'), {
+      id: 'msg_text_ok', senderId: 'user_a', senderName: 'User A', senderRole: 'USER',
+      body: 'Hello, can we do 10 AM?', messageType: 'TEXT', createdAt: serverTimestamp(),
+    }));
+    // Non-pro customer CANNOT write providerAvailability; invalid workingDays/blockedDates/blockedPeriods denied
+    await assertFails(setDoc(doc(userA, 'providerAvailability', 'user_a'), {
+      proId: 'user_a', timezone: 'Asia/Kolkata', workingDays: ['Mon'],
+      startHour: 9, endHour: 18, blockedDates: [], blockedPeriods: [], updatedAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(doc(pro1, 'providerAvailability', 'pro_1'), {
+      proId: 'pro_1', timezone: 'Asia/Kolkata', workingDays: ['Funday'],
+      startHour: 9, endHour: 18, blockedDates: [], blockedPeriods: [], updatedAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(doc(pro1, 'providerAvailability', 'pro_1'), {
+      proId: 'pro_1', timezone: 'Asia/Kolkata', workingDays: ['Mon'],
+      startHour: 9, endHour: 18, blockedDates: ['not-a-date'], blockedPeriods: [], updatedAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(doc(pro1, 'providerAvailability', 'pro_1'), {
+      proId: 'pro_1', timezone: 'Asia/Kolkata', workingDays: ['Mon'],
+      startHour: 9, endHour: 18, blockedDates: [],
+      blockedPeriods: [{ id: 'b1', date: '2026-12-28', startTime: '14:00', endTime: '13:00' }],
+      updatedAt: serverTimestamp(),
+    }));
+    // Valid blocked date + blocked period accepted for registered pro
+    await assertSucceeds(setDoc(doc(pro1, 'providerAvailability', 'pro_1'), {
+      proId: 'pro_1', timezone: 'Asia/Kolkata', workingDays: ['Mon', 'Tue'],
+      startHour: 9, endHour: 18, blockedDates: ['2026-12-30'],
+      blockedPeriods: [{ id: 'b1', date: '2026-12-28', startTime: '13:00', endTime: '14:00', reason: 'Lunch' }],
+      updatedAt: serverTimestamp(),
+    }));
+    console.log('PASS [19] Forged scheduledSlot/version create, SLOT_PROPOSAL message forgery & providerAvailability role/schema hardening verified');
 
     console.log('ALL FIRESTORE EMULATOR SECURITY, CONCURRENCY & AGREEMENT TESTS PASSED.');
   } finally {

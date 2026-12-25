@@ -33,10 +33,10 @@ export function isAppCheckConfigured(): boolean {
   return Boolean(appCheckInstance);
 }
 
-export async function getAppCheckTokenString(): Promise<string | null> {
+export async function getAppCheckTokenString(forceRefresh = false): Promise<string | null> {
   if (!appCheckInstance) return null;
   try {
-    const result = await getToken(appCheckInstance, false);
+    const result = await getToken(appCheckInstance, forceRefresh);
     return result?.token || null;
   } catch {
     return null;

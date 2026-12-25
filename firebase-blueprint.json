@@ -253,6 +253,55 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "runMode", "scope", "summary", "executedBy", "createdAt"]
+    },
+    "ProviderAvailability": {
+      "title": "Provider Availability Schedule",
+      "description": "Public-safe working days, working hours (6:00 AM–9:00 PM), timezone, blocked dates and blocked periods.",
+      "type": "object",
+      "properties": {
+        "proId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "timezone": { "type": "string", "maxLength": 64 },
+        "workingDays": { "type": "array" },
+        "startHour": { "type": "number" },
+        "endHour": { "type": "number" },
+        "blockedDates": { "type": "array" },
+        "blockedPeriods": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["proId", "timezone", "workingDays", "startHour", "endHour", "blockedDates", "blockedPeriods", "updatedAt"]
+    },
+    "SlotProposal": {
+      "title": "Appointment Slot Proposal (Server-Write Only)",
+      "description": "Versioned 1-hour appointment slot proposal with UTC timestamps and mutual acceptance tracking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "requestId": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 16 },
+        "startTime": { "type": "string", "maxLength": 8 },
+        "endTime": { "type": "string", "maxLength": 8 },
+        "timezone": { "type": "string", "maxLength": 64 },
+        "startUtc": { "type": "string", "format": "date-time" },
+        "endUtc": { "type": "string", "format": "date-time" },
+        "version": { "type": "number" },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "REJECTED", "SUPERSEDED", "CONFIRMED", "EXPIRED"] }
+      },
+      "required": ["id", "requestId", "date", "startTime", "endTime", "timezone", "version", "status"]
+    },
+    "ProviderSlotLock": {
+      "title": "Provider Slot Lock (Server-Only)",
+      "description": "Atomic server-only double-booking prevention lock document. All client access denied.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "proId": { "type": "string", "maxLength": 128 },
+        "requestId": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 16 },
+        "startUtc": { "type": "string", "format": "date-time" },
+        "endUtc": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["LOCKED", "RELEASED"] }
+      },
+      "required": ["id", "proId", "requestId", "date", "startUtc", "endUtc", "status"]
     }
   },
   "firestore": {
@@ -347,6 +396,18 @@
     "/counters/{counterId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
       "description": "Server-only atomic sequential ID counters (e.g., DUR-CMP-YYYY-NNNNNN). Client access denied."
+    },
+    "/serviceRequests/{requestId}/slotProposals/{proposalId}": {
+      "schema": { "$ref": "#/entities/SlotProposal" },
+      "description": "Versioned appointment slot proposals. Read by booking participants/admin; writes strictly server-authoritative."
+    },
+    "/providerAvailability/{proId}": {
+      "schema": { "$ref": "#/entities/ProviderAvailability" },
+      "description": "Provider working days, working hours, timezone, and blocked dates/periods."
+    },
+    "/providerSlotLocks/{lockId}": {
+      "schema": { "$ref": "#/entities/ProviderSlotLock" },
+      "description": "Strictly server-only atomic double-booking locks. Client access denied."
     }
   }
 }

@@ -11,13 +11,34 @@
  *   and protected by an AbortController timeout (default 8000ms).
  * - Never fabricates live driving ETAs, provider coordinates, or address results.
  */
+import crypto from 'node:crypto';
 import express, { type RequestHandler } from 'express';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { decodePolyline, haversineAerialKm } from '../src/lib/geo';
 import { verifyAppCheck, verifyFirebaseIdToken } from './auth';
 import { requireActiveAccount } from './authority';
+import { checkAndConsumeDailyQuota, getBudgetGuardConfig } from './budgetGuard';
 import { isSafeExternalUrl } from './security';
+
+function enforceMapplsDailyQuota(res: express.Response): boolean {
+  const cfg = getBudgetGuardConfig();
+  const quota = checkAndConsumeDailyQuota({
+    scope: 'mappls_outbound',
+    globalLimit: cfg.mapplsDailyGlobalLimit,
+  });
+  if (!quota.allowed) {
+    res.setHeader('Retry-After', String(quota.retryAfterSec));
+    res.status(429).json({
+      code: 'MAPPLS_DAILY_QUOTA_REACHED',
+      retryAfterSec: quota.retryAfterSec,
+      error:
+        'Daily free Mappls request budget reached. Manual address entry and straight-line Haversine distance remain available.',
+    });
+    return false;
+  }
+  return true;
+}
 
 const ALLOWED_MAPPLS_HOSTS = ['mappls.com', 'mapmyindia.com'];
 
@@ -383,6 +404,7 @@ export function createMapplsRouter(opts?: {
     const cacheKey = `auto:${query.toLowerCase()}:${lat?.toFixed(3) ?? ''}:${lng?.toFixed(3) ?? ''}`;
     const hit = cacheGet<unknown>(cacheKey);
     if (hit) return res.json(hit);
+    if (!enforceMapplsDailyQuota(res)) return;
 
     try {
       const qs = new URLSearchParams({ query });
@@ -412,6 +434,7 @@ export function createMapplsRouter(opts?: {
     const cacheKey = `geo:${parsed.data.address.toLowerCase()}`;
     const hit = cacheGet<unknown>(cacheKey);
     if (hit) return res.json(hit);
+    if (!enforceMapplsDailyQuota(res)) return;
 
     try {
       const qs = new URLSearchParams({ address: parsed.data.address });
@@ -441,6 +464,7 @@ export function createMapplsRouter(opts?: {
     const cacheKey = `rgeo:${lat.toFixed(4)}:${lng.toFixed(4)}`;
     const hit = cacheGet<unknown>(cacheKey);
     if (hit) return res.json(hit);
+    if (!enforceMapplsDailyQuota(res)) return;
 
     try {
       const qs = new URLSearchParams({ lat: String(lat), lng: String(lng) });
@@ -480,12 +504,19 @@ export function createMapplsRouter(opts?: {
     if (cfg.authMode === 'NOT_CONFIGURED') return safeErrorResponse(res, new Error('MAPPLS_NOT_CONFIGURED'), '');
 
     const { query, lat, lng } = parsed.data;
+    const cacheKey = `text:${query.toLowerCase()}:${lat?.toFixed(3) ?? ''}:${lng?.toFixed(3) ?? ''}`;
+    const hit = cacheGet<unknown>(cacheKey);
+    if (hit) return res.json(hit);
+    if (!enforceMapplsDailyQuota(res)) return;
+
     try {
       const qs = new URLSearchParams({ query });
       if (lat !== undefined && lng !== undefined) qs.set('location', `${lat},${lng}`);
       const url = `${cfg.atlasBaseUrl}/api/places/textsearch/json?${qs.toString()}`;
       const raw = await callMapplsJson(url, cfg);
-      return res.json({ source: 'MAPPLS_TEXT_SEARCH', results: normalizePlaces(raw) });
+      const payload = { source: 'MAPPLS_TEXT_SEARCH', results: normalizePlaces(raw) };
+      cacheSet(cacheKey, payload, 2 * 60_000);
+      return res.json(payload);
     } catch (err) {
       return safeErrorResponse(res, err, 'Text search is temporarily unavailable.');
     }
@@ -501,6 +532,11 @@ export function createMapplsRouter(opts?: {
     if (cfg.authMode === 'NOT_CONFIGURED') return safeErrorResponse(res, new Error('MAPPLS_NOT_CONFIGURED'), '');
 
     const { keywords, lat, lng, radius } = parsed.data;
+    const cacheKey = `nearby:${keywords.toLowerCase()}:${lat.toFixed(3)}:${lng.toFixed(3)}:${radius}`;
+    const hit = cacheGet<unknown>(cacheKey);
+    if (hit) return res.json(hit);
+    if (!enforceMapplsDailyQuota(res)) return;
+
     try {
       const qs = new URLSearchParams({
         keywords,
@@ -509,7 +545,9 @@ export function createMapplsRouter(opts?: {
       });
       const url = `${cfg.atlasBaseUrl}/api/places/nearby/json?${qs.toString()}`;
       const raw = await callMapplsJson(url, cfg);
-      return res.json({ source: 'MAPPLS_NEARBY', results: normalizePlaces(raw) });
+      const payload = { source: 'MAPPLS_NEARBY', results: normalizePlaces(raw) };
+      cacheSet(cacheKey, payload, 2 * 60_000);
+      return res.json(payload);
     } catch (err) {
       return safeErrorResponse(res, err, 'Nearby search is temporarily unavailable.');
     }
@@ -527,6 +565,7 @@ export function createMapplsRouter(opts?: {
     const cacheKey = `eloc:${parsed.data.eLoc.toUpperCase()}`;
     const hit = cacheGet<unknown>(cacheKey);
     if (hit) return res.json(hit);
+    if (!enforceMapplsDailyQuota(res)) return;
 
     try {
       const url = `${cfg.exploreBaseUrl}/apis/O2O/entity/${encodeURIComponent(parsed.data.eLoc)}`;
@@ -555,6 +594,13 @@ export function createMapplsRouter(opts?: {
       .join(';');
     const endpointType = trafficEta ? 'distance_matrix_eta' : 'distance_matrix';
     const destIndexes = destinations.map((_, i) => i + 1).join(';');
+    const cacheCoords = [origin, ...destinations]
+      .map((c) => `${c.longitude.toFixed(4)},${c.latitude.toFixed(4)}`)
+      .join(';');
+    const cacheKey = `dm:${endpointType}:${crypto.createHash('sha256').update(cacheCoords).digest('hex').slice(0, 24)}`;
+    const hit = cacheGet<unknown>(cacheKey);
+    if (hit) return res.json(hit);
+    if (!enforceMapplsDailyQuota(res)) return;
 
     try {
       const url = `${cfg.apisBaseUrl}/advancedmaps/v1/__MAPPLS_TOKEN__/${endpointType}/driving/${coordList}?sources=0&destinations=${destIndexes}`;
@@ -569,7 +615,9 @@ export function createMapplsRouter(opts?: {
         durationSeconds: Number.isFinite(Number(durations[idx])) ? Number(durations[idx]) : null,
         mode,
       }));
-      return res.json({ source: trafficEta ? 'MAPPLS_DISTANCE_MATRIX_ETA' : 'MAPPLS_DISTANCE_MATRIX', entries });
+      const payload = { source: trafficEta ? 'MAPPLS_DISTANCE_MATRIX_ETA' : 'MAPPLS_DISTANCE_MATRIX', entries };
+      cacheSet(cacheKey, payload, 5 * 60_000);
+      return res.json(payload);
     } catch (err) {
       return safeErrorResponse(res, err, 'Distance matrix calculation is temporarily unavailable.');
     }
@@ -587,6 +635,10 @@ export function createMapplsRouter(opts?: {
     const { origin, destination, trafficEta } = parsed.data;
     const coordPair = `${origin.longitude.toFixed(6)},${origin.latitude.toFixed(6)};${destination.longitude.toFixed(6)},${destination.latitude.toFixed(6)}`;
     const endpointType = trafficEta ? 'route_eta' : 'route_adv';
+    const cacheKey = `route:${endpointType}:${origin.longitude.toFixed(4)},${origin.latitude.toFixed(4)};${destination.longitude.toFixed(4)},${destination.latitude.toFixed(4)}`;
+    const hit = cacheGet<unknown>(cacheKey);
+    if (hit) return res.json(hit);
+    if (!enforceMapplsDailyQuota(res)) return;
 
     try {
       const url =
@@ -601,7 +653,7 @@ export function createMapplsRouter(opts?: {
         return res.status(502).json({ code: 'MAPPLS_NO_ROUTE', error: 'No drivable route was returned for these coordinates.' });
       }
       const encoded = typeof route.geometry === 'string' ? route.geometry : '';
-      return res.json({
+      const payload = {
         source: 'MAPPLS',
         mode: trafficEta ? 'ROUTE_ETA_TRAFFIC' : 'ROUTE_ADV_NON_TRAFFIC',
         distanceMeters: Number(route.distance),
@@ -609,7 +661,9 @@ export function createMapplsRouter(opts?: {
         geometryEncoded: encoded || undefined,
         geometryPrecision: 5,
         coordinates: encoded ? decodePolyline(encoded, 5) : [],
-      });
+      };
+      cacheSet(cacheKey, payload, 5 * 60_000);
+      return res.json(payload);
     } catch (err) {
       return safeErrorResponse(res, err, 'Route calculation is temporarily unavailable.');
     }
@@ -639,6 +693,15 @@ export function createMapplsRouter(opts?: {
     const cfg = getMapplsServerConfig();
     if (cfg.authMode === 'NOT_CONFIGURED') return safeErrorResponse(res, new Error('MAPPLS_NOT_CONFIGURED'), '');
 
+    const cacheKey = `poi:${crypto
+      .createHash('sha256')
+      .update(`${parsed.data.path}|${parsed.data.category.toLowerCase()}|${parsed.data.buffer}`)
+      .digest('hex')
+      .slice(0, 24)}`;
+    const hit = cacheGet<unknown>(cacheKey);
+    if (hit) return res.json(hit);
+    if (!enforceMapplsDailyQuota(res)) return;
+
     try {
       const qs = new URLSearchParams({
         path: parsed.data.path,
@@ -647,7 +710,9 @@ export function createMapplsRouter(opts?: {
       });
       const url = `${cfg.searchBaseUrl}/search/places/along-route?${qs.toString()}`;
       const raw = await callMapplsJson(url, cfg);
-      return res.json({ source: 'MAPPLS_POI_ALONG_ROUTE', results: normalizePlaces(raw) });
+      const payload = { source: 'MAPPLS_POI_ALONG_ROUTE', results: normalizePlaces(raw) };
+      cacheSet(cacheKey, payload, 5 * 60_000);
+      return res.json(payload);
     } catch (err) {
       return safeErrorResponse(res, err, 'POI along route lookup is temporarily unavailable.');
     }
@@ -661,6 +726,7 @@ export function createMapplsRouter(opts?: {
     const cacheKey = 'styles:list';
     const hit = cacheGet<unknown>(cacheKey);
     if (hit) return res.json(hit);
+    if (!enforceMapplsDailyQuota(res)) return;
 
     try {
       const raw = (await callMapplsJson(cfg.stylesUrl, cfg)) as { data?: Array<Record<string, unknown>>; styles?: Array<Record<string, unknown>> };

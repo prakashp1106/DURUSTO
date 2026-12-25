@@ -166,9 +166,7 @@ export const EntryScreen: React.FC<EntryScreenProps> = ({ onSelectRole }) => {
                 </button>
               </p>
               <p className="text-xs text-[var(--muted)]">
-                Firebase {integrations.firebaseConnected ? 'Connected' : 'Pending'} · Gemini AI{' '}
-                {integrations.geminiConfigured ? 'Live' : 'Demo fallback'} · Cloudinary{' '}
-                {integrations.cloudinaryConfigured ? 'Live' : 'Local preview'}
+                Firebase {integrations.firebaseConnected ? 'Connected' : 'Pending'} · Zero-cost guardrails active · Optional AI &amp; cloud media degrade safely
               </p>
             </div>
           </div>

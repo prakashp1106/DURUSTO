@@ -77,6 +77,21 @@ import {
   sanitizeComplaintForViewer,
   transitionComplaintStatus,
 } from './server/complaints';
+import {
+  checkAndConsumeDailyQuota,
+  getBudgetGuardConfig,
+  getBudgetGuardStatus,
+} from './server/budgetGuard';
+import {
+  acceptRequestProvisionally,
+  cancelScheduledBooking,
+  confirmScheduledBooking,
+  createSlotProposal,
+  getPublicProviderAvailability,
+  listBookingSlotProposals,
+  respondToSlotProposal,
+  updateProviderAvailability,
+} from './server/scheduling';
 
 dotenv.config();
 
@@ -110,6 +125,8 @@ app.use(
               "'unsafe-inline'",
               'https://apis.google.com',
               'https://www.gstatic.com',
+              'https://www.google.com',
+              'https://www.recaptcha.net',
               'https://www.googletagmanager.com',
               'https://sdk.mappls.com',
               'https://apis.mappls.com',
@@ -143,6 +160,8 @@ app.use(
               'https://identitytoolkit.googleapis.com',
               'https://securetoken.googleapis.com',
               'https://firestore.googleapis.com',
+              'https://www.google.com',
+              'https://www.recaptcha.net',
               'https://api.cloudinary.com',
               'https://*.tile.openstreetmap.org',
               'https://*.mappls.com',
@@ -152,6 +171,8 @@ app.use(
               "'self'",
               'https://*.firebaseapp.com',
               'https://accounts.google.com',
+              'https://www.google.com',
+              'https://www.recaptcha.net',
             ],
           },
         }
@@ -287,6 +308,29 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
+// Bounded in-memory cache for minimized text-only AI classification results (zero PII/images)
+const AI_CACHE_MAX_ENTRIES = 150;
+const AI_CACHE_TTL_MS = 10 * 60_000;
+const aiResponseCache = new Map<string, { expiresAt: number; value: Record<string, unknown> }>();
+
+function getCachedAiResult(key: string): Record<string, unknown> | null {
+  const entry = aiResponseCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    aiResponseCache.delete(key);
+    return null;
+  }
+  return entry.value;
+}
+
+function setCachedAiResult(key: string, value: Record<string, unknown>): void {
+  if (aiResponseCache.size >= AI_CACHE_MAX_ENTRIES) {
+    const oldest = aiResponseCache.keys().next().value;
+    if (oldest !== undefined) aiResponseCache.delete(oldest);
+  }
+  aiResponseCache.set(key, { expiresAt: Date.now() + AI_CACHE_TTL_MS, value });
+}
+
 // Admin-only detailed security & regulatory posture endpoint
 app.get(
   '/api/security/status',
@@ -308,6 +352,7 @@ app.get(
         authorityStatus: getAuthorityStoreStatus(),
         otpStatus: getOtpProviderStatus(),
         rateLimitStatus: getRateLimitStoreStatus(),
+        budgetGuardStatus: getBudgetGuardStatus(),
       })
     );
   }
@@ -434,6 +479,44 @@ app.post(
       });
     }
 
+    const { problemText, language, followUpAnswers, imageBase64, imageMimeType } = parsed.data;
+    if (imageBase64 && (!imageMimeType || !hasValidImageMagicBytes(imageBase64, imageMimeType))) {
+      return res.status(400).json({
+        code: 'INVALID_IMAGE_SIGNATURE',
+        error: 'Uploaded image content does not match the declared JPEG/PNG/WebP format.',
+      });
+    }
+
+    const minimizedProblem = minimizeTextForAi(stripControlChars(problemText));
+    const minimizedFollowUps = followUpAnswers.map((ans) => minimizeTextForAi(stripControlChars(ans)));
+    const totalRedactedCount =
+      minimizedProblem.redactedCount +
+      minimizedFollowUps.reduce((sum, item) => sum + item.redactedCount, 0);
+
+    // Bounded text-only AI cache (SHA-256 of minimized redacted prompt; NEVER caches images or raw PII).
+    // Checked strictly AFTER authoritative DPDP consent verification above.
+    const aiCacheKey = !imageBase64
+      ? crypto
+          .createHash('sha256')
+          .update(`${language}|${minimizedProblem.text.toLowerCase()}|${minimizedFollowUps.map((f) => f.text.toLowerCase()).join('|')}`)
+          .digest('hex')
+      : null;
+
+    if (aiCacheKey) {
+      const cached = getCachedAiResult(aiCacheKey);
+      if (cached) {
+        return res.json({
+          source: 'GEMINI_BACKEND_CACHE',
+          model: 'gemini-helium',
+          consentRecordId: preConsent.recordId,
+          piiMinimized: true,
+          piiRedactedCount: totalRedactedCount,
+          cached: true,
+          result: cached,
+        });
+      }
+    }
+
     const ai = getGeminiClient();
     if (!ai) {
       return res.status(503).json({
@@ -442,11 +525,23 @@ app.post(
       });
     }
 
-    const { problemText, language, followUpAnswers, imageBase64, imageMimeType } = parsed.data;
-    if (imageBase64 && (!imageMimeType || !hasValidImageMagicBytes(imageBase64, imageMimeType))) {
-      return res.status(400).json({
-        code: 'INVALID_IMAGE_SIGNATURE',
-        error: 'Uploaded image content does not match the declared JPEG/PNG/WebP format.',
+    const budgetCfg = getBudgetGuardConfig();
+    const aiQuota = checkAndConsumeDailyQuota({
+      scope: 'ai_classify',
+      globalLimit: budgetCfg.aiDailyGlobalLimit,
+      userLimit: budgetCfg.aiDailyUserLimit,
+      uid,
+    });
+    if (!aiQuota.allowed) {
+      res.setHeader('Retry-After', String(aiQuota.retryAfterSec));
+      return res.status(429).json({
+        code: 'AI_DAILY_QUOTA_REACHED',
+        reason: aiQuota.reason,
+        retryAfterSec: aiQuota.retryAfterSec,
+        error:
+          aiQuota.reason === 'USER_DAILY_LIMIT'
+            ? 'Daily free AI classification limit reached for your account. Please select a service category manually or use the local keyword helper.'
+            : 'Daily free AI classification budget has been reached. Please select a service category manually or use the local keyword helper.',
       });
     }
 
@@ -462,12 +557,6 @@ If confidence is low or important details are missing, explicitly ask 2 to 3 sho
 Always choose categoryId strictly from this taxonomy:
 ${taxonomyText}
 Respond strictly with JSON matching the requested schema. Respond in user language code "${language}" for human-readable explanation/summary/followUpQuestions while keeping categoryId as the exact English taxonomy id.`;
-
-    const minimizedProblem = minimizeTextForAi(stripControlChars(problemText));
-    const minimizedFollowUps = followUpAnswers.map((ans) => minimizeTextForAi(stripControlChars(ans)));
-    const totalRedactedCount =
-      minimizedProblem.redactedCount +
-      minimizedFollowUps.reduce((sum, item) => sum + item.redactedCount, 0);
 
     const safeBody = minimizedFollowUps.length
       ? `Problem description: ${minimizedProblem.text}\nAdditional details provided: ${minimizedFollowUps.map((f) => f.text).join('; ')}`
@@ -606,12 +695,17 @@ Respond strictly with JSON matching the requested schema. Respond in user langua
         safetyNote: aiData.safetyNote ? stripCtrl(aiData.safetyNote, 300) : undefined,
       };
 
+      if (aiCacheKey) {
+        setCachedAiResult(aiCacheKey, result);
+      }
+
       return res.json({
         source: 'GEMINI_BACKEND',
         model: 'gemini-helium',
         consentRecordId: preConsent.recordId,
         piiMinimized: true,
         piiRedactedCount: totalRedactedCount,
+        cached: false,
         result,
       });
     } catch (err) {
@@ -642,7 +736,6 @@ const ALLOWED_MEDIA_EXTENSIONS: Record<string, string[]> = {
   'video/quicktime': ['.mov'],
 };
 
-const MAX_IMAGE_BYTES = 10_000_000;
 const MAX_VIDEO_BYTES = 100_000_000;
 
 const MediaMetaSchema = z.object({
@@ -680,11 +773,18 @@ app.post(
       });
     }
 
+    const budgetCfg = getBudgetGuardConfig();
     const isImage = parsed.data.mimeType.startsWith('image/');
-    if (isImage && parsed.data.sizeBytes > MAX_IMAGE_BYTES) {
+    if (isImage && parsed.data.sizeBytes > budgetCfg.cloudinaryMaxImageBytes) {
       return res.status(413).json({
         code: 'MEDIA_TOO_LARGE',
-        error: 'Image files must not exceed 10 MB.',
+        error: `Image files must not exceed ${Math.floor(budgetCfg.cloudinaryMaxImageBytes / 1_000_000)} MB.`,
+      });
+    }
+    if (!isImage && parsed.data.sizeBytes > budgetCfg.cloudinaryMaxVideoBytes) {
+      return res.status(413).json({
+        code: 'MEDIA_TOO_LARGE',
+        error: `Video files must not exceed ${Math.floor(budgetCfg.cloudinaryMaxVideoBytes / 1_000_000)} MB.`,
       });
     }
 
@@ -708,6 +808,19 @@ app.post(
         mode: isProd ? 'UPLOAD_UNAVAILABLE' : 'LOCAL_PREVIEW_ONLY',
         error:
           'Cloud media upload is unavailable because Cloudinary credentials are not configured on the server.',
+      });
+    }
+
+    const mediaQuota = checkAndConsumeDailyQuota({
+      scope: 'cloudinary_upload_sig',
+      globalLimit: budgetCfg.cloudinaryDailyGlobalLimit,
+    });
+    if (!mediaQuota.allowed) {
+      res.setHeader('Retry-After', String(mediaQuota.retryAfterSec));
+      return res.status(429).json({
+        code: 'MEDIA_DAILY_QUOTA_REACHED',
+        retryAfterSec: mediaQuota.retryAfterSec,
+        error: 'Daily free cloud media upload limit reached. Please retry after UTC midnight.',
       });
     }
 
@@ -1600,6 +1713,267 @@ app.post(
   }
 );
 
+// ---- Phase 2 Milestone 1: Server-Authoritative Appointment Scheduling Endpoints ----
+const SCHED_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+const SCHED_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const SCHED_TIME_RE = /^\d{2}:00$/;
+const WEEKDAY_ENUM = z.enum(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
+
+const BlockedPeriodSchema = z
+  .object({
+    id: z.string().trim().min(1).max(64),
+    date: z.string().regex(SCHED_DATE_RE),
+    startTime: z.string().regex(SCHED_TIME_RE),
+    endTime: z.string().regex(SCHED_TIME_RE),
+    reason: z.string().trim().max(120).optional(),
+  })
+  .strict();
+
+const UpdateAvailabilitySchema = z
+  .object({
+    proId: z.string().regex(SCHED_ID_RE).optional(),
+    timezone: z.string().trim().min(2).max(64).default('Asia/Kolkata'),
+    workingDays: z.array(WEEKDAY_ENUM).max(7),
+    startHour: z.number().int().min(6).max(20),
+    endHour: z.number().int().min(7).max(21),
+    blockedDates: z.array(z.string().regex(SCHED_DATE_RE)).max(90).default([]),
+    blockedPeriods: z.array(BlockedPeriodSchema).max(60).default([]),
+  })
+  .strict();
+
+const CreateSlotProposalSchema = z
+  .object({
+    date: z.string().regex(SCHED_DATE_RE),
+    startTime: z.string().regex(SCHED_TIME_RE),
+    endTime: z.string().regex(SCHED_TIME_RE),
+    timezone: z.string().trim().min(2).max(64).optional(),
+    note: z.string().trim().max(300).optional(),
+  })
+  .strict();
+
+const RespondSlotProposalSchema = z
+  .object({
+    decision: z.enum(['ACCEPT', 'REJECT']),
+    expectedVersion: z.number().int().min(1).max(1000),
+    note: z.string().trim().max(300).optional(),
+  })
+  .strict();
+
+const ConfirmScheduledBookingSchema = z
+  .object({
+    expectedSlotVersion: z.number().int().min(1).max(1000),
+    expectedAgreementVersion: z.number().int().min(1).max(1000),
+  })
+  .strict();
+
+const CancelScheduledBookingSchema = z
+  .object({
+    reason: z.string().trim().max(300).optional(),
+  })
+  .strict();
+
+app.get(
+  '/api/scheduling/availability/:proId',
+  requireRateLimitStoreIfRequired,
+  verifyFirebaseIdToken,
+  verifyAppCheck,
+  apiLimiter,
+  requireActiveAccount(),
+  async (req: AuthedRequest, res) => {
+    const proId = req.params.proId;
+    if (!SCHED_ID_RE.test(proId)) {
+      return res.status(400).json({ code: 'INVALID_PRO_ID', error: 'Invalid professional identifier.' });
+    }
+    const dateParam = typeof req.query.date === 'string' && req.query.date.trim() ? req.query.date.trim() : undefined;
+    if (dateParam && !SCHED_DATE_RE.test(dateParam)) {
+      return res.status(400).json({ code: 'INVALID_DATE', error: 'Date must use YYYY-MM-DD format.' });
+    }
+    const result = await getPublicProviderAvailability(proId, dateParam);
+    return res.status(result.statusCode).json(result);
+  }
+);
+
+app.put(
+  '/api/scheduling/availability',
+  requireRateLimitStoreIfRequired,
+  verifyFirebaseIdToken,
+  verifyAppCheck,
+  apiLimiter,
+  requireActiveAccount(),
+  async (req: AuthedRequest, res) => {
+    const parsed = UpdateAvailabilitySchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ code: 'INVALID_AVAILABILITY', error: 'Please provide valid availability hours, days, and blocked dates.' });
+    }
+    const actorRole = await resolveActorRole(req);
+    const targetProId = parsed.data.proId || req.auth!.uid;
+    const result = await updateProviderAvailability({
+      actorUid: req.auth!.uid,
+      actorRole,
+      proId: targetProId,
+      timezone: parsed.data.timezone,
+      workingDays: parsed.data.workingDays,
+      startHour: parsed.data.startHour,
+      endHour: parsed.data.endHour,
+      blockedDates: parsed.data.blockedDates,
+      blockedPeriods: parsed.data.blockedPeriods,
+    });
+    return res.status(result.statusCode).json(result);
+  }
+);
+
+app.post(
+  '/api/scheduling/requests/:requestId/accept',
+  requireRateLimitStoreIfRequired,
+  verifyFirebaseIdToken,
+  verifyAppCheck,
+  apiLimiter,
+  requireActiveAccount(),
+  async (req: AuthedRequest, res) => {
+    if (!SCHED_ID_RE.test(req.params.requestId)) {
+      return res.status(400).json({ code: 'INVALID_REQUEST_ID', error: 'Invalid booking request identifier.' });
+    }
+    const result = await acceptRequestProvisionally({
+      actorUid: req.auth!.uid,
+      requestId: req.params.requestId,
+    });
+    return res.status(result.statusCode).json(result);
+  }
+);
+
+app.get(
+  '/api/scheduling/requests/:requestId/proposals',
+  requireRateLimitStoreIfRequired,
+  verifyFirebaseIdToken,
+  verifyAppCheck,
+  apiLimiter,
+  requireActiveAccount(),
+  async (req: AuthedRequest, res) => {
+    if (!SCHED_ID_RE.test(req.params.requestId)) {
+      return res.status(400).json({ code: 'INVALID_REQUEST_ID', error: 'Invalid booking request identifier.' });
+    }
+    const actorRole = await resolveActorRole(req);
+    const result = await listBookingSlotProposals({
+      actorUid: req.auth!.uid,
+      isAdmin: actorRole === 'ADMIN',
+      requestId: req.params.requestId,
+    });
+    return res.status(result.statusCode).json(result);
+  }
+);
+
+app.post(
+  '/api/scheduling/requests/:requestId/proposals',
+  requireRateLimitStoreIfRequired,
+  verifyFirebaseIdToken,
+  verifyAppCheck,
+  apiLimiter,
+  requireActiveAccount(),
+  async (req: AuthedRequest, res) => {
+    if (!SCHED_ID_RE.test(req.params.requestId)) {
+      return res.status(400).json({ code: 'INVALID_REQUEST_ID', error: 'Invalid booking request identifier.' });
+    }
+    const parsed = CreateSlotProposalSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ code: 'INVALID_SLOT', error: 'Please select a valid 1-hour appointment slot (YYYY-MM-DD, HH:00).' });
+    }
+    const actorRole = await resolveActorRole(req);
+    const result = await createSlotProposal({
+      actorUid: req.auth!.uid,
+      actorName: req.auth!.email?.split('@')[0] || 'DURUSTO Member',
+      actorRole,
+      isAdmin: actorRole === 'ADMIN',
+      requestId: req.params.requestId,
+      ...parsed.data,
+    });
+    return res.status(result.statusCode).json(result);
+  }
+);
+
+app.post(
+  '/api/scheduling/requests/:requestId/proposals/:proposalId/respond',
+  requireRateLimitStoreIfRequired,
+  verifyFirebaseIdToken,
+  verifyAppCheck,
+  apiLimiter,
+  requireActiveAccount(),
+  async (req: AuthedRequest, res) => {
+    if (!SCHED_ID_RE.test(req.params.requestId) || !SCHED_ID_RE.test(req.params.proposalId)) {
+      return res.status(400).json({ code: 'INVALID_IDENTIFIER', error: 'Invalid booking or proposal identifier.' });
+    }
+    const parsed = RespondSlotProposalSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ code: 'INVALID_RESPONSE', error: 'Please provide decision (ACCEPT/REJECT) and expectedVersion.' });
+    }
+    const actorRole = await resolveActorRole(req);
+    const result = await respondToSlotProposal({
+      actorUid: req.auth!.uid,
+      actorName: req.auth!.email?.split('@')[0] || 'DURUSTO Member',
+      actorRole,
+      isAdmin: actorRole === 'ADMIN',
+      requestId: req.params.requestId,
+      proposalId: req.params.proposalId,
+      ...parsed.data,
+    });
+    return res.status(result.statusCode).json(result);
+  }
+);
+
+app.post(
+  '/api/scheduling/requests/:requestId/confirm',
+  requireRateLimitStoreIfRequired,
+  verifyFirebaseIdToken,
+  verifyAppCheck,
+  apiLimiter,
+  requireActiveAccount(),
+  async (req: AuthedRequest, res) => {
+    if (!SCHED_ID_RE.test(req.params.requestId)) {
+      return res.status(400).json({ code: 'INVALID_REQUEST_ID', error: 'Invalid booking request identifier.' });
+    }
+    const parsed = ConfirmScheduledBookingSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ code: 'INVALID_CONFIRMATION', error: 'Both expectedSlotVersion and expectedAgreementVersion are required.' });
+    }
+    const actorRole = await resolveActorRole(req);
+    const result = await confirmScheduledBooking({
+      actorUid: req.auth!.uid,
+      actorName: req.auth!.email?.split('@')[0] || 'DURUSTO Member',
+      actorRole,
+      isAdmin: actorRole === 'ADMIN',
+      requestId: req.params.requestId,
+      ...parsed.data,
+    });
+    return res.status(result.statusCode).json(result);
+  }
+);
+
+app.post(
+  '/api/scheduling/requests/:requestId/cancel',
+  requireRateLimitStoreIfRequired,
+  verifyFirebaseIdToken,
+  verifyAppCheck,
+  apiLimiter,
+  requireActiveAccount(),
+  async (req: AuthedRequest, res) => {
+    if (!SCHED_ID_RE.test(req.params.requestId)) {
+      return res.status(400).json({ code: 'INVALID_REQUEST_ID', error: 'Invalid booking request identifier.' });
+    }
+    const parsed = CancelScheduledBookingSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ code: 'INVALID_CANCEL_REQUEST', error: 'Cancellation reason must be 300 characters or fewer.' });
+    }
+    const actorRole = await resolveActorRole(req);
+    const result = await cancelScheduledBooking({
+      actorUid: req.auth!.uid,
+      actorName: req.auth!.email?.split('@')[0] || 'DURUSTO Member',
+      actorRole,
+      requestId: req.params.requestId,
+      reason: parsed.data.reason,
+    });
+    return res.status(result.statusCode).json(result);
+  }
+);
+
 // Malformed / oversized JSON error handler mounted AFTER all API routes (covers both standard and AI parsers)
 app.use(
   '/api',
@@ -1676,7 +2050,12 @@ async function startServer() {
 
   // Single startup validation call (forbids demo OTP in prod; warns honestly on unconfigured services)
   assertNoDemoOtpInProduction(isProd);
-  validateStartupConfiguration(isProd, getAuthSecurityStatus().appCheckSiteKeyConfigured);
+  const authStatus = getAuthSecurityStatus();
+  const authorityStatus = getAuthorityStoreStatus();
+  validateStartupConfiguration(isProd, authStatus.appCheckSiteKeyConfigured, {
+    projectId: authStatus.projectId === 'NOT_CONFIGURED' ? '' : authStatus.projectId,
+    databaseId: authorityStatus.databaseId === 'NOT_CONFIGURED' ? '' : authorityStatus.databaseId,
+  });
 
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`DURUSTO server listening on http://localhost:${PORT} (${isProd ? 'production' : 'development'})`);

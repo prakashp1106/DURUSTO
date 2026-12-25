@@ -20,11 +20,16 @@ import { SERVICE_CATEGORIES, PHASE_META } from '../src/data/categories';
 import { SUPPORTED_LANGUAGES } from '../src/data/i18n';
 
 // 1. Booking State Machine transition checks
-assert.equal(BOOKING_STATUS_ORDER.length, 24, 'Expected 24 booking lifecycle statuses');
+assert.equal(BOOKING_STATUS_ORDER.length, 27, 'Expected 27 booking lifecycle statuses');
 assert.equal(canTransition('DRAFT', 'SUBMITTED'), true);
 assert.equal(canTransition('SUBMITTED', 'MATCHING'), true);
 assert.equal(canTransition('MATCHING', 'SENT_TO_PROVIDERS'), true);
 assert.equal(canTransition('SENT_TO_PROVIDERS', 'PROVISIONALLY_ACCEPTED'), true);
+assert.equal(canTransition('SENT_TO_PROVIDERS', 'SLOT_NEGOTIATION'), true);
+assert.equal(canTransition('PROVISIONALLY_ACCEPTED', 'SLOT_NEGOTIATION'), true);
+assert.equal(canTransition('SLOT_NEGOTIATION', 'MUTUAL_SLOT_ACCEPTED'), true);
+assert.equal(canTransition('MUTUAL_SLOT_ACCEPTED', 'AGREEMENT_CONFIRMATION'), true);
+assert.equal(canTransition('AGREEMENT_CONFIRMATION', 'CONFIRMED'), true);
 assert.equal(canTransition('PROVISIONALLY_ACCEPTED', 'MUTUAL_AGREEMENT_PENDING'), true);
 assert.equal(canTransition('MUTUAL_AGREEMENT_PENDING', 'CONFIRMED'), true);
 assert.equal(canTransition('CONFIRMED', 'PROVIDER_ARRIVED'), true);
@@ -64,6 +69,9 @@ for (const [fromStatus, targets] of Object.entries(ALLOWED_TRANSITIONS)) {
 // 3. Exact Address Privacy Gating
 assert.equal(canRevealExactAddress('SENT_TO_PROVIDERS', true, false), false);
 assert.equal(canRevealExactAddress('PROVISIONALLY_ACCEPTED', true, false), false);
+assert.equal(canRevealExactAddress('SLOT_NEGOTIATION', true, false), false);
+assert.equal(canRevealExactAddress('MUTUAL_SLOT_ACCEPTED', true, false), false);
+assert.equal(canRevealExactAddress('AGREEMENT_CONFIRMATION', true, false), false);
 assert.equal(canRevealExactAddress('CHAT_OPEN', true, false), false);
 assert.equal(canRevealExactAddress('MUTUAL_AGREEMENT_PENDING', true, false), false);
 assert.equal(canRevealExactAddress('CONFIRMED', true, false), true);
@@ -151,5 +159,25 @@ assert.equal(
   false,
   'Client firestoreService must not write SYSTEM messages'
 );
+assert.equal(
+  rulesText.includes("!(reqData.status in ['CONFIRMED', 'MUTUAL_SLOT_ACCEPTED'])"),
+  true,
+  'firestore.rules must block non-admin client transitions to CONFIRMED and MUTUAL_SLOT_ACCEPTED'
+);
+assert.equal(
+  rulesText.includes("!('scheduledSlot' in incoming())"),
+  true,
+  'firestore.rules must forbid pre-filled scheduledSlot on client serviceRequest create'
+);
+assert.equal(
+  rulesText.includes("incoming().get('messageType', 'TEXT') == 'TEXT'\n          && !('slotProposal' in incoming())"),
+  true,
+  'firestore.rules must forbid client-written SLOT_PROPOSAL chat messages'
+);
+assert.equal(
+  fsServiceNoComments.includes("status: 'CONFIRMED'"),
+  false,
+  'Client firestoreService must never set booking status to CONFIRMED'
+);
 
-console.log('ALL CORE LOGIC & RULES-PARITY CHECKS PASSED (24 states, rules parity, privacy gate, race guard, agreement versioning, Phase 1.2 rule invariants, 4 phases/16 categories/14 languages).');
+console.log('ALL CORE LOGIC & RULES-PARITY CHECKS PASSED (27 states, rules parity, privacy gate, race guard, agreement versioning, Phase 1.2 & Milestone 1 rule invariants, 4 phases/16 categories/14 languages).');

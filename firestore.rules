@@ -85,10 +85,13 @@ service cloud.firestore {
         'DRAFT': ['SUBMITTED', 'CANCELLED'],
         'SUBMITTED': ['MATCHING', 'CANCELLED'],
         'MATCHING': ['SENT_TO_PROVIDERS', 'CANCELLED'],
-        'SENT_TO_PROVIDERS': ['PROVISIONALLY_ACCEPTED', 'MUTUAL_AGREEMENT_PENDING', 'CANCELLED'],
-        'PROVISIONALLY_ACCEPTED': ['CHAT_OPEN', 'MUTUAL_AGREEMENT_PENDING', 'SENT_TO_PROVIDERS', 'CANCELLED'],
-        'CHAT_OPEN': ['MUTUAL_AGREEMENT_PENDING', 'CANCELLED', 'SENT_TO_PROVIDERS'],
-        'MUTUAL_AGREEMENT_PENDING': ['CONFIRMED', 'CHAT_OPEN', 'CANCELLED', 'SENT_TO_PROVIDERS']
+        'SENT_TO_PROVIDERS': ['PROVISIONALLY_ACCEPTED', 'SLOT_NEGOTIATION', 'MUTUAL_AGREEMENT_PENDING', 'CANCELLED'],
+        'PROVISIONALLY_ACCEPTED': ['SLOT_NEGOTIATION', 'CHAT_OPEN', 'MUTUAL_AGREEMENT_PENDING', 'SENT_TO_PROVIDERS', 'CANCELLED'],
+        'SLOT_NEGOTIATION': ['MUTUAL_SLOT_ACCEPTED', 'CHAT_OPEN', 'CANCELLED', 'SENT_TO_PROVIDERS'],
+        'MUTUAL_SLOT_ACCEPTED': ['AGREEMENT_CONFIRMATION', 'MUTUAL_AGREEMENT_PENDING', 'CONFIRMED', 'SLOT_NEGOTIATION', 'CANCELLED', 'SENT_TO_PROVIDERS'],
+        'AGREEMENT_CONFIRMATION': ['CONFIRMED', 'SLOT_NEGOTIATION', 'MUTUAL_AGREEMENT_PENDING', 'CHAT_OPEN', 'CANCELLED', 'SENT_TO_PROVIDERS'],
+        'CHAT_OPEN': ['SLOT_NEGOTIATION', 'MUTUAL_AGREEMENT_PENDING', 'AGREEMENT_CONFIRMATION', 'CANCELLED', 'SENT_TO_PROVIDERS'],
+        'MUTUAL_AGREEMENT_PENDING': ['CONFIRMED', 'SLOT_NEGOTIATION', 'AGREEMENT_CONFIRMATION', 'CHAT_OPEN', 'CANCELLED', 'SENT_TO_PROVIDERS']
       };
       return toStatus in transitions.get(fromStatus, []);
     }
@@ -123,7 +126,7 @@ service cloud.firestore {
 
     function isValidBookingTransition(fromStatus, toStatus) {
       return fromStatus == toStatus
-        || (fromStatus in ['DRAFT', 'SUBMITTED', 'MATCHING', 'SENT_TO_PROVIDERS', 'PROVISIONALLY_ACCEPTED', 'CHAT_OPEN', 'MUTUAL_AGREEMENT_PENDING']
+        || (fromStatus in ['DRAFT', 'SUBMITTED', 'MATCHING', 'SENT_TO_PROVIDERS', 'PROVISIONALLY_ACCEPTED', 'SLOT_NEGOTIATION', 'MUTUAL_SLOT_ACCEPTED', 'AGREEMENT_CONFIRMATION', 'CHAT_OPEN', 'MUTUAL_AGREEMENT_PENDING']
           && isValidPreBookingTransition(fromStatus, toStatus))
         || (fromStatus in ['CONFIRMED', 'PROVIDER_ARRIVED', 'START_OTP_VERIFIED', 'BEFORE_EVIDENCE_PENDING', 'INSPECTION', 'ESTIMATE_PENDING', 'ESTIMATE_APPROVED', 'IN_PROGRESS', 'AFTER_EVIDENCE_PENDING']
           && isValidActiveServiceTransition(fromStatus, toStatus))
@@ -225,6 +228,7 @@ service cloud.firestore {
           'startOtp', 'completionOtp', 'startCodeVerifiedAt', 'startCodeVerifiedByProId',
           'completionCodeVerifiedAt', 'completionCodeVerifiedByProId', 'proReportedCompletionAt',
           'resolution', 'warrantyNote',
+          'requestedSlot', 'scheduledSlot', 'slotProposalVersion',
           'feedback', 'complaintRef', 'timeline', 'invitedProIds', 'isDemo', 'createdAt', 'updatedAt'
         ])
         && data.id == requestId
@@ -245,7 +249,78 @@ service cloud.firestore {
         && (!('customerConfirmedPaid' in data) || (data.customerConfirmedPaid is number && data.customerConfirmedPaid >= 0 && data.customerConfirmedPaid <= 500000))
         && (!('additionalWork' in data) || (data.additionalWork is list && data.additionalWork.size() <= 25))
         && (!('timeline' in data) || (data.timeline is list && data.timeline.size() <= 60))
-        && (!('invitedProIds' in data) || (data.invitedProIds is list && data.invitedProIds.size() <= 15));
+        && (!('invitedProIds' in data) || (data.invitedProIds is list && data.invitedProIds.size() <= 15))
+        && (!('slotProposalVersion' in data) || (data.slotProposalVersion is int && data.slotProposalVersion >= 0 && data.slotProposalVersion <= 1000))
+        && (!('requestedSlot' in data) || isValidTimeSlotWindow(data.requestedSlot))
+        && (!('scheduledSlot' in data) || isValidScheduledSlot(data.scheduledSlot));
+    }
+
+    function isValidDateString(val) {
+      return val is string && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidTimeZoneString(val) {
+      return val is string
+        && val.size() >= 2
+        && val.size() <= 64
+        && val.matches('^[A-Za-z_]+(/[A-Za-z0-9_+\\-]+){0,2}$');
+    }
+
+    function isValidUtcIsoString(val) {
+      return val is string
+        && val.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{3})?Z$');
+    }
+
+    function isValidTimeSlotWindow(slot) {
+      return slot is map
+        && slot.keys().hasAll(['date', 'startTime', 'endTime', 'timezone', 'startUtc', 'endUtc'])
+        && slot.keys().hasOnly(['date', 'startTime', 'endTime', 'timezone', 'startUtc', 'endUtc'])
+        && isValidDateString(slot.date)
+        && slot.startTime is string && slot.startTime.matches('^(0[6-9]|1\\d|20):00$')
+        && slot.endTime is string && slot.endTime.matches('^(0[7-9]|1\\d|2[01]):00$')
+        && slot.endTime > slot.startTime
+        && isValidTimeZoneString(slot.timezone)
+        && isValidUtcIsoString(slot.startUtc)
+        && isValidUtcIsoString(slot.endUtc)
+        && slot.endUtc > slot.startUtc;
+    }
+
+    function isValidScheduledSlot(slot) {
+      return slot is map
+        && slot.keys().hasAll([
+          'date', 'startTime', 'endTime', 'timezone', 'startUtc', 'endUtc',
+          'version', 'proposalId', 'status', 'userConfirmedVersion', 'proConfirmedVersion'
+        ])
+        && slot.keys().hasOnly([
+          'date', 'startTime', 'endTime', 'timezone', 'startUtc', 'endUtc',
+          'version', 'proposalId', 'status', 'userConfirmedVersion', 'proConfirmedVersion', 'confirmedAt'
+        ])
+        && isValidDateString(slot.date)
+        && slot.startTime is string && slot.startTime.matches('^(0[6-9]|1\\d|20):00$')
+        && slot.endTime is string && slot.endTime.matches('^(0[7-9]|1\\d|2[01]):00$')
+        && slot.endTime > slot.startTime
+        && isValidTimeZoneString(slot.timezone)
+        && isValidUtcIsoString(slot.startUtc)
+        && isValidUtcIsoString(slot.endUtc)
+        && slot.endUtc > slot.startUtc
+        && slot.version is int && slot.version >= 1 && slot.version <= 1000
+        && slot.proposalId is string && slot.proposalId.size() >= 1 && slot.proposalId.size() <= 128
+        && slot.status in ['PENDING', 'MUTUAL_ACCEPTED', 'CONFIRMED']
+        && slot.userConfirmedVersion is int && slot.userConfirmedVersion >= 0 && slot.userConfirmedVersion <= slot.version
+        && slot.proConfirmedVersion is int && slot.proConfirmedVersion >= 0 && slot.proConfirmedVersion <= slot.version
+        && (!('confirmedAt' in slot) || isValidUtcIsoString(slot.confirmedAt));
+    }
+
+    function isValidBlockedPeriodItem(p) {
+      return p is map
+        && p.keys().hasAll(['id', 'date', 'startTime', 'endTime'])
+        && p.keys().hasOnly(['id', 'date', 'startTime', 'endTime', 'reason'])
+        && p.id is string && p.id.size() >= 1 && p.id.size() <= 64
+        && isValidDateString(p.date)
+        && p.startTime is string && p.startTime.matches('^([01]\\d|2[0-3]):[0-5]\\d$')
+        && p.endTime is string && p.endTime.matches('^([01]\\d|2[0-3]):[0-5]\\d$')
+        && p.endTime > p.startTime
+        && (!('reason' in p) || (p.reason is string && p.reason.size() <= 120));
     }
 
     // Validate only mutable fields that actually changed (cuts expression evaluation on updates sharply).
@@ -261,11 +336,16 @@ service cloud.firestore {
         && (!('finalReportedPrice' in changed) || (data.finalReportedPrice is number && data.finalReportedPrice >= 0 && data.finalReportedPrice <= 500000))
         && (!('customerConfirmedPaid' in changed) || (data.customerConfirmedPaid is number && data.customerConfirmedPaid >= 0 && data.customerConfirmedPaid <= 500000))
         && (!('additionalWork' in changed) || (data.additionalWork is list && data.additionalWork.size() <= 25))
+        && (!('slotProposalVersion' in changed) || (data.slotProposalVersion is int && data.slotProposalVersion >= 0 && data.slotProposalVersion <= 1000))
+        && (!('requestedSlot' in changed) || isValidTimeSlotWindow(data.requestedSlot))
+        && (!('scheduledSlot' in changed) || isValidScheduledSlot(data.scheduledSlot))
         && (!('timeline' in changed) || (data.timeline is list && data.timeline.size() <= 60));
     }
 
     function canCustomerUpdateRequest(reqData, resData, changed) {
       return (reqData.status == resData.status || !isCustomerBlockedStatus(reqData.status))
+        // Strictly server-authoritative (Admin SDK only): clients may never transition to CONFIRMED or MUTUAL_SLOT_ACCEPTED.
+        && (reqData.status == resData.status || !(reqData.status in ['CONFIRMED', 'MUTUAL_SLOT_ACCEPTED']))
         && changed.hasOnly([
           'status', 'visitCharge', 'initialEstimate', 'agreementVersion', 'userAgreedVersion',
           'proAgreedVersion', 'approvedEstimate', 'additionalWork', 'customerConfirmedPaid',
@@ -274,11 +354,6 @@ service cloud.firestore {
         ])
         // Block client-written OTP fields on live (non-demo) bookings
         && (resData.get('isDemo', false) == true || !changed.hasAny(['startOtp', 'completionOtp']))
-        && (reqData.status != 'CONFIRMED' || (
-          reqData.get('userAgreedVersion', 0) == reqData.agreementVersion &&
-          resData.get('proAgreedVersion', 0) == reqData.agreementVersion &&
-          reqData.agreementVersion > 0
-        ))
         // Customer cannot modify proAgreedVersion except resetting to 0 on agreementVersion + 1
         && (
           (reqData.agreementVersion == resData.agreementVersion &&
@@ -294,7 +369,7 @@ service cloud.firestore {
 
     function canProAcceptRequest(requestId, reqData, resData, changed) {
       return reqData.assignedProId == request.auth.uid
-        && reqData.status in ['PROVISIONALLY_ACCEPTED', 'MUTUAL_AGREEMENT_PENDING']
+        && reqData.status in ['PROVISIONALLY_ACCEPTED', 'SLOT_NEGOTIATION', 'MUTUAL_AGREEMENT_PENDING']
         && reqData.agreementVersion in [0, 1]
         && (!('userAgreedVersion' in reqData) || reqData.userAgreedVersion == 0)
         && ((reqData.agreementVersion == 0 && reqData.get('proAgreedVersion', 0) == 0) ||
@@ -312,6 +387,8 @@ service cloud.firestore {
 
     function canAssignedProUpdateRequest(reqData, resData, changed) {
       return !(reqData.status in ['USER_CONFIRMED_RESOLVED', 'PARTIALLY_RESOLVED', 'ESTIMATE_APPROVED'])
+        // Strictly server-authoritative (Admin SDK only): clients may never transition to CONFIRMED or MUTUAL_SLOT_ACCEPTED.
+        && (reqData.status == resData.status || !(reqData.status in ['CONFIRMED', 'MUTUAL_SLOT_ACCEPTED']))
         && changed.hasOnly([
           'status', 'visitCharge', 'initialEstimate', 'additionalWork', 'finalReportedPrice',
           'agreementVersion', 'userAgreedVersion', 'proAgreedVersion',
@@ -319,11 +396,6 @@ service cloud.firestore {
         ])
         // Block client-written OTP fields on live (non-demo) bookings
         && (resData.get('isDemo', false) == true || !changed.hasAny(['startOtp', 'completionOtp']))
-        && (reqData.status != 'CONFIRMED' || (
-          reqData.get('proAgreedVersion', 0) == reqData.agreementVersion &&
-          resData.get('userAgreedVersion', 0) == reqData.agreementVersion &&
-          reqData.agreementVersion > 0
-        ))
         // Assigned pro cannot modify userAgreedVersion except resetting to 0 on agreementVersion + 1
         && (
           (reqData.agreementVersion == resData.agreementVersion &&
@@ -558,6 +630,25 @@ service cloud.firestore {
         && data.executedBy == request.auth.uid;
     }
 
+    function isValidProviderAvailability(data, proId) {
+      return data.keys().hasAll(['proId', 'timezone', 'workingDays', 'startHour', 'endHour', 'blockedDates', 'blockedPeriods', 'updatedAt'])
+        && data.keys().hasOnly(['proId', 'timezone', 'workingDays', 'startHour', 'endHour', 'blockedDates', 'blockedPeriods', 'updatedAt'])
+        && data.proId == proId
+        && isValidTimeZoneString(data.timezone)
+        && data.workingDays is list
+        && data.workingDays.size() >= 1
+        && data.workingDays.size() <= 7
+        && data.workingDays.hasOnly(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'])
+        && data.startHour is int && data.startHour >= 6 && data.startHour <= 20
+        && data.endHour is int && data.endHour >= data.startHour + 1 && data.endHour <= 21
+        && data.blockedDates is list && data.blockedDates.size() <= 90
+        && (data.blockedDates.size() == 0 || isValidDateString(data.blockedDates[0]))
+        && (data.blockedDates.size() <= 1 || isValidDateString(data.blockedDates[data.blockedDates.size() - 1]))
+        && data.blockedPeriods is list && data.blockedPeriods.size() <= 60
+        && (data.blockedPeriods.size() == 0 || isValidBlockedPeriodItem(data.blockedPeriods[0]))
+        && (data.blockedPeriods.size() <= 1 || isValidBlockedPeriodItem(data.blockedPeriods[data.blockedPeriods.size() - 1]));
+    }
+
     // Null-safe complaint participant check supporting both client-created complaints
     // (raisedBy, againstProId) and server-created complaints (customerUid, assignedProId).
     function isComplaintParticipantData(data, uid) {
@@ -709,6 +800,9 @@ service cloud.firestore {
         && !('finalReportedPrice' in incoming())
         && !('customerConfirmedPaid' in incoming())
         && !('complaintRef' in incoming())
+        && !('scheduledSlot' in incoming())
+        && (!('slotProposalVersion' in incoming()) || incoming().slotProposalVersion == 0)
+        && (!('requestedSlot' in incoming()) || isValidTimeSlotWindow(incoming().requestedSlot))
         && (!('isDemo' in incoming()) || incoming().isDemo == false);
       allow update: if isValidId(requestId) && isEmailVerified()
         && isServerTimestamp(request.resource.data.updatedAt)
@@ -716,7 +810,9 @@ service cloud.firestore {
           || isValidBookingTransition(resource.data.status, request.resource.data.status))
         && (
           isValidNonAdminRequestUpdate(requestId, request.resource.data, resource.data) ||
-          (isAdminVerified() && isValidServiceRequest(request.resource.data, requestId))
+          (isAdminVerified()
+            && (resource.data.status == request.resource.data.status || request.resource.data.status != 'CONFIRMED')
+            && isValidServiceRequest(request.resource.data, requestId))
         );
       allow delete: if isAdmin();
 
@@ -798,7 +894,10 @@ service cloud.firestore {
         allow create: if isValidId(requestId) && isValidId(messageId) && isEmailVerified()
           && isServerTimestamp(incoming().createdAt)
           && incoming().keys().hasAll(['id', 'senderId', 'senderName', 'senderRole', 'body', 'createdAt'])
-          && incoming().keys().hasOnly(['id', 'senderId', 'senderName', 'senderRole', 'body', 'createdAt'])
+          && incoming().keys().hasOnly(['id', 'senderId', 'senderName', 'senderRole', 'body', 'messageType', 'createdAt'])
+          // Structured SLOT_PROPOSAL messages are strictly server-authoritative (Admin SDK only).
+          && incoming().get('messageType', 'TEXT') == 'TEXT'
+          && !('slotProposal' in incoming())
           && incoming().id == messageId
           && incoming().body is string && incoming().body.size() >= 1 && incoming().body.size() <= 1500
           && (
@@ -856,6 +955,16 @@ service cloud.firestore {
               ))
           );
         allow delete: if false;
+      }
+
+      // Server-authoritative versioned appointment slot proposals (read-only for booking participants & admin)
+      match /slotProposals/{proposalId} {
+        allow list, get: if isSignedIn() && (
+          get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
+          get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid ||
+          isAdmin()
+        );
+        allow create, update, delete: if false;
       }
 
       match /evidence/{evidenceId} {
@@ -1082,6 +1191,33 @@ service cloud.firestore {
     }
 
     match /counters/{counterId} {
+      allow read, write: if false;
+    }
+
+    // Provider availability schedules (owner pro with valid registration or admin write; scoped list)
+    match /providerAvailability/{proId} {
+      allow get: if isValidId(proId) && isSignedIn() && (
+        isOwner(proId) ||
+        isAdmin() ||
+        exists(/databases/$(database)/documents/professionals/$(proId))
+      );
+      allow list: if isAdmin() || (isSignedIn() && existing().proId == request.auth.uid);
+      allow create, update: if isValidId(proId) && isEmailVerified()
+        && (
+          isAdmin() ||
+          (isOwner(proId)
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'SERVICE_PROFESSIONAL'
+            && exists(/databases/$(database)/documents/professionals/$(proId))
+            && !(get(/databases/$(database)/documents/professionals/$(proId)).data.verificationStatus in ['Deactivated', 'Verification Rejected']))
+        )
+        && isValidProviderAvailability(incoming(), proId)
+        && isServerTimestamp(incoming().updatedAt);
+      allow delete: if isAdmin();
+    }
+
+    // Strictly server-only atomic slot locks preventing double-booking (Admin SDK only)
+    match /providerSlotLocks/{lockId} {
       allow read, write: if false;
     }
   }

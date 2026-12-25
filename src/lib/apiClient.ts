@@ -8,7 +8,7 @@
  * - Local storage hints below are strictly UX helpers (default OFF / false) and are
  *   NEVER relied upon by the backend for consent or authorization decisions.
  */
-import { auth, getAppCheckTokenString } from './firebase';
+import { auth, getAppCheckTokenString, isAppCheckConfigured } from './firebase';
 
 export async function authorizedFetch(
   input: RequestInfo | URL,
@@ -28,14 +28,32 @@ export async function authorizedFetch(
     }
   }
 
-  if (!headers.has('X-Firebase-AppCheck')) {
-    const appCheckToken = await getAppCheckTokenString();
-    if (appCheckToken) {
-      headers.set('X-Firebase-AppCheck', appCheckToken);
+  let sentAppCheckToken: string | null = headers.get('X-Firebase-AppCheck');
+  if (!sentAppCheckToken) {
+    sentAppCheckToken = await getAppCheckTokenString(false);
+    if (sentAppCheckToken) {
+      headers.set('X-Firebase-AppCheck', sentAppCheckToken);
     }
   }
 
-  return fetch(input, { ...init, headers });
+  const res = await fetch(input, { ...init, headers });
+
+  if (res.status === 401 && isAppCheckConfigured()) {
+    try {
+      const body = (await res.clone().json()) as { code?: unknown };
+      if (body?.code === 'APP_CHECK_EXPIRED' || body?.code === 'APP_CHECK_INVALID') {
+        const refreshedToken = await getAppCheckTokenString(true);
+        if (refreshedToken && refreshedToken !== sentAppCheckToken) {
+          headers.set('X-Firebase-AppCheck', refreshedToken);
+          return fetch(input, { ...init, headers });
+        }
+      }
+    } catch {
+      // Non-JSON 401 — return original response untouched
+    }
+  }
+
+  return res;
 }
 
 const CONSENT_HINT_PREFIX = 'durusto_ai_optin_hint:';

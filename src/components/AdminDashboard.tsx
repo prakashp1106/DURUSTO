@@ -14,6 +14,7 @@ import { useDurusto } from '../context/DurustoContext';
 import { getCategoryName } from '../data/categories';
 import { getStatusLabel } from '../lib/bookingStateMachine';
 import { authorizedFetch } from '../lib/apiClient';
+import { loadProVerificationPrivateFs, type PrivateVerificationSummary } from '../lib/firestoreService';
 import type { ComplaintRecord, ComplaintSeverity, ComplaintStatus } from '../types';
 import { AdminCompliancePanel } from './AdminCompliancePanel';
 import { COMPLAINT_CATEGORY_LIST, HelpSupportPanel } from './HelpSupportPanel';
@@ -55,6 +56,31 @@ export const AdminDashboard: React.FC = () => {
 
   const [tab, setTab] = useState<AdminTab>('verifications');
   const [adminNotes, setAdminNotes] = useState<Record<string, string>>({});
+  const [privateDocsByPro, setPrivateDocsByPro] = useState<Record<string, PrivateVerificationSummary | null>>({});
+  const [loadingDocsFor, setLoadingDocsFor] = useState<Record<string, boolean>>({});
+  const [docsErrorByPro, setDocsErrorByPro] = useState<Record<string, string>>({});
+  const [expandedBookingId, setExpandedBookingId] = useState<string | null>(null);
+
+  const handleLoadPrivateDocs = async (proId: string) => {
+    if (isSandboxMode) return;
+    setLoadingDocsFor((p) => ({ ...p, [proId]: true }));
+    setDocsErrorByPro((p) => {
+      const next = { ...p };
+      delete next[proId];
+      return next;
+    });
+    try {
+      const summary = await loadProVerificationPrivateFs(proId);
+      setPrivateDocsByPro((p) => ({ ...p, [proId]: summary }));
+    } catch {
+      setDocsErrorByPro((p) => ({
+        ...p,
+        [proId]: 'Could not load private verification documents. Confirm verified admin access and retry.',
+      }));
+    } finally {
+      setLoadingDocsFor((p) => ({ ...p, [proId]: false }));
+    }
+  };
 
   // Complaint governance state
   const [serverComplaints, setServerComplaints] = useState<ComplaintRecord[] | null>(null);
@@ -309,20 +335,51 @@ export const AdminDashboard: React.FC = () => {
                         {pro.verificationStatus} · {pro.isEligible ? 'Eligible for matching' : 'Blocked from receiving requests'}
                       </p>
                     </div>
-                    <span className="font-mono-data text-xs text-[var(--muted)]">
-                      {pro.documents?.length || 0} doc(s)
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono-data text-xs text-[var(--muted)]">
+                        {(privateDocsByPro[pro.uid]?.documents ?? pro.documents)?.length || 0} doc(s)
+                      </span>
+                      {!isSandboxMode && (
+                        <button
+                          type="button"
+                          disabled={Boolean(loadingDocsFor[pro.uid])}
+                          onClick={() => handleLoadPrivateDocs(pro.uid)}
+                          className="min-h-[30px] rounded-lg border border-[var(--line)] px-2.5 text-[11px] font-medium text-[var(--ink)] hover:border-[var(--brand)] disabled:opacity-60 cursor-pointer"
+                        >
+                          {loadingDocsFor[pro.uid] ? 'Loading...' : pro.uid in privateDocsByPro ? 'Refresh docs' : 'Inspect private docs'}
+                        </button>
+                      )}
+                    </div>
                   </div>
 
-                  {pro.documents && pro.documents.length > 0 && (
+                  {privateDocsByPro[pro.uid] && (
+                    <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] px-3 py-2 text-[11px] text-[var(--muted)]">
+                      Police check: <strong className="text-[var(--ink)]">{privateDocsByPro[pro.uid]!.policeCheckStatus}</strong>
+                      {privateDocsByPro[pro.uid]!.licenseRef ? ` · License ref: ${privateDocsByPro[pro.uid]!.licenseRef}` : ''}
+                      {privateDocsByPro[pro.uid]!.reviewNotes ? ` · Prior note: ${privateDocsByPro[pro.uid]!.reviewNotes}` : ''}
+                    </div>
+                  )}
+
+                  {(privateDocsByPro[pro.uid]?.documents ?? pro.documents ?? []).length > 0 && (
                     <div className="divide-y divide-[var(--line)] rounded-xl border border-[var(--line)] px-3 text-xs">
-                      {pro.documents.map((d) => (
-                        <div key={d.id} className="flex justify-between py-2">
-                          <span>{d.label} ({d.fileName})</span>
+                      {(privateDocsByPro[pro.uid]?.documents ?? pro.documents ?? []).map((d) => (
+                        <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                          <span>
+                            {d.label} ({d.fileName})
+                            {d.referenceLast4 ? ` · ••••${d.referenceLast4}` : ''}
+                          </span>
                           <span className="font-medium text-[var(--muted)]">{d.status}</span>
                         </div>
                       ))}
                     </div>
+                  )}
+                  {docsErrorByPro[pro.uid] && (
+                    <p className="text-xs font-medium text-[var(--danger)]" role="alert">
+                      {docsErrorByPro[pro.uid]}
+                    </p>
+                  )}
+                  {!isSandboxMode && pro.uid in privateDocsByPro && privateDocsByPro[pro.uid] === null && !docsErrorByPro[pro.uid] && (
+                    <p className="text-xs text-[var(--muted)]">No private verification dossier found yet for this professional.</p>
                   )}
 
                   <div className="flex flex-wrap gap-2">
@@ -379,15 +436,55 @@ export const AdminDashboard: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--line)]">
-                    {requests.map((r) => (
-                      <tr key={r.id}>
-                        <td className="font-mono-data px-4 py-3 font-medium">{r.repairId}</td>
-                        <td className="px-4 py-3">{r.userName}</td>
-                        <td className="px-4 py-3">{r.assignedProName || 'Unassigned'}</td>
-                        <td className="px-4 py-3">{getStatusLabel(r.status)}</td>
-                        <td className="font-mono-data px-4 py-3 text-right">₹{r.visitCharge}</td>
-                      </tr>
-                    ))}
+                    {requests.map((r) => {
+                      const isExpanded = expandedBookingId === r.id;
+                      const linkedCmp = effectiveComplaints.find((c) => c.requestId === r.id);
+                      return (
+                        <React.Fragment key={r.id}>
+                          <tr
+                            onClick={() => setExpandedBookingId(isExpanded ? null : r.id)}
+                            className="cursor-pointer hover:bg-[var(--surface-subtle)]"
+                          >
+                            <td className="font-mono-data px-4 py-3 font-medium text-[var(--brand)] underline-offset-2 hover:underline">
+                              {r.repairId}
+                            </td>
+                            <td className="px-4 py-3">{r.userName}</td>
+                            <td className="px-4 py-3">{r.assignedProName || 'Unassigned'}</td>
+                            <td className="px-4 py-3">{getStatusLabel(r.status)}</td>
+                            <td className="font-mono-data px-4 py-3 text-right">₹{r.visitCharge}</td>
+                          </tr>
+                          {isExpanded && (
+                            <tr className="bg-[var(--surface-subtle)]">
+                              <td colSpan={5} className="px-4 py-3 text-xs text-[var(--muted)]">
+                                <div className="grid gap-2 sm:grid-cols-3">
+                                  <p>
+                                    <strong className="text-[var(--ink)]">Service:</strong>{' '}
+                                    {getCategoryName(r.categoryId, lang)} · {r.subcategory}
+                                  </p>
+                                  <p>
+                                    <strong className="text-[var(--ink)]">Agreement:</strong>{' '}
+                                    {r.agreements[0]
+                                      ? `v${r.agreements[0].version} (${r.agreements[0].userConfirmed && r.agreements[0].proConfirmed ? 'Confirmed' : 'Pending mutual confirmation'})`
+                                      : 'None yet'}
+                                  </p>
+                                  <p>
+                                    <strong className="text-[var(--ink)]">Evidence:</strong>{' '}
+                                    {r.evidence.length} item(s) · Start code: {r.startCodeVerifiedAt ? 'Verified' : 'Pending'}
+                                  </p>
+                                  <p className="sm:col-span-2">
+                                    <strong className="text-[var(--ink)]">Issue:</strong> {r.problemText}
+                                  </p>
+                                  <p>
+                                    <strong className="text-[var(--ink)]">Dispute:</strong>{' '}
+                                    {linkedCmp ? `${linkedCmp.id} (${linkedCmp.status})` : 'None'}
+                                  </p>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

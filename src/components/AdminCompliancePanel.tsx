@@ -32,6 +32,7 @@ interface SecurityPosturePayload {
   environment: string;
   authenticationAndIntegrity: Record<string, unknown>;
   abuseProtection: Record<string, unknown>;
+  zeroCostGuardrails?: Record<string, unknown>;
   integrations: Record<string, unknown>;
   indiaComplianceReadiness: Record<string, unknown>;
 }
@@ -225,6 +226,7 @@ export const AdminCompliancePanel: React.FC = () => {
                   {
                     auth: posture.authenticationAndIntegrity,
                     abuseProtection: posture.abuseProtection,
+                    ...(posture.zeroCostGuardrails ? { zeroCostGuardrails: posture.zeroCostGuardrails } : {}),
                     integrations: posture.integrations,
                   },
                   null,

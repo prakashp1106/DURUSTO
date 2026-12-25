@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Calendar,
   CheckCircle2,
+  Clock,
   Lock,
   MapPin,
   MessageSquare,
@@ -13,12 +15,19 @@ import {
 } from 'lucide-react';
 import { useDurusto } from '../context/DurustoContext';
 import { canRevealExactAddress, getProgressPercent, getStatusLabel } from '../lib/bookingStateMachine';
+import {
+  DEFAULT_APP_TIMEZONE,
+  formatSlotSummary,
+  getDefaultAppointmentDate,
+  HOURLY_SLOTS,
+} from '../lib/scheduling';
 import { getCategoryName } from '../data/categories';
 import { formatDistanceKm, formatDurationMinutes, haversineAerialKm, isValidLatLng } from '../lib/geo';
 import { mapplsApi, type MapplsPlaceSuggestion, type MapplsRouteResult } from '../lib/mapplsClient';
 import { authorizedFetch } from '../lib/apiClient';
 import { LocationPicker, type LocationPickerValue } from './LocationPicker';
 import { MapplsMapCanvas, type MapMarkerItem } from './MapplsMapCanvas';
+import { SlotPickerCard } from './SlotPickerCard';
 import type { ServiceRequestRecord } from '../types';
 
 interface BookingWorkspaceProps {
@@ -37,13 +46,17 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
   const {
     lang,
     professionals,
-    integrations,
     dbError,
     clearDbError,
     setActiveRequestId,
     acceptInvitation,
     rejectInvitation,
     sendChatMessage,
+    proposeSlot,
+    respondSlotProposal,
+    confirmScheduledBooking,
+    providerAvailabilityMap,
+    requests: allRequests,
     proposeAgreement,
     confirmAgreementVersion,
     savePrivateAddress,
@@ -63,6 +76,11 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
   const [chatInput, setChatInput] = useState('');
   const [feedbackMsg, setFeedbackMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [slotPickerOpen, setSlotPickerOpen] = useState(false);
+  const [slotDate, setSlotDate] = useState(() => request.scheduledSlot?.date || request.requestedSlot?.date || getDefaultAppointmentDate(new Date(), DEFAULT_APP_TIMEZONE));
+  const [slotStartTime, setSlotStartTime] = useState(() => request.scheduledSlot?.startTime || request.requestedSlot?.startTime || '10:00');
+  const [slotNote, setSlotNote] = useState('');
+  const [slotBusy, setSlotBusy] = useState(false);
 
   // Keep active request subcollections (messages, agreements, invitations, evidence, private address) synced
   useEffect(() => {
@@ -78,6 +96,16 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
   const [termParts, setTermParts] = useState(latestAgreement?.materialPartsTerms ?? 'Parts billed transparently with prior approval.');
   const [termAdditional, setTermAdditional] = useState(latestAgreement?.additionalConditions ?? 'Exact address is revealed only after mutual confirmation.');
   const [termNotes, setTermNotes] = useState(latestAgreement?.notes ?? '');
+
+  useEffect(() => {
+    if (editTermsOpen) return;
+    setTermVisit(String(latestAgreement?.visitCharge ?? request.visitCharge));
+    setTermEstimate(String(latestAgreement?.initialEstimate ?? request.initialEstimate));
+    setTermArrival(latestAgreement?.expectedArrival ?? 'Approx. 35 minutes after confirmation');
+    setTermParts(latestAgreement?.materialPartsTerms ?? 'Parts billed transparently with prior approval.');
+    setTermAdditional(latestAgreement?.additionalConditions ?? 'Exact address is revealed only after mutual confirmation.');
+    setTermNotes(latestAgreement?.notes ?? '');
+  }, [editTermsOpen, latestAgreement?.version, request.id]);
 
   // Address form (strictly gated post-CONFIRMED)
   const [addrInput, setAddrInput] = useState(request.privateAddress?.fullAddress || '');
@@ -135,6 +163,7 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
   const [customerCompletionCode, setCustomerCompletionCode] = useState<{ code: string; warning: string; expiresAt?: string } | null>(null);
   const [proStartHint, setProStartHint] = useState<{ masked: string; expiresAt?: string; attemptsRemaining?: number } | null>(null);
   const [proCompletionHint, setProCompletionHint] = useState<{ masked: string; expiresAt?: string; attemptsRemaining?: number } | null>(null);
+  const [codeStatusNote, setCodeStatusNote] = useState('');
 
   const loadVerificationCodeState = async (purpose: 'START_SERVICE' | 'COMPLETE_SERVICE') => {
     if (request.isDemo) return;
@@ -144,7 +173,19 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
           ? `/api/verification-codes/${encodeURIComponent(request.repairId)}/${purpose}/customer`
           : `/api/verification-codes/${encodeURIComponent(request.repairId)}/${purpose}/provider-hint`;
       const res = await authorizedFetch(endpoint);
-      if (!res.ok) return;
+      if (!res.ok) {
+        if (res.status === 503) {
+          setCodeStatusNote('Live verification-code service is temporarily unavailable while server Admin IAM is unconfigured.');
+        } else if (res.status === 401 || res.status === 403) {
+          setCodeStatusNote('You are not authorized to view this verification code.');
+        } else if (res.status !== 404) {
+          setCodeStatusNote(`Could not check verification code status (HTTP ${res.status}).`);
+        } else {
+          setCodeStatusNote('');
+        }
+        return;
+      }
+      setCodeStatusNote('');
       const data = (await res.json()) as {
         verificationCode?: string;
         warning?: string;
@@ -172,7 +213,7 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
         else setProCompletionHint(hint);
       }
     } catch {
-      // Fail closed silently when offline/unconfigured
+      setCodeStatusNote('Network error while checking verification code status. Retry when online.');
     }
   };
 
@@ -441,8 +482,8 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
       setEvidenceStatus('');
       return;
     }
-    if (file.size > 100_000_000) {
-      setErrorMsg('Video exceeds the 100 MB limit. Please record a shorter or compressed clip.');
+    if (file.size > 25_000_000) {
+      setErrorMsg('Video exceeds the 25 MB zero-cost upload limit. Please record a shorter or compressed clip.');
       setEvidenceStatus('');
       return;
     }
@@ -538,9 +579,13 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
             setErrorMsg(
               res.status === 403
                 ? 'You are not authorized to upload evidence for this booking.'
-                : res.status === 503
-                  ? 'Cloud media upload is currently unavailable in production until Cloudinary credentials and authoritative ownership verification are configured.'
-                  : `Upload authorization failed (HTTP ${res.status}).`
+                : res.status === 413
+                  ? 'Video exceeds the server zero-cost size cap (25 MB). Please compress or trim the clip.'
+                  : res.status === 429
+                    ? 'Daily free-tier cloud media upload limit reached. Please retry tomorrow or log an exception.'
+                    : res.status === 503
+                      ? 'Cloud media upload is currently unavailable in production until Cloudinary credentials and authoritative ownership verification are configured.'
+                      : `Upload authorization failed (HTTP ${res.status}).`
             );
             setEvidenceStatus('');
             return;
@@ -720,9 +765,236 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
         </section>
       )}
 
-      {/* Step 3-4: Private Chat & Versioned Mutual Agreement */}
-      {request.assignedProId && (
-        <div className="grid gap-6 lg:grid-cols-2">
+      {/* Step 3-4: Appointment Scheduling, Private Chat & Versioned Mutual Agreement */}
+      {request.assignedProId && (() => {
+        const assignedPro = professionals.find((p) => p.uid === request.assignedProId);
+        const proSchedule = providerAvailabilityMap[request.assignedProId] || null;
+        const confirmedOtherLocks = allRequests
+          .filter((other) => other.id !== request.id && other.assignedProId === request.assignedProId && other.scheduledSlot?.status === 'CONFIRMED')
+          .map((other) => ({
+            requestId: other.id,
+            startUtc: other.scheduledSlot!.startUtc,
+            endUtc: other.scheduledSlot!.endUtc,
+            status: 'LOCKED' as const,
+          }));
+        const latestProposal = (request.slotProposals || [])[0];
+        const scheduledSlot = request.scheduledSlot;
+        const agreementMutuallyConfirmed =
+          Boolean(latestAgreement) &&
+          request.agreementVersion > 0 &&
+          request.userAgreedVersion === request.agreementVersion &&
+          request.proAgreedVersion === request.agreementVersion;
+        const slotMutuallyAccepted = scheduledSlot?.status === 'MUTUAL_ACCEPTED';
+        const canFinalizeBooking =
+          slotMutuallyAccepted &&
+          agreementMutuallyConfirmed &&
+          request.status !== 'CONFIRMED' &&
+          request.status !== 'CLOSED' &&
+          request.status !== 'CANCELLED';
+        const isTerminalBooking = request.status === 'CLOSED' || request.status === 'CANCELLED';
+        const canRespondToProposal = (prop: { version: number; status: string; proposedByRole: string }) =>
+          prop.status === 'PENDING' &&
+          prop.version === (request.slotProposalVersion || prop.version) &&
+          prop.proposedByRole !== viewerRole &&
+          !isTerminalBooking;
+
+        const handleSendSlotProposal = async () => {
+          const def = HOURLY_SLOTS.find((s) => s.startTime === slotStartTime);
+          if (!def) {
+            setErrorMsg('Please select a valid 1-hour appointment slot.');
+            return;
+          }
+          setSlotBusy(true);
+          setErrorMsg('');
+          setFeedbackMsg('');
+          const res = await proposeSlot(
+            request.id,
+            {
+              date: slotDate,
+              startTime: def.startTime,
+              endTime: def.endTime,
+              timezone: proSchedule?.timezone || DEFAULT_APP_TIMEZONE,
+              note: slotNote,
+            },
+            viewerRole
+          );
+          setSlotBusy(false);
+          if (res.ok) {
+            setFeedbackMsg(res.message || 'Slot proposal sent.');
+            setSlotNote('');
+            setSlotPickerOpen(false);
+          } else {
+            setErrorMsg(res.message || 'Could not propose slot.');
+          }
+        };
+
+        const handleRespondSlot = async (proposalId: string, version: number, decision: 'ACCEPT' | 'REJECT', roleOverride?: 'USER' | 'SERVICE_PROFESSIONAL') => {
+          setSlotBusy(true);
+          setErrorMsg('');
+          setFeedbackMsg('');
+          const res = await respondSlotProposal(request.id, proposalId, decision, version, roleOverride || viewerRole);
+          setSlotBusy(false);
+          if (res.ok) setFeedbackMsg(res.message || (decision === 'ACCEPT' ? 'Slot accepted.' : 'Slot rejected.'));
+          else setErrorMsg(res.message || 'Could not respond to slot proposal.');
+        };
+
+        const handleFinalConfirmBooking = async () => {
+          if (!scheduledSlot || !latestAgreement) return;
+          setSlotBusy(true);
+          setErrorMsg('');
+          setFeedbackMsg('');
+          const res = await confirmScheduledBooking(request.id, scheduledSlot.version, latestAgreement.version, viewerRole);
+          setSlotBusy(false);
+          if (res.ok) setFeedbackMsg(res.message || 'Appointment confirmed!');
+          else setErrorMsg(res.message || 'Could not confirm appointment.');
+        };
+
+        return (
+        <div className="space-y-6">
+          {/* Appointment Scheduling Panel */}
+          <section className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-3">
+              <div>
+                <h3 className="font-display text-base font-bold text-[var(--ink)] flex items-center gap-2">
+                  <Calendar className="h-4 w-4 text-[var(--brand)]" />
+                  Appointment scheduling
+                </h3>
+                <p className="text-xs text-[var(--muted)]">
+                  Both customer and professional must accept the same 1-hour slot and agreement version before address access unlocks.
+                </p>
+              </div>
+              {!isTerminalBooking && (
+                <button
+                  type="button"
+                  onClick={() => setSlotPickerOpen((v) => !v)}
+                  className="rounded-lg border border-[var(--line)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:border-[var(--brand)] cursor-pointer"
+                >
+                  {slotPickerOpen ? 'Close picker' : scheduledSlot ? 'Propose alternate slot' : 'Propose 1-hour slot'}
+                </button>
+              )}
+            </div>
+
+            {scheduledSlot ? (
+              <div
+                className={`rounded-xl border p-4 flex flex-wrap items-start justify-between gap-3 ${
+                  scheduledSlot.status === 'CONFIRMED'
+                    ? 'border-emerald-500/40 bg-emerald-500/10'
+                    : scheduledSlot.status === 'MUTUAL_ACCEPTED'
+                      ? 'border-teal-500/40 bg-teal-500/10'
+                      : 'border-amber-500/35 bg-amber-500/10'
+                }`}
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-[var(--ink)]">
+                    <Clock className="h-4 w-4 text-[var(--brand)]" />
+                    <span>
+                      {scheduledSlot.status === 'CONFIRMED'
+                        ? `Confirmed Appointment (Slot v${scheduledSlot.version})`
+                        : scheduledSlot.status === 'MUTUAL_ACCEPTED'
+                          ? `Mutually Accepted Slot (v${scheduledSlot.version})`
+                          : `Proposed Slot (v${scheduledSlot.version}) — Awaiting Response`}
+                    </span>
+                  </div>
+                  <p className="text-sm font-bold text-[var(--ink)]">{formatSlotSummary(scheduledSlot)}</p>
+                  <p className="font-mono-data text-[11px] text-[var(--muted)]">
+                    UTC: {scheduledSlot.startUtc} → {scheduledSlot.endUtc}
+                  </p>
+                </div>
+
+                {latestProposal && canRespondToProposal(latestProposal) && (
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={slotBusy}
+                      onClick={() => handleRespondSlot(latestProposal.id, latestProposal.version, 'ACCEPT')}
+                      className="min-h-[38px] rounded-xl bg-[var(--brand)] px-4 text-xs font-semibold text-[var(--brand-ink)] cursor-pointer disabled:opacity-60"
+                    >
+                      Accept slot v{latestProposal.version}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={slotBusy}
+                      onClick={() => handleRespondSlot(latestProposal.id, latestProposal.version, 'REJECT')}
+                      className="min-h-[38px] rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3 text-xs font-medium text-[var(--ink)] cursor-pointer disabled:opacity-60"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                )}
+
+                {request.isDemo && latestProposal && latestProposal.status === 'PENDING' && latestProposal.proposedByRole === viewerRole && !isTerminalBooking && (
+                  <button
+                    type="button"
+                    disabled={slotBusy}
+                    onClick={() =>
+                      handleRespondSlot(
+                        latestProposal.id,
+                        latestProposal.version,
+                        'ACCEPT',
+                        viewerRole === 'USER' ? 'SERVICE_PROFESSIONAL' : 'USER'
+                      )
+                    }
+                    className="min-h-[36px] rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3 text-xs font-medium text-[var(--ink)] cursor-pointer"
+                  >
+                    Simulate {viewerRole === 'USER' ? 'Pro' : 'Customer'} accept (Demo)
+                  </button>
+                )}
+              </div>
+            ) : (
+              <p className="text-xs text-[var(--muted)]">
+                No appointment time slot proposed yet. Choose a 1-hour window between 6:00 AM and 9:00 PM to start scheduling.
+              </p>
+            )}
+
+            {canFinalizeBooking && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3.5">
+                <p className="text-xs font-medium text-emerald-900 dark:text-emerald-100">
+                  Both slot <strong>v{scheduledSlot.version}</strong> and agreement <strong>v{latestAgreement.version}</strong> are mutually confirmed. Ready to lock the slot and confirm booking!
+                </p>
+                <button
+                  type="button"
+                  disabled={slotBusy}
+                  onClick={handleFinalConfirmBooking}
+                  className="min-h-[40px] rounded-xl bg-emerald-600 hover:bg-emerald-700 px-4 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+                >
+                  {slotBusy ? 'Confirming...' : 'Confirm Appointment'}
+                </button>
+              </div>
+            )}
+
+            {slotPickerOpen && (
+              <div className="space-y-3 pt-1">
+                <SlotPickerCard
+                  title="Propose a 1-hour appointment slot"
+                  subtitle="Any change to date or time creates a new version and resets prior confirmations."
+                  timezone={proSchedule?.timezone || DEFAULT_APP_TIMEZONE}
+                  selectedDate={slotDate}
+                  selectedStartTime={slotStartTime}
+                  note={slotNote}
+                  showNoteInput
+                  availabilitySchedule={proSchedule}
+                  availabilityStatus={assignedPro?.availability || 'AVAILABLE'}
+                  existingLocks={confirmedOtherLocks}
+                  ignoreRequestId={request.id}
+                  onChangeDate={setSlotDate}
+                  onChangeStartTime={setSlotStartTime}
+                  onChangeNote={setSlotNote}
+                />
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={slotBusy}
+                    onClick={handleSendSlotProposal}
+                    className="min-h-[40px] rounded-xl bg-[var(--brand)] px-5 text-xs font-semibold text-[var(--brand-ink)] cursor-pointer disabled:opacity-60"
+                  >
+                    {slotBusy ? 'Sending...' : 'Send Slot Proposal to Chat'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+
+          <div className="grid gap-6 lg:grid-cols-2">
           {/* Private Conversation */}
           <section className="flex flex-col rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5">
             <div className="flex items-center gap-2 border-b border-[var(--line)] pb-3">
@@ -731,8 +1003,56 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
                 Private conversation ({request.assignedProName})
               </h3>
             </div>
-            <div className="mt-3 max-h-64 flex-1 space-y-2.5 overflow-y-auto pr-1 text-sm">
-              {request.messages.map((m) => (
+            <div className="mt-3 max-h-80 flex-1 space-y-2.5 overflow-y-auto pr-1 text-sm">
+              {request.messages.map((m) => {
+                if (m.messageType === 'SLOT_PROPOSAL' && m.slotProposal) {
+                  const sp = m.slotProposal;
+                  const canAct = canRespondToProposal(sp);
+                  return (
+                    <div
+                      key={m.id}
+                      className="rounded-xl border border-teal-500/35 bg-[var(--surface-subtle)] p-3 space-y-2 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-[var(--ink)] flex items-center gap-1.5">
+                          <Calendar className="h-3.5 w-3.5 text-[var(--brand)]" />
+                          Slot Proposal v{sp.version} · {request.repairId}
+                        </span>
+                        <span className="rounded px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide border border-[var(--line)] bg-[var(--surface)] text-[var(--ink)]">
+                          {sp.status}
+                        </span>
+                      </div>
+                      <p className="font-semibold text-[var(--ink)]">
+                        {formatSlotSummary(sp)}
+                      </p>
+                      <p className="text-[11px] text-[var(--muted)]">
+                        Proposed by {sp.proposedByName} ({sp.proposedByRole === 'USER' ? 'Customer' : 'Professional'})
+                      </p>
+                      {sp.note && <p className="text-[11px] text-[var(--muted)] italic">&ldquo;{sp.note}&rdquo;</p>}
+                      {canAct && (
+                        <div className="flex gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={slotBusy}
+                            onClick={() => handleRespondSlot(sp.proposalId, sp.version, 'ACCEPT')}
+                            className="rounded-lg bg-[var(--brand)] px-3 py-1.5 text-[11px] font-semibold text-[var(--brand-ink)] cursor-pointer disabled:opacity-60"
+                          >
+                            Accept
+                          </button>
+                          <button
+                            type="button"
+                            disabled={slotBusy}
+                            onClick={() => handleRespondSlot(sp.proposalId, sp.version, 'REJECT')}
+                            className="rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 text-[11px] font-medium text-[var(--ink)] cursor-pointer disabled:opacity-60"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+                return (
                 <div
                   key={m.id}
                   className={`rounded-xl px-3.5 py-2.5 ${
@@ -746,7 +1066,8 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
                   <p className="text-[11px] opacity-75">{m.senderName}</p>
                   <p className="mt-0.5">{m.body}</p>
                 </div>
-              ))}
+                );
+              })}
             </div>
             <form onSubmit={handleSendChat} className="mt-3 flex gap-2 border-t border-[var(--line)] pt-3">
               <input
@@ -825,7 +1146,7 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
                   </span>
                 </div>
 
-                {request.status === 'MUTUAL_AGREEMENT_PENDING' && (
+                {['MUTUAL_AGREEMENT_PENDING', 'SLOT_NEGOTIATION', 'MUTUAL_SLOT_ACCEPTED', 'AGREEMENT_CONFIRMATION'].includes(request.status) && (
                   <div className="flex flex-wrap gap-2 pt-2">
                     {!(viewerRole === 'USER' ? latestAgreement.userConfirmed : latestAgreement.proConfirmed) && (
                       <button
@@ -931,8 +1252,10 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
               </form>
             )}
           </section>
+          </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Address Privacy Gate */}
       {request.assignedProId && (
@@ -948,7 +1271,7 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
 
           {!addressVisible ? (
             <p className="mt-2 text-sm text-[var(--muted)]">
-              Hidden from the professional until both parties confirm agreement v{request.agreementVersion}. Exact coordinates and driving route remain locked until confirmation; only approximate locality is visible.
+              Hidden from the professional until both parties confirm the same appointment slot and agreement v{request.agreementVersion}. Exact coordinates and driving route remain locked until confirmation; only approximate locality is visible.
             </p>
           ) : (
             <div className="mt-3 space-y-4">
@@ -1126,10 +1449,7 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-3">
             <h3 className="font-display text-base font-bold text-[var(--ink)]">Service execution &amp; records</h3>
             <span className="text-xs text-[var(--muted)]">
-              Media storage:{' '}
-              {integrations.cloudinaryConfigured
-                ? 'Cloudinary direct upload wired (not live-verified)'
-                : 'Local browser preview only'}
+              Media storage: Server-verified Cloudinary upload (max 25 MB video in zero-cost mode; dev preview fallback)
             </span>
           </div>
 
@@ -1218,7 +1538,8 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
                     </>
                   ) : (
                     <p className="text-xs text-[var(--muted)]">
-                      Waiting for the server to provide your active 6-digit start code. Click refresh once your professional requests arrival verification.
+                      {codeStatusNote ||
+                        'Waiting for the server to provide your active 6-digit start code. Click refresh once your professional requests arrival verification.'}
                     </p>
                   )}
                 </div>
@@ -1262,6 +1583,11 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
                   {proStartHint?.attemptsRemaining !== undefined && (
                     <p className="text-[11px] text-[var(--muted)]">
                       Attempts remaining: {proStartHint.attemptsRemaining}
+                    </p>
+                  )}
+                  {codeStatusNote && !proStartHint && (
+                    <p className="text-xs text-[var(--amber-ink)]" role="status">
+                      {codeStatusNote}
                     </p>
                   )}
                 </div>
@@ -1508,7 +1834,8 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
                     </>
                   ) : (
                     <p className="text-xs text-[var(--muted)]">
-                      Waiting for your assigned professional to submit the completion handover request.
+                      {codeStatusNote ||
+                        'Waiting for your assigned professional to submit the completion handover request.'}
                     </p>
                   )}
                 </div>
@@ -1564,6 +1891,11 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
                   >
                     Verify completion code &amp; report done
                   </button>
+                  {codeStatusNote && !proCompletionHint && (
+                    <p className="text-xs text-[var(--amber-ink)]" role="status">
+                      {codeStatusNote}
+                    </p>
+                  )}
                 </div>
               )}
             </div>
@@ -1647,6 +1979,27 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
                   Raise a Concern
                 </button>
               </div>
+            </div>
+          )}
+          {request.evidence.length > 0 && (
+            <div className="space-y-2 border-t border-[var(--line)] pt-4">
+              <p className="text-xs font-semibold text-[var(--ink)]">Recorded service evidence</p>
+              <ul className="space-y-1.5 text-xs text-[var(--muted)]">
+                {request.evidence.map((ev) => (
+                  <li key={ev.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--surface-subtle)] px-3 py-2">
+                    <span className="font-medium text-[var(--ink)]">
+                      {ev.stage}: {ev.skippedReason ? `Exception — ${ev.skippedReason}` : ev.fileName || 'Evidence video'}
+                    </span>
+                    <span className="font-mono-data text-[11px]">
+                      {ev.storageProvider === 'CLOUDINARY'
+                        ? 'Cloud uploaded (Cloudinary)'
+                        : ev.storageProvider === 'EXCEPTION_LOGGED'
+                          ? 'Exception logged (no video)'
+                          : 'Local preview only — NOT uploaded to cloud'}
+                    </span>
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
           {onRaiseComplaint && (

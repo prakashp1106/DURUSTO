@@ -18,11 +18,13 @@ import {
 } from 'firebase/firestore';
 import type { User as FirebaseUser } from 'firebase/auth';
 import { ADMIN_EMAIL, db, handleFirestoreError, OperationType } from './firebase';
+import { authorizedFetch } from './apiClient';
 import { canTransition } from './bookingStateMachine';
 import type {
   AccountRole,
   AgreementVersion,
   AuditLogRecord,
+  BlockedTimePeriod,
   BookingStatus,
   ChatMessage,
   ComplaintRecord,
@@ -34,13 +36,17 @@ import type {
   PrivacyRequestRecord,
   ProfessionalProfile,
   ProfessionalVerificationStatus,
+  ProviderAvailabilitySchedule,
   ProviderInvitation,
   RepairCardRecord,
   SavedAddress,
   ServiceRequestRecord,
+  SlotProposalRecord,
+  TimeSlotWindow,
   TimelineEntry,
   UserProfile,
   VerificationDocumentRecord,
+  WeekdayShort,
 } from '../types';
 
 function toIso(val: unknown): string {
@@ -370,6 +376,10 @@ function mapRequestDoc(id: string, d: Record<string, unknown>): ServiceRequestRe
     agreementVersion: Number(d.agreementVersion || 0),
     userAgreedVersion: Number(d.userAgreedVersion || 0),
     proAgreedVersion: Number(d.proAgreedVersion || 0),
+    requestedSlot: d.requestedSlot as TimeSlotWindow | undefined,
+    scheduledSlot: d.scheduledSlot as ServiceRequestRecord['scheduledSlot'],
+    slotProposalVersion: Number(d.slotProposalVersion || 0),
+    slotProposals: [],
     agreements: [],
     invitations: [],
     messages: [],
@@ -474,6 +484,40 @@ export async function submitProVerificationDocFs(
   }
 }
 
+export interface PrivateVerificationSummary {
+  uid: string;
+  legalName: string;
+  policeCheckStatus: string;
+  licenseRef: string;
+  reviewNotes: string;
+  documents: VerificationDocumentRecord[];
+  updatedAt?: string;
+}
+
+/**
+ * Quota-friendly on-demand single read for an Admin or the owning professional.
+ * Never call inside bulk onSnapshot listeners for public directory listings.
+ */
+export async function loadProVerificationPrivateFs(proId: string): Promise<PrivateVerificationSummary | null> {
+  try {
+    const snap = await getDoc(doc(db, 'professionals', proId, 'private', 'verification'));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return {
+      uid: String(data.uid || proId),
+      legalName: String(data.legalName || ''),
+      policeCheckStatus: String(data.policeCheckStatus || 'NOT_SUBMITTED'),
+      licenseRef: String(data.licenseRef || ''),
+      reviewNotes: String(data.reviewNotes || ''),
+      documents: Array.isArray(data.documents) ? (data.documents as VerificationDocumentRecord[]) : [],
+      updatedAt: data.updatedAt ? toIso(data.updatedAt) : undefined,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `professionals/${proId}/private/verification`);
+    return null;
+  }
+}
+
 // ---- Admin Governance ----
 export async function adminUpdateProVerificationFs(
   proId: string,
@@ -565,6 +609,7 @@ export async function createAndDispatchRequestFs(params: {
   aiSummary?: string;
   aiRecommendedCategory?: string;
   discoveryMediaName?: string;
+  requestedSlot?: TimeSlotWindow;
   invitedPros: Array<{ uid: string; displayName: string; visitCharge: number }>;
 }): Promise<void> {
   if (params.invitedPros.length === 0) {
@@ -599,6 +644,8 @@ export async function createAndDispatchRequestFs(params: {
     agreementVersion: 0,
     userAgreedVersion: 0,
     proAgreedVersion: 0,
+    ...(params.requestedSlot ? { requestedSlot: params.requestedSlot } : {}),
+    slotProposalVersion: 0,
     invitedProIds,
     timeline: [
       {
@@ -797,6 +844,18 @@ export async function proposeAgreementTx(
       const nowIso = new Date().toISOString();
       const prevTimeline = Array.isArray(d.timeline) ? d.timeline : [];
 
+      const currentStatus = String(d.status || 'MUTUAL_AGREEMENT_PENDING') as BookingStatus;
+      if (currentStatus === 'CONFIRMED') {
+        throw new Error('CONFIRMED_BOOKING_TERMS_LOCKED');
+      }
+      const scheduledStatus = d.scheduledSlot?.status as string | undefined;
+      const nextStatus: BookingStatus =
+        scheduledStatus === 'MUTUAL_ACCEPTED'
+          ? 'AGREEMENT_CONFIRMATION'
+          : scheduledStatus === 'PENDING'
+            ? 'SLOT_NEGOTIATION'
+            : 'MUTUAL_AGREEMENT_PENDING';
+
       tx.set(doc(db, 'serviceRequests', requestId, 'agreements', `v${nextVer}`), {
         version: nextVer,
         proposedBy: actorId,
@@ -821,10 +880,10 @@ export async function proposeAgreementTx(
         proAgreedVersion: byRole === 'SERVICE_PROFESSIONAL' ? nextVer : 0,
         visitCharge: terms.visitCharge,
         initialEstimate: terms.initialEstimate,
-        status: 'MUTUAL_AGREEMENT_PENDING',
+        status: nextStatus,
         timeline: [
           ...prevTimeline,
-          { at: nowIso, actor: actorName, label: `Proposed agreement v${nextVer} — prior confirmations invalidated`, status: 'MUTUAL_AGREEMENT_PENDING' },
+          { at: nowIso, actor: actorName, label: `Proposed agreement v${nextVer} — prior confirmations invalidated`, status: nextStatus },
         ],
         updatedAt: serverTimestamp(),
       });
@@ -852,7 +911,15 @@ export async function confirmAgreementTx(
       const userAgreed = byRole === 'USER' ? version : Number(d.userAgreedVersion || 0);
       const proAgreed = byRole === 'SERVICE_PROFESSIONAL' ? version : Number(d.proAgreedVersion || 0);
       const bothAgreed = userAgreed === version && proAgreed === version;
-      const nextStatus: BookingStatus = bothAgreed ? 'CONFIRMED' : 'MUTUAL_AGREEMENT_PENDING';
+      const scheduledStatus = d.scheduledSlot?.status as string | undefined;
+      // SECURITY INVARIANT: Client transactions NEVER set status to CONFIRMED.
+      // Final booking confirmation & slot lock creation happen strictly via POST /api/scheduling/requests/:id/confirm.
+      const nextStatus: BookingStatus =
+        scheduledStatus === 'MUTUAL_ACCEPTED'
+          ? 'AGREEMENT_CONFIRMATION'
+          : scheduledStatus === 'PENDING'
+            ? 'SLOT_NEGOTIATION'
+            : 'MUTUAL_AGREEMENT_PENDING';
       const nowIso = new Date().toISOString();
       const prevTimeline = Array.isArray(d.timeline) ? d.timeline : [];
 
@@ -870,14 +937,14 @@ export async function confirmAgreementTx(
             at: nowIso,
             actor: actorName,
             label: bothAgreed
-              ? `Mutual agreement v${version} confirmed by both parties — booking CONFIRMED`
+              ? `Mutual agreement v${version} confirmed by both parties — ready for server appointment confirmation`
               : `${byRole === 'USER' ? 'Customer' : 'Professional'} confirmed agreement v${version}`,
             status: nextStatus,
           },
         ],
         updatedAt: serverTimestamp(),
       };
-      // Handover OTPs are strictly server-authoritative and never written by clients.
+      // Handover OTPs and CONFIRMED transitions are strictly server-authoritative and never written by clients.
       tx.update(reqRef, patch);
     });
   } catch (err) {
@@ -1071,6 +1138,9 @@ export async function createComplaintFs(cmp: ComplaintRecord): Promise<void> {
       repairId: cmp.repairId,
       raisedBy: cmp.raisedBy,
       raisedByName: cmp.raisedByName,
+      ...(cmp.raisedByRole ? { raisedByRole: cmp.raisedByRole } : {}),
+      ...(cmp.customerUid ? { customerUid: cmp.customerUid } : {}),
+      ...(cmp.assignedProId ? { assignedProId: cmp.assignedProId } : {}),
       againstProId: cmp.againstProId,
       againstProName: cmp.againstProName,
       status: cmp.status,
@@ -1380,6 +1450,7 @@ export function subscribeRequestSubcollections(
     onAgreements: (agrs: AgreementVersion[]) => void;
     onInvitations: (invs: ProviderInvitation[]) => void;
     onEvidence: (evs: EvidenceRecord[]) => void;
+    onSlotProposals?: (proposals: SlotProposalRecord[]) => void;
   }
 ): () => void {
   const unsubs: Unsubscribe[] = [];
@@ -1398,6 +1469,8 @@ export function subscribeRequestSubcollections(
                 senderName: String(data.senderName || ''),
                 senderRole: (data.senderRole as ChatMessage['senderRole']) || 'USER',
                 body: String(data.body || ''),
+                messageType: (data.messageType as ChatMessage['messageType']) || 'TEXT',
+                slotProposal: data.slotProposal as ChatMessage['slotProposal'],
                 createdAt: toIso(data.createdAt),
               };
             })
@@ -1407,6 +1480,31 @@ export function subscribeRequestSubcollections(
         (err) => console.warn('messages listener error:', err)
       )
     );
+
+    if (callbacks.onSlotProposals) {
+      const cb = callbacks.onSlotProposals;
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'serviceRequests', requestId, 'slotProposals'), limit(30)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => {
+                const data = d.data();
+                return {
+                  ...(data as unknown as SlotProposalRecord),
+                  id: d.id,
+                  requestId,
+                  createdAt: toIso(data.createdAt),
+                  updatedAt: toIso(data.updatedAt),
+                };
+              })
+              .sort((a, b) => b.version - a.version);
+            cb(list);
+          },
+          (err) => console.warn('slotProposals listener error:', err)
+        )
+      );
+    }
 
     unsubs.push(
       onSnapshot(
@@ -1745,4 +1843,161 @@ export function subscribeRetentionRunsAdmin(cb: (items: DataRetentionRunRecord[]
     (err) => console.warn('dataRetentionRuns listener error:', err)
   );
 }
+
+// ---- Phase 2 Milestone 1: Appointment Scheduling Persistence & Server API Helpers ----
+export function subscribeProviderAvailabilityFs(
+  proId: string,
+  cb: (schedule: ProviderAvailabilitySchedule | null) => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'providerAvailability', proId),
+    (snap) => {
+      if (!snap.exists()) {
+        cb(null);
+        return;
+      }
+      const d = snap.data();
+      cb({
+        proId: String(d.proId || proId),
+        timezone: String(d.timezone || 'Asia/Kolkata'),
+        workingDays: Array.isArray(d.workingDays) ? (d.workingDays as WeekdayShort[]) : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+        startHour: Number(d.startHour ?? 9),
+        endHour: Number(d.endHour ?? 19),
+        blockedDates: Array.isArray(d.blockedDates) ? d.blockedDates.map(String) : [],
+        blockedPeriods: Array.isArray(d.blockedPeriods) ? (d.blockedPeriods as BlockedTimePeriod[]) : [],
+        updatedAt: toIso(d.updatedAt),
+      });
+    },
+    (err) => console.warn('providerAvailability listener error:', err)
+  );
+}
+
+export async function saveProviderAvailabilityFs(schedule: ProviderAvailabilitySchedule): Promise<void> {
+  try {
+    await setDoc(doc(db, 'providerAvailability', schedule.proId), {
+      proId: schedule.proId,
+      timezone: schedule.timezone,
+      workingDays: schedule.workingDays.slice(0, 7),
+      startHour: Math.max(6, Math.min(20, Math.floor(schedule.startHour))),
+      endHour: Math.max(7, Math.min(21, Math.floor(schedule.endHour))),
+      blockedDates: schedule.blockedDates.slice(0, 90),
+      blockedPeriods: schedule.blockedPeriods.slice(0, 60),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `providerAvailability/${schedule.proId}`);
+  }
+}
+
+export interface SchedulingApiResponse<T = Record<string, unknown>> {
+  ok: boolean;
+  status: number;
+  code: string;
+  message?: string;
+  data?: T;
+}
+
+async function parseSchedulingResponse<T>(res: Response): Promise<SchedulingApiResponse<T>> {
+  let body: { ok?: boolean; code?: string; message?: string; error?: string; data?: T } = {};
+  try {
+    body = await res.json();
+  } catch {
+    // non-JSON response
+  }
+  return {
+    ok: res.ok && body.ok !== false,
+    status: res.status,
+    code: body.code || (res.ok ? 'OK' : 'REQUEST_FAILED'),
+    message: body.message || body.error,
+    data: body.data,
+  };
+}
+
+export async function fetchProviderAvailabilityApi(proId: string, date?: string) {
+  const qs = date ? `?date=${encodeURIComponent(date)}` : '';
+  const res = await authorizedFetch(`/api/scheduling/availability/${encodeURIComponent(proId)}${qs}`);
+  return parseSchedulingResponse<{
+    schedule: ProviderAvailabilitySchedule;
+    bookedSlots: Array<{ date: string; startUtc: string; endUtc: string; timezone: string }>;
+  }>(res);
+}
+
+export async function updateProviderAvailabilityApi(payload: {
+  proId?: string;
+  timezone: string;
+  workingDays: WeekdayShort[];
+  startHour: number;
+  endHour: number;
+  blockedDates: string[];
+  blockedPeriods: BlockedTimePeriod[];
+}) {
+  const res = await authorizedFetch('/api/scheduling/availability', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseSchedulingResponse<{ schedule: ProviderAvailabilitySchedule }>(res);
+}
+
+export async function acceptRequestSchedulingApi(requestId: string) {
+  const res = await authorizedFetch(`/api/scheduling/requests/${encodeURIComponent(requestId)}/accept`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  return parseSchedulingResponse<{ proposal?: SlotProposalRecord }>(res);
+}
+
+export async function createSlotProposalApi(
+  requestId: string,
+  payload: { date: string; startTime: string; endTime: string; timezone?: string; note?: string }
+) {
+  const res = await authorizedFetch(`/api/scheduling/requests/${encodeURIComponent(requestId)}/proposals`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseSchedulingResponse<{ proposal: SlotProposalRecord }>(res);
+}
+
+export async function respondSlotProposalApi(
+  requestId: string,
+  proposalId: string,
+  payload: { decision: 'ACCEPT' | 'REJECT'; expectedVersion: number; note?: string }
+) {
+  const res = await authorizedFetch(
+    `/api/scheduling/requests/${encodeURIComponent(requestId)}/proposals/${encodeURIComponent(proposalId)}/respond`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }
+  );
+  return parseSchedulingResponse<{ proposal: SlotProposalRecord }>(res);
+}
+
+export async function confirmScheduledBookingApi(
+  requestId: string,
+  payload: { expectedSlotVersion: number; expectedAgreementVersion: number }
+) {
+  const res = await authorizedFetch(`/api/scheduling/requests/${encodeURIComponent(requestId)}/confirm`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseSchedulingResponse<{ lockId: string }>(res);
+}
+
+export async function cancelScheduledBookingApi(
+  requestId: string,
+  payload: { reason?: string } = {}
+) {
+  const res = await authorizedFetch(`/api/scheduling/requests/${encodeURIComponent(requestId)}/cancel`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseSchedulingResponse<{ releasedLockIds: string[]; idempotent: boolean }>(res);
+}
+
 

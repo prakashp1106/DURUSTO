@@ -2,7 +2,9 @@ services:
   - type: web
     name: durusto
     runtime: node
-    plan: starter
+    # Zero-cost constraint: Render Free web service ($0/mo, no credit card required).
+    # Limits: 750 free instance hrs/mo, sleeps after 15 min inactivity (~30-60s cold start), ~5 GB/mo bandwidth.
+    plan: free
     buildCommand: npm install && npm run build
     startCommand: npm start
     healthCheckPath: /api/health
@@ -10,6 +12,16 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: ZERO_COST_MODE
+        value: "true"
+      - key: AI_DAILY_USER_LIMIT
+        value: "5"
+      - key: AI_DAILY_GLOBAL_LIMIT
+        value: "50"
+      - key: MAPPLS_DAILY_GLOBAL_LIMIT
+        value: "500"
+      - key: CLOUDINARY_DAILY_GLOBAL_LIMIT
+        value: "30"
       - key: GEMINI_API_KEY
         sync: false
       - key: APP_URL

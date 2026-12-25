@@ -11,6 +11,7 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "test:core": "tsx scripts/verify-core-logic.ts",
+    "test:scheduling": "tsx scripts/verify-scheduling.ts",
     "test:mappls": "tsx scripts/verify-mappls.ts",
     "test:prod": "tsx scripts/verify-production-server.ts",
     "test:security": "tsx scripts/verify-security-compliance.ts",

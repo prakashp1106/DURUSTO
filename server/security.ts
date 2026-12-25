@@ -404,11 +404,40 @@ export function prototypePollutionGuard(req: Request, res: Response, next: NextF
   next();
 }
 
+export interface StartupValidationOptions {
+  projectId?: string;
+  databaseId?: string;
+}
+
+const WEAK_SECRET_RE = /^(changeme|secret|test|demo|example|placeholder|password|1234)/i;
+
+function hasValidHttpsOrigin(rawValues: string[]): boolean {
+  for (const raw of rawValues) {
+    for (const part of raw.split(',').map((s) => s.trim()).filter(Boolean)) {
+      if (part === '*') continue;
+      try {
+        const parsed = new URL(part);
+        if (parsed.protocol === 'https:') return true;
+      } catch {
+        // ignore invalid placeholders like MY_APP_URL
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Logs honest startup readiness warnings in production without exposing secrets.
- * Fails fast ONLY when `STRICT_PROD_STARTUP=true` and mandatory security flags conflict.
+ * Always rejects demo OTP and App Check debug tokens in production.
+ * Fails fast on missing critical configuration when `STRICT_PROD_STARTUP=true`.
+ * Optional integrations (Redis, SMS, Cloudinary, Mappls, Gemini, CERT-In sink)
+ * NEVER block startup unless explicitly required by a strict flag.
  */
-export function validateStartupConfiguration(isProd: boolean, appCheckSiteKeyConfigured: boolean): void {
+export function validateStartupConfiguration(
+  isProd: boolean,
+  appCheckSiteKeyConfigured: boolean,
+  opts: StartupValidationOptions = {}
+): void {
   if (!isProd) return;
   const warnings: string[] = [];
   const errors: string[] = [];
@@ -416,22 +445,74 @@ export function validateStartupConfiguration(isProd: boolean, appCheckSiteKeyCon
   const requireRedis = process.env.REQUIRE_REDIS_RATE_LIMIT === 'true';
   const hasRedis = Boolean((process.env.REDIS_URL || '').trim());
   const appCheckEnforced = process.env.FIREBASE_APP_CHECK_ENFORCED === 'true';
+  const checkRevoked = process.env.FIREBASE_CHECK_REVOKED === 'true';
+  const resolvedProjectId = (opts.projectId ?? process.env.FIREBASE_PROJECT_ID ?? '').trim();
+  const resolvedDatabaseId = (opts.databaseId ?? process.env.FIRESTORE_DATABASE_ID ?? '').trim();
 
   if (process.env.ALLOW_DEMO_OTP === 'true' || (process.env.OTP_MODE || '').toLowerCase() === 'demo') {
     errors.push('DEMO_OTP_FORBIDDEN_IN_PRODUCTION: ALLOW_DEMO_OTP and OTP_MODE=demo are forbidden in production.');
     throw new Error('DEMO_OTP_FORBIDDEN_IN_PRODUCTION: ALLOW_DEMO_OTP and OTP_MODE=demo are forbidden in production.');
   }
+  if ((process.env.FIREBASE_APP_CHECK_DEBUG_TOKEN || '').trim()) {
+    throw new Error('APP_CHECK_DEBUG_TOKEN_FORBIDDEN_IN_PRODUCTION: Remove FIREBASE_APP_CHECK_DEBUG_TOKEN in production.');
+  }
+  if (!resolvedProjectId || resolvedProjectId === 'remixed-project-id') {
+    const msg = 'FIREBASE_PROJECT_ID is missing or still a placeholder.';
+    warnings.push(msg);
+    errors.push(msg);
+  }
+  if (
+    !resolvedDatabaseId ||
+    resolvedDatabaseId === 'remixed-firestore-database-id' ||
+    (resolvedDatabaseId === '(default)' && process.env.ALLOW_DEFAULT_FIRESTORE_DB !== 'true')
+  ) {
+    const msg = 'FIRESTORE_DATABASE_ID must point to the named production database (not empty or (default)).';
+    warnings.push(msg);
+    errors.push(msg);
+  }
+
+  const originSources = [
+    process.env.APP_URL || '',
+    process.env.RENDER_EXTERNAL_URL || '',
+    process.env.CORS_ALLOWED_ORIGINS || '',
+  ];
+  if (!hasValidHttpsOrigin(originSources)) {
+    const msg = 'No valid HTTPS origin configured in APP_URL, RENDER_EXTERNAL_URL, or CORS_ALLOWED_ORIGINS (browser API calls will fail CORS).';
+    warnings.push(msg);
+    errors.push(msg);
+  }
+  for (const entry of (process.env.CORS_ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean)) {
+    if (entry === '*') {
+      warnings.push('Wildcard "*" in CORS_ALLOWED_ORIGINS is ignored; specify exact https:// origins.');
+    } else if (entry.startsWith('http://')) {
+      warnings.push('Non-HTTPS origin in CORS_ALLOWED_ORIGINS should be upgraded to https:// in production.');
+    }
+  }
+
   if (requireRedis && !hasRedis) {
     errors.push('REQUIRE_REDIS_RATE_LIMIT=true but REDIS_URL is missing.');
   }
   if (appCheckEnforced && !appCheckSiteKeyConfigured) {
     errors.push('FIREBASE_APP_CHECK_ENFORCED=true but VITE_FIREBASE_APP_CHECK_SITE_KEY / recaptchaSiteKey is empty.');
   }
-  const otpSecretLen = (process.env.OTP_HMAC_SECRET || '').trim().length;
-  if (otpSecretLen < 16) {
+  const otpSecret = (process.env.OTP_HMAC_SECRET || '').trim();
+  if (otpSecret.length < 16) {
     const msg = 'OTP_HMAC_SECRET missing or < 16 chars: in-app 6-digit Start/Completion code endpoints will fail closed with 503 VERIFICATION_SECRET_MISSING.';
     warnings.push(msg);
     errors.push(msg);
+  } else if (WEAK_SECRET_RE.test(otpSecret)) {
+    const msg = 'OTP_HMAC_SECRET uses a weak placeholder prefix; replace with a cryptographically random value.';
+    warnings.push(msg);
+    errors.push(msg);
+  } else if (otpSecret.length < 32) {
+    warnings.push('OTP_HMAC_SECRET is shorter than 32 chars; 32+ random bytes (64 hex chars) is recommended.');
+  }
+
+  if (!checkRevoked) {
+    warnings.push('FIREBASE_CHECK_REVOKED=false: ID tokens are verified cryptographically without IAM revocation lookup.');
+  }
+  if (!appCheckEnforced) {
+    warnings.push('FIREBASE_APP_CHECK_ENFORCED=false: App Check verification is not enforced yet (enable only after live reCAPTCHA v3 verification succeeds).');
   }
   if (!hasRedis) {
     warnings.push('REDIS_URL not set: running IN_MEMORY_SINGLE_INSTANCE rate limiting and process-local OTP cooldown/replay caches (do not scale horizontally without Redis).');
@@ -521,6 +602,7 @@ export function getServerSecurityPosture(deps: {
   authorityStatus?: Record<string, unknown>;
   otpStatus?: Record<string, unknown>;
   rateLimitStatus: Record<string, unknown>;
+  budgetGuardStatus?: Record<string, unknown>;
 }) {
   const grievanceOfficerConfigured = Boolean(
     process.env.GRIEVANCE_OFFICER_NAME && process.env.GRIEVANCE_OFFICER_EMAIL
@@ -554,6 +636,7 @@ export function getServerSecurityPosture(deps: {
       independentRouteLimiters: ['pre_ip', 'health', 'api', 'ai', 'media', 'otp', 'mappls', 'compliance', 'sec_admin'],
       ddosWaf: 'REQUIRES_EDGE_PLATFORM_CONFIGURATION',
     },
+    ...(deps.budgetGuardStatus ? { zeroCostGuardrails: deps.budgetGuardStatus } : {}),
     integrations: {
       geminiConfigured: deps.geminiConfigured,
       cloudinaryMode: deps.cloudinaryConfigured ? 'SIGNATURE_DELIVERY_DELETE_WIRED_NOT_LIVE_VERIFIED' : 'UNCONFIGURED_LOCAL_DEV_PREVIEW_ONLY',
