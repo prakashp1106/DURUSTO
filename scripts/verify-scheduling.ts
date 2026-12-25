@@ -16,6 +16,7 @@ import {
   getLocalDateString,
   localDateTimeToUtcIso,
   resolveLocalDateTimeToUtc,
+  validateBlockedPeriod,
   validateOneHourSlot,
 } from '../src/lib/scheduling';
 import {
@@ -45,6 +46,7 @@ function createInMemorySchedulingStore() {
   const invitations = new Map<string, SchedulingInvitationDoc>();
   const proposals = new Map<string, SlotProposalRecord[]>();
   const locks = new Map<string, ProviderSlotLock>();
+  const agreements = new Map<string, Record<string, unknown>>();
   const chatMessages = new Map<string, Array<Record<string, unknown>>>();
   const auditEvents: SchedulingAuditEvent[] = [];
 
@@ -109,9 +111,17 @@ function createInMemorySchedulingStore() {
             else list.push(structuredClone(proposal));
             proposals.set(proposal.requestId, list);
           },
-          async listProviderLocks(proId) {
+          async listProviderLocks(proId, dateHint) {
+            const window =
+              dateHint
+                ? new Set([
+                    addDaysToDateString(dateHint, -1),
+                    dateHint,
+                    addDaysToDateString(dateHint, 1),
+                  ])
+                : null;
             return Array.from(locks.values())
-              .filter((l) => l.proId === proId && l.status === 'LOCKED')
+              .filter((l) => l.proId === proId && l.status === 'LOCKED' && (!window || window.has(l.date)))
               .map((l) => structuredClone(l));
           },
           async saveProviderLock(lock) {
@@ -126,6 +136,12 @@ function createInMemorySchedulingStore() {
               }
             }
             return released;
+          },
+          async createAgreementIfMissing(requestId, agreement) {
+            const key = `${requestId}:v${agreement.version}`;
+            if (agreements.has(key)) return false;
+            agreements.set(key, structuredClone(agreement) as unknown as Record<string, unknown>);
+            return true;
           },
           async appendStructuredChatMessage(requestId, msg) {
             const list = chatMessages.get(requestId) || [];
@@ -146,7 +162,7 @@ function createInMemorySchedulingStore() {
     },
   };
 
-  return { store, pros, avail, bookings, invitations, proposals, locks, chatMessages, auditEvents };
+  return { store, pros, avail, bookings, invitations, proposals, locks, agreements, chatMessages, auditEvents };
 }
 
 function seedBaseFixture(mem: ReturnType<typeof createInMemorySchedulingStore>, dayA: string, dayB: string) {
@@ -454,7 +470,16 @@ async function run() {
       req.end();
     });
     assert.equal(cancel401, 401, 'Unauthenticated /api/scheduling/requests/:id/cancel must return 401');
-    console.log('PASS [15] Live HTTP routes /api/scheduling/availability/:proId & /cancel fail closed with 401');
+    const accept401 = await new Promise<number>((resolve) => {
+      const req = http.request('http://127.0.0.1:3000/api/scheduling/requests/req_1/accept', { method: 'POST' }, (res) => {
+        res.resume();
+        resolve(res.statusCode || 0);
+      });
+      req.on('error', () => resolve(0));
+      req.end();
+    });
+    assert.equal(accept401, 401, 'Unauthenticated /api/scheduling/requests/:id/accept must return 401');
+    console.log('PASS [15] Live HTTP routes /api/scheduling/availability/:proId, /accept & /cancel fail closed with 401');
   } else {
     console.log('PASS [15] HTTP smoke check skipped (no dev server running on :3000; route contracts verified statically)');
   }
@@ -644,6 +669,150 @@ async function run() {
   assert.equal(badBlockedDate.statusCode, 400);
   assert.equal(badBlockedDate.code, 'INVALID_BLOCKED_DATE');
   console.log('PASS [20] Availability update strictly rejects invalid blocked calendar dates (400)');
+
+  // [21] P0 #1 Regression: Active execution, post-execution, disputed & reopened bookings cannot roll back via slot APIs
+  const blockedStatuses: Array<SchedulingBookingDoc['status']> = [
+    'PROVIDER_ARRIVED',
+    'START_OTP_VERIFIED',
+    'BEFORE_EVIDENCE_PENDING',
+    'INSPECTION',
+    'ESTIMATE_PENDING',
+    'ESTIMATE_APPROVED',
+    'IN_PROGRESS',
+    'AFTER_EVIDENCE_PENDING',
+    'COMPLETION_PENDING',
+    'COMPLETED_PROVIDER_REPORTED',
+    'USER_CONFIRMED_RESOLVED',
+    'PARTIALLY_RESOLVED',
+    'DISPUTED',
+    'REOPENED',
+    'DRAFT',
+    'SUBMITTED',
+    'MATCHING',
+    'SENT_TO_PROVIDERS',
+  ];
+  const activeSlot = validateOneHourSlot({ date: dayA, startTime: '18:00', endTime: '19:00', timezone: 'Asia/Kolkata' }, { now: fixedNow });
+  assert.ok(activeSlot.valid && activeSlot.slot);
+  const activeLockId = buildSlotLockKey('pro_1', activeSlot.slot.startUtc);
+  for (const st of blockedStatuses) {
+    const reqId = `req_blk_${st}`;
+    mem.bookings.set(reqId, {
+      id: reqId, repairId: `REP-BLK-${st}`, userId: 'user_a', userName: 'Anita Rao',
+      assignedProId: 'pro_1', assignedProName: 'Ravi Kumar', categoryId: 'plumbing',
+      status: st, visitCharge: 200, initialEstimate: 500,
+      agreementVersion: 1, userAgreedVersion: 1, proAgreedVersion: 1,
+      invitedProIds: ['pro_1'], slotProposalVersion: 1,
+      scheduledSlot: {
+        ...activeSlot.slot, version: 1, proposalId: 'sp_blk_1',
+        status: 'CONFIRMED', userConfirmedVersion: 1, proConfirmedVersion: 1, confirmedAt: fixedNow.toISOString(),
+      },
+      timeline: [],
+    });
+    mem.proposals.set(reqId, [{
+      id: 'sp_blk_1', requestId: reqId, repairId: `REP-BLK-${st}`,
+      ...activeSlot.slot, proposedBy: 'user_a', proposedByName: 'Anita Rao', proposedByRole: 'USER',
+      version: 1, status: 'PENDING', userConfirmed: true, proConfirmed: false,
+      createdAt: fixedNow.toISOString(), updatedAt: fixedNow.toISOString(),
+    }]);
+    mem.locks.set(activeLockId, {
+      id: activeLockId, proId: 'pro_1', requestId: reqId, repairId: `REP-BLK-${st}`,
+      date: dayA, startUtc: activeSlot.slot.startUtc, endUtc: activeSlot.slot.endUtc,
+      timezone: 'Asia/Kolkata', status: 'LOCKED', createdAt: fixedNow.toISOString(), updatedAt: fixedNow.toISOString(),
+    });
+    const propRes = await createSlotProposal({
+      actorUid: 'pro_1', actorName: 'Ravi Kumar', actorRole: 'SERVICE_PROFESSIONAL', isAdmin: false,
+      requestId: reqId, date: dayA, startTime: '11:00', endTime: '12:00', timezone: 'Asia/Kolkata', now: fixedNow,
+    });
+    assert.equal(propRes.statusCode, 409, `createSlotProposal must reject status ${st}`);
+    assert.equal(propRes.code, 'INVALID_BOOKING_TRANSITION');
+    const respRes = await respondToSlotProposal({
+      actorUid: 'pro_1', actorName: 'Ravi Kumar', actorRole: 'SERVICE_PROFESSIONAL', isAdmin: false,
+      requestId: reqId, proposalId: 'sp_blk_1', decision: 'REJECT', expectedVersion: 1, now: fixedNow,
+    });
+    assert.equal(respRes.statusCode, 409, `respondToSlotProposal must reject status ${st}`);
+    assert.equal(respRes.code, 'INVALID_BOOKING_TRANSITION');
+    assert.equal(mem.bookings.get(reqId)!.status, st, `Booking ${reqId} must remain in status ${st}`);
+    assert.equal(mem.locks.get(activeLockId)?.status, 'LOCKED', `Lock must stay LOCKED when slot mutation rejected in ${st}`);
+  }
+  console.log('PASS [21] P0 #1: Active/post-execution/disputed/pre-assignment bookings reject slot mutations (409) & preserve locks');
+
+  // [22] P1 A: acceptRequestProvisionally rejects OFFLINE pro, skips invalid/past requestedSlot, and creates safe agreements/v1
+  mem.bookings.set('req_offline_test', {
+    id: 'req_offline_test', repairId: 'REP-OFF-1', userId: 'user_a', userName: 'Anita Rao',
+    assignedProId: null, assignedProName: null, categoryId: 'plumbing',
+    status: 'SENT_TO_PROVIDERS', visitCharge: 200, initialEstimate: 0,
+    agreementVersion: 0, userAgreedVersion: 0, proAgreedVersion: 0,
+    invitedProIds: ['pro_offline', 'pro_2'],
+    requestedSlot: {
+      date: '2026-12-20', startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata',
+      startUtc: '2026-12-20T04:30:00.000Z', endUtc: '2026-12-20T05:30:00.000Z',
+    },
+    slotProposalVersion: 0, timeline: [],
+  });
+  mem.invitations.set('req_offline_test:pro_offline', { proId: 'pro_offline', requestId: 'req_offline_test', userId: 'user_a', status: 'PENDING' });
+  mem.invitations.set('req_offline_test:pro_2', { proId: 'pro_2', requestId: 'req_offline_test', userId: 'user_a', status: 'PENDING' });
+  const offAccept = await acceptRequestProvisionally({ actorUid: 'pro_offline', requestId: 'req_offline_test', now: fixedNow });
+  assert.equal(offAccept.statusCode, 409);
+  assert.equal(offAccept.code, 'PRO_OFFLINE');
+  const onlineAccept = await acceptRequestProvisionally({ actorUid: 'pro_2', requestId: 'req_offline_test', now: fixedNow });
+  assert.equal(onlineAccept.ok, true);
+  assert.equal(onlineAccept.data?.proposal, undefined, 'Invalid/past requestedSlot must NOT become proposal v1');
+  const initAgr = mem.agreements.get('req_offline_test:v1');
+  assert.ok(initAgr, 'agreements/v1 must be initialized on provisional accept when agreementVersion is 0');
+  assert.equal(initAgr.userConfirmed, false, 'No implicit customer consent');
+  assert.equal(initAgr.proConfirmed, false, 'No implicit provider consent');
+  assert.equal(onlineAccept.data?.booking.agreementVersion, 1);
+  assert.equal(onlineAccept.data?.booking.userAgreedVersion, 0);
+  assert.equal(onlineAccept.data?.booking.proAgreedVersion, 0);
+  console.log('PASS [22] P1 A: OFFLINE pro rejected (409), invalid requestedSlot skipped, agreements/v1 initialized with no implicit consent');
+
+  // [23] P1 C: >200 active locks on a provider must not truncate conflict detection
+  const busyDay = addDaysToDateString(dayA, 10);
+  for (let i = 0; i < 250; i += 1) {
+    const d = addDaysToDateString(dayA, 1 + (i % 5));
+    const hr = 6 + (Math.floor(i / 5) % 14);
+    const id = `bulk_lock_${i}`;
+    mem.locks.set(id, {
+      id, proId: 'pro_2', requestId: `bulk_req_${i}`, repairId: `REP-BULK-${i}`,
+      date: d, startUtc: localDateTimeToUtcIso(d, `${String(hr).padStart(2, '0')}:00`, 'Asia/Kolkata'),
+      endUtc: localDateTimeToUtcIso(d, `${String(hr + 1).padStart(2, '0')}:00`, 'Asia/Kolkata'),
+      timezone: 'Asia/Kolkata', status: 'LOCKED', createdAt: fixedNow.toISOString(), updatedAt: fixedNow.toISOString(),
+    });
+  }
+  const conflictSlot = validateOneHourSlot({ date: busyDay, startTime: '14:00', endTime: '15:00', timezone: 'Asia/Kolkata' }, { now: fixedNow });
+  assert.ok(conflictSlot.valid && conflictSlot.slot);
+  mem.locks.set('lock_251', {
+    id: 'lock_251', proId: 'pro_2', requestId: 'bulk_req_251', repairId: 'REP-BULK-251',
+    date: busyDay, startUtc: conflictSlot.slot.startUtc, endUtc: conflictSlot.slot.endUtc,
+    timezone: 'Asia/Kolkata', status: 'LOCKED', createdAt: fixedNow.toISOString(), updatedAt: fixedNow.toISOString(),
+  });
+  mem.bookings.set('req_bulk_check', {
+    id: 'req_bulk_check', repairId: 'REP-BULK-CHK', userId: 'user_a', userName: 'Anita Rao',
+    assignedProId: 'pro_2', assignedProName: 'Amit Sharma', categoryId: 'plumbing',
+    status: 'SLOT_NEGOTIATION', visitCharge: 220, initialEstimate: 400,
+    agreementVersion: 1, userAgreedVersion: 0, proAgreedVersion: 0,
+    invitedProIds: ['pro_2'], slotProposalVersion: 0, timeline: [],
+  });
+  const bulkConflict = await createSlotProposal({
+    actorUid: 'user_a', actorName: 'Anita Rao', actorRole: 'USER', isAdmin: false,
+    requestId: 'req_bulk_check', date: busyDay, startTime: '14:00', endTime: '15:00', timezone: 'Asia/Kolkata', now: fixedNow,
+  });
+  assert.equal(bulkConflict.statusCode, 409);
+  assert.equal(bulkConflict.code, 'SLOT_CONFLICT');
+  console.log('PASS [23] P1 C: Date-windowed lock check detects conflict beyond 200 active locks (lock #251)');
+
+  // [24] P1 F: DST blocked-period validation rejects nonexistent spring-forward & ambiguous fall-back times
+  const dstGapBlock = validateBlockedPeriod(
+    { id: 'dst_gap', date: '2026-03-08', startTime: '02:15', endTime: '03:30', reason: 'Gap' },
+    'America/New_York'
+  );
+  assert.equal(dstGapBlock.valid, false, 'Spring-forward nonexistent blocked period must be rejected');
+  const dstAmbBlock = validateBlockedPeriod(
+    { id: 'dst_amb', date: '2026-11-01', startTime: '01:15', endTime: '02:30', reason: 'Overlap' },
+    'America/New_York'
+  );
+  assert.equal(dstAmbBlock.valid, false, 'Fall-back ambiguous blocked period must be rejected');
+  console.log('PASS [24] P1 F: validateBlockedPeriod rejects nonexistent & ambiguous DST times in America/New_York');
 
   setTestSchedulingStore(null);
   console.log('\nALL PHASE 2 MILESTONE 1 SCHEDULING & REMEDIATION VERIFICATION CHECKS PASSED.');

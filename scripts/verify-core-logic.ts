@@ -179,5 +179,36 @@ assert.equal(
   false,
   'Client firestoreService must never set booking status to CONFIRMED'
 );
+assert.equal(
+  rulesText.includes("!(isConfirmedStatus(resData.status) && reqData.status == 'CANCELLED')"),
+  true,
+  'firestore.rules must block direct client CANCELLED on lock-holding bookings'
+);
+assert.equal(
+  rulesText.includes("!(isConfirmedStatus(resource.data.status) && request.resource.data.status == 'CANCELLED')"),
+  true,
+  'firestore.rules must block admin web direct CANCELLED on lock-holding bookings'
+);
+assert.equal(
+  rulesText.includes('function isOneHourSlotPair(startTime, endTime)'),
+  true,
+  'firestore.rules must enforce exact 1-hour slot pairs'
+);
+assert.equal(
+  /match \/providerAvailability\/\{proId\}[\s\S]*?allow create, update, delete: if false;/.test(rulesText),
+  true,
+  'firestore.rules must restrict providerAvailability writes to Admin SDK only'
+);
+assert.equal(
+  fs.existsSync('./firestore.indexes.json'),
+  true,
+  'firestore.indexes.json must exist for providerSlotLocks composite indexes'
+);
+const schedServerText = fs.readFileSync('./server/scheduling.ts', 'utf8');
+assert.equal(
+  schedServerText.includes('isSchedulingEligibleStatus(booking.status)'),
+  true,
+  'server/scheduling.ts must enforce SCHEDULING_ELIGIBLE_STATUSES allowlist'
+);
 
 console.log('ALL CORE LOGIC & RULES-PARITY CHECKS PASSED (27 states, rules parity, privacy gate, race guard, agreement versioning, Phase 1.2 & Milestone 1 rule invariants, 4 phases/16 categories/14 languages).');
