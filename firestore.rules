@@ -672,25 +672,6 @@ service cloud.firestore {
         && data.executedBy == request.auth.uid;
     }
 
-    function isValidProviderAvailability(data, proId) {
-      return data.keys().hasAll(['proId', 'timezone', 'workingDays', 'startHour', 'endHour', 'blockedDates', 'blockedPeriods', 'updatedAt'])
-        && data.keys().hasOnly(['proId', 'timezone', 'workingDays', 'startHour', 'endHour', 'blockedDates', 'blockedPeriods', 'updatedAt'])
-        && data.proId == proId
-        && isValidTimeZoneString(data.timezone)
-        && data.workingDays is list
-        && data.workingDays.size() >= 1
-        && data.workingDays.size() <= 7
-        && data.workingDays.hasOnly(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'])
-        && data.startHour is int && data.startHour >= 6 && data.startHour <= 20
-        && data.endHour is int && data.endHour >= data.startHour + 1 && data.endHour <= 21
-        && data.blockedDates is list && data.blockedDates.size() <= 90
-        && (data.blockedDates.size() == 0 || isValidDateString(data.blockedDates[0]))
-        && (data.blockedDates.size() <= 1 || isValidDateString(data.blockedDates[data.blockedDates.size() - 1]))
-        && data.blockedPeriods is list && data.blockedPeriods.size() <= 60
-        && (data.blockedPeriods.size() == 0 || isValidBlockedPeriodItem(data.blockedPeriods[0]))
-        && (data.blockedPeriods.size() <= 1 || isValidBlockedPeriodItem(data.blockedPeriods[data.blockedPeriods.size() - 1]));
-    }
-
     // Null-safe complaint participant check supporting both client-created complaints
     // (raisedBy, againstProId) and server-created complaints (customerUid, assignedProId).
     function isComplaintParticipantData(data, uid) {
