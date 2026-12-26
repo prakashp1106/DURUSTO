@@ -255,33 +255,38 @@ service cloud.firestore {
         && (!('scheduledSlot' in data) || isValidScheduledSlot(data.scheduledSlot));
     }
 
+    function isLeapYear(year) {
+      return (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    }
+
+    function isValidCalendarYmd(y, m, d) {
+      return y >= 1
+        && m >= 1 && m <= 12
+        && d >= 1
+        && (
+          (m in [1, 3, 5, 7, 8, 10, 12] && d <= 31) ||
+          (m in [4, 6, 9, 11] && d <= 30) ||
+          (m == 2 && (d <= 28 || (d == 29 && isLeapYear(y))))
+        );
+    }
+
     function isValidDateString(val) {
       return val is string
-        && val.matches('^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$')
-        && !val.matches('^\\d{4}-(04|06|09|11)-31$')
-        && !val.matches('^\\d{4}-02-3[01]$');
+        && val.size() == 10
+        && val.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && isValidCalendarYmd(int(val[0:4]), int(val[5:7]), int(val[8:10]));
     }
 
     function isOneHourSlotPair(startTime, endTime) {
       return startTime is string
         && endTime is string
-        && [startTime, endTime] in [
-          ['06:00', '07:00'],
-          ['07:00', '08:00'],
-          ['08:00', '09:00'],
-          ['09:00', '10:00'],
-          ['10:00', '11:00'],
-          ['11:00', '12:00'],
-          ['12:00', '13:00'],
-          ['13:00', '14:00'],
-          ['14:00', '15:00'],
-          ['15:00', '16:00'],
-          ['16:00', '17:00'],
-          ['17:00', '18:00'],
-          ['18:00', '19:00'],
-          ['19:00', '20:00'],
-          ['20:00', '21:00']
-        ];
+        && startTime.size() == 5
+        && endTime.size() == 5
+        && startTime.matches('^\\d{2}:00$')
+        && endTime.matches('^\\d{2}:00$')
+        && int(startTime[0:2]) >= 6
+        && int(startTime[0:2]) <= 20
+        && int(endTime[0:2]) == int(startTime[0:2]) + 1;
     }
 
     function isValidTimeZoneString(val) {
@@ -293,7 +298,10 @@ service cloud.firestore {
 
     function isValidUtcIsoString(val) {
       return val is string
-        && val.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{3})?Z$');
+        && val.size() >= 20
+        && val.size() <= 24
+        && val.matches('^\\d{4}-\\d{2}-\\d{2}T([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(\\.\\d{3})?Z$')
+        && isValidCalendarYmd(int(val[0:4]), int(val[5:7]), int(val[8:10]));
     }
 
     function isValidTimeSlotWindow(slot) {
@@ -330,18 +338,6 @@ service cloud.firestore {
         && slot.userConfirmedVersion is int && slot.userConfirmedVersion >= 0 && slot.userConfirmedVersion <= slot.version
         && slot.proConfirmedVersion is int && slot.proConfirmedVersion >= 0 && slot.proConfirmedVersion <= slot.version
         && (!('confirmedAt' in slot) || isValidUtcIsoString(slot.confirmedAt));
-    }
-
-    function isValidBlockedPeriodItem(p) {
-      return p is map
-        && p.keys().hasAll(['id', 'date', 'startTime', 'endTime'])
-        && p.keys().hasOnly(['id', 'date', 'startTime', 'endTime', 'reason'])
-        && p.id is string && p.id.size() >= 1 && p.id.size() <= 64
-        && isValidDateString(p.date)
-        && p.startTime is string && p.startTime.matches('^([01]\\d|2[0-3]):[0-5]\\d$')
-        && p.endTime is string && p.endTime.matches('^([01]\\d|2[0-3]):[0-5]\\d$')
-        && p.endTime > p.startTime
-        && (!('reason' in p) || (p.reason is string && p.reason.size() <= 120));
     }
 
     // Validate only mutable fields that actually changed (cuts expression evaluation on updates sharply).
@@ -437,15 +433,17 @@ service cloud.firestore {
     function isValidNonAdminRequestUpdate(requestId, reqData, resData) {
       let changed = reqData.diff(resData).affectedKeys();
       return !isTerminalRequestStatus(resData.status)
-        && isValidChangedRequestFields(reqData, changed)
         && (
           (resData.userId == request.auth.uid
-            && canCustomerUpdateRequest(reqData, resData, changed)) ||
+            && canCustomerUpdateRequest(reqData, resData, changed)
+            && isValidChangedRequestFields(reqData, changed)) ||
           (resData.get('assignedProId', null) == request.auth.uid
-            && canAssignedProUpdateRequest(reqData, resData, changed)) ||
+            && canAssignedProUpdateRequest(reqData, resData, changed)
+            && isValidChangedRequestFields(reqData, changed)) ||
           (resData.get('assignedProId', null) == null
             && resData.status == 'SENT_TO_PROVIDERS'
-            && canProAcceptRequest(requestId, reqData, resData, changed))
+            && canProAcceptRequest(requestId, reqData, resData, changed)
+            && isValidChangedRequestFields(reqData, changed))
         );
     }
 
@@ -655,24 +653,6 @@ service cloud.firestore {
         && data.executedBy == request.auth.uid;
     }
 
-    function isValidProviderAvailability(data, proId) {
-      return data.keys().hasAll(['proId', 'timezone', 'workingDays', 'startHour', 'endHour', 'blockedDates', 'blockedPeriods', 'updatedAt'])
-        && data.keys().hasOnly(['proId', 'timezone', 'workingDays', 'startHour', 'endHour', 'blockedDates', 'blockedPeriods', 'updatedAt'])
-        && data.proId == proId
-        && isValidTimeZoneString(data.timezone)
-        && data.workingDays is list
-        && data.workingDays.size() >= 1
-        && data.workingDays.size() <= 7
-        && data.workingDays.hasOnly(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'])
-        && data.startHour is int && data.startHour >= 6 && data.startHour <= 20
-        && data.endHour is int && data.endHour >= data.startHour + 1 && data.endHour <= 21
-        && data.blockedDates is list && data.blockedDates.size() <= 90
-        && (data.blockedDates.size() == 0 || isValidDateString(data.blockedDates[0]))
-        && (data.blockedDates.size() <= 1 || isValidDateString(data.blockedDates[data.blockedDates.size() - 1]))
-        && data.blockedPeriods is list && data.blockedPeriods.size() <= 60
-        && (data.blockedPeriods.size() == 0 || isValidBlockedPeriodItem(data.blockedPeriods[0]))
-        && (data.blockedPeriods.size() <= 1 || isValidBlockedPeriodItem(data.blockedPeriods[data.blockedPeriods.size() - 1]));
-    }
 
     // Null-safe complaint participant check supporting both client-created complaints
     // (raisedBy, againstProId) and server-created complaints (customerUid, assignedProId).
@@ -827,7 +807,6 @@ service cloud.firestore {
         && !('complaintRef' in incoming())
         && !('scheduledSlot' in incoming())
         && (!('slotProposalVersion' in incoming()) || incoming().slotProposalVersion == 0)
-        && (!('requestedSlot' in incoming()) || isValidTimeSlotWindow(incoming().requestedSlot))
         && (!('isDemo' in incoming()) || incoming().isDemo == false);
       allow update: if isValidId(requestId) && isEmailVerified()
         && isServerTimestamp(request.resource.data.updatedAt)
@@ -836,7 +815,7 @@ service cloud.firestore {
         && (
           isValidNonAdminRequestUpdate(requestId, request.resource.data, resource.data) ||
           (isAdminVerified()
-            && (resource.data.status == request.resource.data.status || request.resource.data.status != 'CONFIRMED')
+            && (resource.data.status == request.resource.data.status || !(request.resource.data.status in ['CONFIRMED', 'MUTUAL_SLOT_ACCEPTED']))
             && !(isConfirmedStatus(resource.data.status) && request.resource.data.status == 'CANCELLED')
             && isValidServiceRequest(request.resource.data, requestId))
         );
@@ -1019,221 +998,3 @@ service cloud.firestore {
           );
         allow update, delete: if isAdmin();
       }
-    }
-
-    match /repairCards/{cardId} {
-      allow get: if isValidId(cardId) && isSignedIn() && (
-        existing().userId == request.auth.uid ||
-        existing().proId == request.auth.uid ||
-        isAdmin()
-      );
-      allow list: if isSignedIn() && (
-        existing().userId == request.auth.uid ||
-        existing().proId == request.auth.uid ||
-        isAdmin()
-      );
-      allow create: if isValidId(cardId) && isEmailVerified()
-        && isValidRepairCard(incoming(), cardId)
-        && isValidId(incoming().requestId)
-        && isServerTimestamp(incoming().createdAt)
-        && isServerTimestamp(incoming().updatedAt)
-        && exists(/databases/$(database)/documents/serviceRequests/$(incoming().requestId))
-        && get(/databases/$(database)/documents/serviceRequests/$(incoming().requestId)).data.userId == incoming().userId
-        && get(/databases/$(database)/documents/serviceRequests/$(incoming().requestId)).data.assignedProId != null
-        && get(/databases/$(database)/documents/serviceRequests/$(incoming().requestId)).data.assignedProId == incoming().proId
-        && get(/databases/$(database)/documents/serviceRequests/$(incoming().requestId)).data.categoryId == incoming().categoryId
-        && (incoming().userId == request.auth.uid || isAdmin());
-      allow update: if isValidId(cardId) && isEmailVerified()
-        && isValidRepairCard(incoming(), cardId)
-        && isServerTimestamp(incoming().updatedAt)
-        && (
-          isAdmin() ||
-          (existing().userId == request.auth.uid
-            && incoming().requestId == existing().requestId
-            && incoming().userId == existing().userId
-            && incoming().proId == existing().proId
-            && incoming().diff(existing()).affectedKeys().hasOnly(['resolutionStatus', 'feedback', 'complaintRef', 'updatedAt']))
-        );
-      allow delete: if false;
-    }
-
-    match /complaints/{complaintId} {
-      allow get: if isValidId(complaintId) && isSignedIn() && (
-        existing().raisedBy == request.auth.uid ||
-        existing().get('customerUid', '') == request.auth.uid ||
-        existing().get('assignedProId', '') == request.auth.uid ||
-        existing().get('againstProId', '') == request.auth.uid ||
-        isAdmin()
-      );
-      allow list: if isSignedIn() && (
-        existing().raisedBy == request.auth.uid ||
-        existing().get('customerUid', '') == request.auth.uid ||
-        existing().get('assignedProId', '') == request.auth.uid ||
-        existing().get('againstProId', '') == request.auth.uid ||
-        isAdmin()
-      );
-      allow create: if isValidId(complaintId) && isEmailVerified()
-        && isValidComplaint(incoming(), complaintId)
-        && isServerTimestamp(incoming().createdAt)
-        && isServerTimestamp(incoming().updatedAt)
-        && incoming().raisedBy == request.auth.uid
-        && incoming().status == 'OPEN'
-        && !('adminNotes' in incoming())
-        && !('proResponse' in incoming())
-        && exists(/databases/$(database)/documents/serviceRequests/$(incoming().requestId))
-        && (
-          get(/databases/$(database)/documents/serviceRequests/$(incoming().requestId)).data.userId == request.auth.uid ||
-          get(/databases/$(database)/documents/serviceRequests/$(incoming().requestId)).data.assignedProId == request.auth.uid
-        )
-        && (
-          (get(/databases/$(database)/documents/serviceRequests/$(incoming().requestId)).data.assignedProId == null
-            && (!('againstProId' in incoming()) || incoming().againstProId == null)) ||
-          incoming().againstProId == get(/databases/$(database)/documents/serviceRequests/$(incoming().requestId)).data.assignedProId
-        );
-      allow update: if isValidId(complaintId) && isEmailVerified()
-        && isValidComplaint(incoming(), complaintId)
-        && isServerTimestamp(incoming().updatedAt)
-        && (
-          isAdmin() ||
-          (existing().get('againstProId', '') == request.auth.uid
-            && existing().status in ['OPEN', 'UNDER_REVIEW', 'WAITING_FOR_PROFESSIONAL']
-            && incoming().status == 'PRO_RESPONDED'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['proResponse', 'status', 'updatedAt']))
-        );
-      allow delete: if false;
-
-      match /messages/{msgId} {
-        allow get, list: if isValidId(complaintId) && isSignedIn() && (
-          isAdmin() ||
-          (existing().get('visibility', '') == 'PARTICIPANTS' && isComplaintParticipant(complaintId))
-        );
-        allow create, update, delete: if false;
-      }
-
-      match /evidence/{evId} {
-        allow get, list: if isValidId(complaintId) && isSignedIn() && (
-          isAdmin() ||
-          isComplaintParticipant(complaintId)
-        );
-        allow create, update, delete: if false;
-      }
-    }
-
-    match /notifications/{notificationId} {
-      allow get: if isValidId(notificationId) && isSignedIn() && (existing().recipientId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().recipientId == request.auth.uid || isAdmin());
-      allow create: if isValidId(notificationId) && isEmailVerified()
-        && isValidNotification(incoming(), notificationId)
-        && incoming().read == false
-        && isServerTimestamp(incoming().createdAt)
-        && (
-          isAdmin() ||
-          (
-            incoming().recipientRole == 'SERVICE_PROFESSIONAL'
-            && ('refId' in incoming())
-            && incoming().refId is string
-            && isValidId(incoming().refId)
-            && isValidId(incoming().recipientId)
-            && notificationId == 'ntf_dispatch_' + incoming().refId + '_' + incoming().recipientId
-            && isEligibleProfessional(incoming().recipientId)
-            && existsAfter(/databases/$(database)/documents/serviceRequests/$(incoming().refId))
-            && getAfter(/databases/$(database)/documents/serviceRequests/$(incoming().refId)).data.userId == request.auth.uid
-            && (incoming().recipientId in getAfter(/databases/$(database)/documents/serviceRequests/$(incoming().refId)).data.invitedProIds)
-            && existsAfter(/databases/$(database)/documents/serviceRequests/$(incoming().refId)/invitations/$(incoming().recipientId))
-            && getAfter(/databases/$(database)/documents/serviceRequests/$(incoming().refId)/invitations/$(incoming().recipientId)).data.userId == request.auth.uid
-            && getAfter(/databases/$(database)/documents/serviceRequests/$(incoming().refId)/invitations/$(incoming().recipientId)).data.status == 'PENDING'
-          )
-        );
-      allow update: if isValidId(notificationId) && isEmailVerified()
-        && existing().recipientId == request.auth.uid
-        && incoming().read is bool
-        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
-      allow delete: if isAdmin();
-    }
-
-    match /auditLogs/{logId} {
-      allow get, list: if isAdmin();
-      allow create: if isValidId(logId) && isEmailVerified()
-        && isValidAuditLog(incoming(), logId)
-        && (incoming().actorRole != 'ADMIN' || isAdmin())
-        && isServerTimestamp(incoming().createdAt);
-      allow update, delete: if false;
-    }
-
-    // ---- India Regulatory Compliance & Privacy Collections ----
-    match /consentRecords/{recordId} {
-      allow get: if isValidId(recordId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow create: if isValidId(recordId) && isEmailVerified()
-        && isValidConsentRecord(incoming(), recordId)
-        && incoming().userId == request.auth.uid
-        && isServerTimestamp(incoming().recordedAt);
-      allow update, delete: if false;
-    }
-
-    match /privacyRequests/{requestId} {
-      allow get: if isValidId(requestId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow create: if isValidId(requestId) && isEmailVerified()
-        && isValidPrivacyRequest(incoming(), requestId)
-        && incoming().userId == request.auth.uid
-        && incoming().status == 'RECEIVED'
-        && !('responseNote' in incoming())
-        && (incoming().userRole != 'ADMIN' || isAdmin())
-        && isServerTimestamp(incoming().createdAt)
-        && isServerTimestamp(incoming().updatedAt);
-      allow update: if isValidId(requestId) && isAdmin()
-        && isValidPrivacyRequest(incoming(), requestId)
-        && incoming().userId == existing().userId
-        && isServerTimestamp(incoming().updatedAt);
-      allow delete: if false;
-    }
-
-    match /incidentRegisters/{incidentId} {
-      allow get, list: if isAdmin();
-      allow create: if isValidId(incidentId) && isAdmin()
-        && isValidIncidentRegister(incoming(), incidentId)
-        && incoming().createdBy == request.auth.uid
-        && isServerTimestamp(incoming().createdAt)
-        && isServerTimestamp(incoming().updatedAt);
-      allow update: if isValidId(incidentId) && isAdmin()
-        && isValidIncidentRegister(incoming(), incidentId)
-        && incoming().createdBy == existing().createdBy
-        && isServerTimestamp(incoming().updatedAt);
-      allow delete: if false;
-    }
-
-    match /dataRetentionRuns/{runId} {
-      allow get, list: if isAdmin();
-      allow create: if isValidId(runId) && isAdmin()
-        && isValidDataRetentionRun(incoming(), runId)
-        && isServerTimestamp(incoming().createdAt);
-      allow update, delete: if false;
-    }
-
-    // ---- Server-Only Security Collections (strict deny-all for all clients & direct admin SDK only) ----
-    match /verificationChallenges/{challengeId} {
-      allow read, write: if false;
-    }
-
-    match /counters/{counterId} {
-      allow read, write: if false;
-    }
-
-    // Provider availability schedules (reads scoped; all writes strictly server-authoritative via PUT /api/scheduling/availability)
-    match /providerAvailability/{proId} {
-      allow get: if isValidId(proId) && isSignedIn() && (
-        isOwner(proId) ||
-        isAdmin() ||
-        exists(/databases/$(database)/documents/professionals/$(proId))
-      );
-      allow list: if isAdmin() || (isSignedIn() && existing().proId == request.auth.uid);
-      allow create, update, delete: if false;
-    }
-
-    // Strictly server-only atomic slot locks preventing double-booking (Admin SDK only)
-    match /providerSlotLocks/{lockId} {
-      allow read, write: if false;
-    }
-  }
-}
