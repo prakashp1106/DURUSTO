@@ -9,7 +9,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
   initializeTestEnvironment,
-  assertFails,
   assertSucceeds,
 } from '@firebase/rules-unit-testing';
 import {
@@ -21,9 +20,60 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
+import { deleteApp, initializeApp as initializeAdminApp } from 'firebase-admin/app';
+import { getFirestore as getAdminFirestoreSdk } from 'firebase-admin/firestore';
+import {
+  acceptRequestProvisionally,
+  cancelScheduledBooking,
+  confirmScheduledBooking,
+  createFirestoreSchedulingStore,
+  createSlotProposal,
+  respondToSlotProposal,
+  setTestSchedulingStore,
+} from './server/scheduling';
+import { addDaysToDateString, getLocalDateString } from './src/lib/scheduling';
 
 const PROJECT_ID = 'durusto-rules-test';
 const ADMIN_EMAIL = 'rinapathak470@gmail.com';
+
+const RULES_EVAL_ERROR_RE =
+  /evaluation error|expression limit|maximum evaluation|too many expressions|evaluation limit|null value error|undefined on object|function not found|index out of bounds|type mismatch|cannot parse|unable to evaluate|runtime error|invalid argument/i;
+
+function getAssertionLocation(): string {
+  const stack = new Error().stack?.split('\n') ?? [];
+  const frame = stack.find(
+    (line) =>
+      line.includes('firestore.rules.test.ts') &&
+      !line.includes('getAssertionLocation') &&
+      !line.includes('assertFails')
+  );
+  return frame ? frame.trim() : 'unknown location';
+}
+
+/**
+ * Strict replacement for `@firebase/rules-unit-testing`'s `assertFails`.
+ * Fails loudly if Firestore returns a rules evaluation or 1,000-expression-limit
+ * error instead of a genuine `permission-denied` policy rejection.
+ */
+async function assertFails<T>(promise: Promise<T>, label?: string): Promise<void> {
+  const loc = label || getAssertionLocation();
+  try {
+    await promise;
+  } catch (err: unknown) {
+    const code = String((err as { code?: unknown })?.code ?? '');
+    const msg = err instanceof Error ? err.message : String(err);
+    if (RULES_EVAL_ERROR_RE.test(msg)) {
+      assert.fail(`[${loc}] Expected clean permission-denied, got rules evaluation/expression error (${code}): ${msg}`);
+    }
+    assert.equal(
+      code,
+      'permission-denied',
+      `[${loc}] Expected error code 'permission-denied', got '${code}': ${msg}`
+    );
+    return;
+  }
+  assert.fail(`[${loc}] Expected operation to fail with 'permission-denied', but it succeeded.`);
+}
 
 async function main() {
   const rules = fs.readFileSync('./firestore.rules', 'utf8');
@@ -948,57 +998,3 @@ async function main() {
           agreementVersion: 1, userAgreedVersion: 1, proAgreedVersion: 1, slotProposalVersion: 1,
           invitedProIds: ['pro_1'], createdAt: new Date(), updatedAt: new Date(),
         });
-      }
-    });
-    // Customer, assigned pro, and admin web client CANNOT directly cancel CONFIRMED / PROVIDER_ARRIVED / IN_PROGRESS
-    await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_lock_conf'), { status: 'CANCELLED', updatedAt: serverTimestamp() }));
-    await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_lock_conf'), { status: 'CANCELLED', updatedAt: serverTimestamp() }));
-    await assertFails(updateDoc(doc(admin, 'serviceRequests', 'req_lock_conf'), { status: 'CANCELLED', updatedAt: serverTimestamp() }));
-    await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_lock_arr'), { status: 'CANCELLED', updatedAt: serverTimestamp() }));
-    await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_lock_prog'), { status: 'CANCELLED', updatedAt: serverTimestamp() }));
-    // Pre-confirmation cancellation still succeeds
-    await assertSucceeds(updateDoc(doc(userA, 'serviceRequests', 'req_pre_conf'), { status: 'CANCELLED', updatedAt: serverTimestamp() }));
-
-    // P1 B: Invalid calendar dates & multi-hour requestedSlot rejected on create
-    await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_feb30'), {
-      id: 'req_feb30', repairId: 'REP-F30', userId: 'user_a', userName: 'User A',
-      assignedProId: null, categoryId: 'plumbing', problemText: 'Feb 30',
-      status: 'SENT_TO_PROVIDERS', agreementVersion: 0, slotProposalVersion: 0,
-      requestedSlot: {
-        date: '2026-02-30', startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata',
-        startUtc: '2026-02-30T04:30:00.000Z', endUtc: '2026-02-30T05:30:00.000Z',
-      },
-      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
-    }));
-    await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_apr31'), {
-      id: 'req_apr31', repairId: 'REP-A31', userId: 'user_a', userName: 'User A',
-      assignedProId: null, categoryId: 'plumbing', problemText: 'Apr 31',
-      status: 'SENT_TO_PROVIDERS', agreementVersion: 0, slotProposalVersion: 0,
-      requestedSlot: {
-        date: '2026-04-31', startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata',
-        startUtc: '2026-04-30T04:30:00.000Z', endUtc: '2026-04-30T05:30:00.000Z',
-      },
-      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
-    }));
-    await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_2hr_slot'), {
-      id: 'req_2hr_slot', repairId: 'REP-2H', userId: 'user_a', userName: 'User A',
-      assignedProId: null, categoryId: 'plumbing', problemText: '2 hour window',
-      status: 'SENT_TO_PROVIDERS', agreementVersion: 0, slotProposalVersion: 0,
-      requestedSlot: {
-        date: '2026-12-28', startTime: '10:00', endTime: '12:00', timezone: 'Asia/Kolkata',
-        startUtc: '2026-12-28T04:30:00.000Z', endUtc: '2026-12-28T06:30:00.000Z',
-      },
-      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
-    }));
-    console.log('PASS [20] P0 #2 & P1 B: Direct client CANCELLED on lock-holding states, Feb 30 / Apr 31 dates & multi-hour requestedSlot blocked');
-
-    console.log('ALL FIRESTORE EMULATOR SECURITY, CONCURRENCY & AGREEMENT TESTS PASSED.');
-  } finally {
-    await testEnv.cleanup();
-  }
-}
-
-main().catch((err) => {
-  console.error('Firestore Emulator test suite failed:', err);
-  process.exit(1);
-});
