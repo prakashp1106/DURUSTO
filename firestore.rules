@@ -207,6 +207,13 @@ service cloud.firestore {
         && (!('workingDays' in data) || (data.workingDays is list && data.workingDays.size() <= 7));
     }
 
+    function hasAllowedClientPoliceCheckStatus(data) {
+      let status = data.get('policeCheckStatus', 'NOT_SUBMITTED');
+      return status == 'NOT_SUBMITTED'
+        || status == 'SUBMITTED'
+        || status == 'PENDING';
+    }
+
     function isValidProfessionalPrivateVerification(data, uid) {
       return data.keys().hasAll(['uid', 'legalName', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'legalName', 'email', 'mobile', 'residentialAddress', 'policeCheckStatus', 'licenseRef', 'documents', 'reviewNotes', 'updatedAt'])
@@ -775,12 +782,12 @@ service cloud.firestore {
         // larger document schema. This keeps invalid-status writes as ordinary
         // policy denials instead of allowing later validation to mask the reason.
         allow create: if isValidId(uid) && isEmailVerified() && isOwner(uid)
-          && (!('policeCheckStatus' in incoming()) || incoming().policeCheckStatus in ['NOT_SUBMITTED', 'SUBMITTED', 'PENDING'])
+          && hasAllowedClientPoliceCheckStatus(incoming())
           && (!('reviewNotes' in incoming()) || incoming().reviewNotes == '')
           && isValidProfessionalPrivateVerification(incoming(), uid)
           && isServerTimestamp(incoming().updatedAt);
         allow update: if isValidId(uid) && isEmailVerified()
-          && (!('policeCheckStatus' in incoming()) || incoming().policeCheckStatus in ['NOT_SUBMITTED', 'SUBMITTED', 'PENDING'])
+          && hasAllowedClientPoliceCheckStatus(incoming())
           && (!('reviewNotes' in incoming()) || incoming().reviewNotes == '' || isAdmin())
           && isValidProfessionalPrivateVerification(incoming(), uid)
           && isServerTimestamp(incoming().updatedAt)
