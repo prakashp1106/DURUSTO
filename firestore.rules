@@ -998,3 +998,226 @@ service cloud.firestore {
           );
         allow update, delete: if isAdmin();
       }
+    }
+
+    match /repairCards/{cardId} {
+      allow get: if isValidId(cardId) && isSignedIn() && (
+        existing().userId == request.auth.uid ||
+        existing().proId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().userId == request.auth.uid ||
+        existing().proId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isValidId(cardId) && isEmailVerified()
+        && isValidRepairCard(incoming(), cardId)
+        && isValidId(incoming().requestId)
+        && isServerTimestamp(incoming().createdAt)
+        && isServerTimestamp(incoming().updatedAt)
+        && exists(/databases/$(database)/documents/serviceRequests/$(incoming().requestId))
+        && get(/databases/$(database)/documents/serviceRequests/$(incoming().requestId)).data.userId == incoming().userId
+        && get(/databases/$(database)/documents/serviceRequests/$(incoming().requestId)).data.assignedProId != null
+        && get(/databases/$(database)/documents/serviceRequests/$(incoming().requestId)).data.assignedProId == incoming().proId
+        && get(/databases/$(database)/documents/serviceRequests/$(incoming().requestId)).data.categoryId == incoming().categoryId
+        && (incoming().userId == request.auth.uid || isAdmin());
+      allow update: if isValidId(cardId) && isEmailVerified()
+        && isValidRepairCard(incoming(), cardId)
+        && isServerTimestamp(incoming().updatedAt)
+        && (
+          isAdmin() ||
+          (existing().userId == request.auth.uid
+            && incoming().requestId == existing().requestId
+            && incoming().userId == existing().userId
+            && incoming().proId == existing().proId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['resolutionStatus', 'feedback', 'complaintRef', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    match /complaints/{complaintId} {
+      allow get: if isValidId(complaintId) && isSignedIn() && (
+        existing().raisedBy == request.auth.uid ||
+        existing().get('customerUid', '') == request.auth.uid ||
+        existing().get('assignedProId', '') == request.auth.uid ||
+        existing().get('againstProId', '') == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().raisedBy == request.auth.uid ||
+        existing().get('customerUid', '') == request.auth.uid ||
+        existing().get('assignedProId', '') == request.auth.uid ||
+        existing().get('againstProId', '') == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isValidId(complaintId) && isEmailVerified()
+        && isValidComplaint(incoming(), complaintId)
+        && isServerTimestamp(incoming().createdAt)
+        && isServerTimestamp(incoming().updatedAt)
+        && incoming().raisedBy == request.auth.uid
+        && incoming().status == 'OPEN'
+        && !('adminNotes' in incoming())
+        && !('proResponse' in incoming())
+        && exists(/databases/$(database)/documents/serviceRequests/$(incoming().requestId))
+        && (
+          get(/databases/$(database)/documents/serviceRequests/$(incoming().requestId)).data.userId == request.auth.uid ||
+          get(/databases/$(database)/documents/serviceRequests/$(incoming().requestId)).data.assignedProId == request.auth.uid
+        )
+        && (
+          (get(/databases/$(database)/documents/serviceRequests/$(incoming().requestId)).data.assignedProId == null
+            && (!('againstProId' in incoming()) || incoming().againstProId == null)) ||
+          incoming().againstProId == get(/databases/$(database)/documents/serviceRequests/$(incoming().requestId)).data.assignedProId
+        );
+      allow update: if isValidId(complaintId) && isEmailVerified()
+        && isValidComplaint(incoming(), complaintId)
+        && isServerTimestamp(incoming().updatedAt)
+        && (
+          isAdmin() ||
+          (existing().get('againstProId', '') == request.auth.uid
+            && existing().status in ['OPEN', 'UNDER_REVIEW', 'WAITING_FOR_PROFESSIONAL']
+            && incoming().status == 'PRO_RESPONDED'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['proResponse', 'status', 'updatedAt']))
+        );
+      allow delete: if false;
+
+      match /messages/{msgId} {
+        allow get, list: if isValidId(complaintId) && isSignedIn() && (
+          isAdmin() ||
+          (existing().get('visibility', '') == 'PARTICIPANTS' && isComplaintParticipant(complaintId))
+        );
+        allow create, update, delete: if false;
+      }
+
+      match /evidence/{evId} {
+        allow get, list: if isValidId(complaintId) && isSignedIn() && (
+          isAdmin() ||
+          isComplaintParticipant(complaintId)
+        );
+        allow create, update, delete: if false;
+      }
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isSignedIn() && (existing().recipientId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().recipientId == request.auth.uid || isAdmin());
+      allow create: if isValidId(notificationId) && isEmailVerified()
+        && isValidNotification(incoming(), notificationId)
+        && incoming().read == false
+        && isServerTimestamp(incoming().createdAt)
+        && (
+          isAdmin() ||
+          (
+            incoming().recipientRole == 'SERVICE_PROFESSIONAL'
+            && ('refId' in incoming())
+            && incoming().refId is string
+            && isValidId(incoming().refId)
+            && isValidId(incoming().recipientId)
+            && notificationId == 'ntf_dispatch_' + incoming().refId + '_' + incoming().recipientId
+            && isEligibleProfessional(incoming().recipientId)
+            && existsAfter(/databases/$(database)/documents/serviceRequests/$(incoming().refId))
+            && getAfter(/databases/$(database)/documents/serviceRequests/$(incoming().refId)).data.userId == request.auth.uid
+            && (incoming().recipientId in getAfter(/databases/$(database)/documents/serviceRequests/$(incoming().refId)).data.invitedProIds)
+            && existsAfter(/databases/$(database)/documents/serviceRequests/$(incoming().refId)/invitations/$(incoming().recipientId))
+            && getAfter(/databases/$(database)/documents/serviceRequests/$(incoming().refId)/invitations/$(incoming().recipientId)).data.userId == request.auth.uid
+            && getAfter(/databases/$(database)/documents/serviceRequests/$(incoming().refId)/invitations/$(incoming().recipientId)).data.status == 'PENDING'
+          )
+        );
+      allow update: if isValidId(notificationId) && isEmailVerified()
+        && existing().recipientId == request.auth.uid
+        && incoming().read is bool
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isAdmin();
+    }
+
+    match /auditLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(logId) && isEmailVerified()
+        && isValidAuditLog(incoming(), logId)
+        && (incoming().actorRole != 'ADMIN' || isAdmin())
+        && isServerTimestamp(incoming().createdAt);
+      allow update, delete: if false;
+    }
+
+    // ---- India Regulatory Compliance & Privacy Collections ----
+    match /consentRecords/{recordId} {
+      allow get: if isValidId(recordId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(recordId) && isEmailVerified()
+        && isValidConsentRecord(incoming(), recordId)
+        && incoming().userId == request.auth.uid
+        && isServerTimestamp(incoming().recordedAt);
+      allow update, delete: if false;
+    }
+
+    match /privacyRequests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(requestId) && isEmailVerified()
+        && isValidPrivacyRequest(incoming(), requestId)
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'RECEIVED'
+        && !('responseNote' in incoming())
+        && (incoming().userRole != 'ADMIN' || isAdmin())
+        && isServerTimestamp(incoming().createdAt)
+        && isServerTimestamp(incoming().updatedAt);
+      allow update: if isValidId(requestId) && isAdmin()
+        && isValidPrivacyRequest(incoming(), requestId)
+        && incoming().userId == existing().userId
+        && isServerTimestamp(incoming().updatedAt);
+      allow delete: if false;
+    }
+
+    match /incidentRegisters/{incidentId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(incidentId) && isAdmin()
+        && isValidIncidentRegister(incoming(), incidentId)
+        && incoming().createdBy == request.auth.uid
+        && isServerTimestamp(incoming().createdAt)
+        && isServerTimestamp(incoming().updatedAt);
+      allow update: if isValidId(incidentId) && isAdmin()
+        && isValidIncidentRegister(incoming(), incidentId)
+        && incoming().createdBy == existing().createdBy
+        && isServerTimestamp(incoming().updatedAt);
+      allow delete: if false;
+    }
+
+    match /dataRetentionRuns/{runId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(runId) && isAdmin()
+        && isValidDataRetentionRun(incoming(), runId)
+        && isServerTimestamp(incoming().createdAt);
+      allow update, delete: if false;
+    }
+
+    // ---- Server-Only Security Collections (strict deny-all for all clients & direct admin SDK only) ----
+    match /verificationChallenges/{challengeId} {
+      allow read, write: if false;
+    }
+
+    match /counters/{counterId} {
+      allow read, write: if false;
+    }
+
+    // Provider availability schedules (reads scoped; all writes strictly server-authoritative via PUT /api/scheduling/availability)
+    match /providerAvailability/{proId} {
+      allow get: if isValidId(proId) && isSignedIn() && (
+        isOwner(proId) ||
+        isAdmin() ||
+        exists(/databases/$(database)/documents/professionals/$(proId))
+      );
+      allow list: if isAdmin() || (isSignedIn() && existing().proId == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    // Strictly server-only atomic slot locks preventing double-booking (Admin SDK only)
+    match /providerSlotLocks/{lockId} {
+      allow read, write: if false;
+    }
+
+    // Strictly server-only transactional scheduling idempotency receipts (Admin SDK only)
+    match /schedulingIdempotency/{receiptId} {
+      allow read, write: if false;
+    }
+  }
+}
