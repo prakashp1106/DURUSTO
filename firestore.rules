@@ -776,11 +776,11 @@ service cloud.firestore {
         // policy denials instead of allowing later validation to mask the reason.
         // Reviewer-controlled fields are never client-creatable. Admin review is
         // performed through the trusted server/Admin SDK, not a provider client.
-        allow create: if !incoming().keys().hasAny(['policeCheckStatus', 'reviewNotes'])
+        allow create: if !(('policeCheckStatus' in incoming()) || ('reviewNotes' in incoming()))
           && isValidId(uid) && isEmailVerified() && isOwner(uid)
           && isValidProfessionalPrivateVerification(incoming(), uid)
           && isServerTimestamp(incoming().updatedAt);
-        allow update: if !incoming().keys().hasAny(['policeCheckStatus', 'reviewNotes'])
+        allow update: if !(('policeCheckStatus' in incoming()) || ('reviewNotes' in incoming()))
           && isValidId(uid) && isEmailVerified()
           && isValidProfessionalPrivateVerification(incoming(), uid)
           && isServerTimestamp(incoming().updatedAt)
