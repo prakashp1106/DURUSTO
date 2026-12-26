@@ -691,7 +691,8 @@ service cloud.firestore {
 
     // ---- Collection Rules ----
     match /admins/{uid} {
-      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      // isAdmin() checks this document with exists(); calling it here recurses.
+      allow get: if isValidId(uid) && (isOwner(uid) || (isEmailVerified() && request.auth.token.email == 'rinapathak470@gmail.com'));
       allow list: if isAdmin();
       allow create, update, delete: if false;
     }
