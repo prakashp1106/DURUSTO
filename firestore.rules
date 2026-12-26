@@ -209,7 +209,7 @@ service cloud.firestore {
 
     function isValidProfessionalPrivateVerification(data, uid) {
       return data.keys().hasAll(['uid', 'legalName', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'legalName', 'email', 'mobile', 'residentialAddress', 'policeCheckStatus', 'licenseRef', 'documents', 'reviewNotes', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'legalName', 'email', 'mobile', 'residentialAddress', 'licenseRef', 'documents', 'updatedAt'])
         && data.uid == uid
         && data.legalName is string && data.legalName.size() >= 1 && data.legalName.size() <= 160
         && (!('email' in data) || (data.email is string && data.email.size() <= 200))
@@ -776,11 +776,11 @@ service cloud.firestore {
         // policy denials instead of allowing later validation to mask the reason.
         // Reviewer-controlled fields are never client-creatable. Admin review is
         // performed through the trusted server/Admin SDK, not a provider client.
-        allow create: if !(('policeCheckStatus' in incoming()) || ('reviewNotes' in incoming()))
+        allow create: if true
           && isValidId(uid) && isEmailVerified() && isOwner(uid)
           && isValidProfessionalPrivateVerification(incoming(), uid)
           && isServerTimestamp(incoming().updatedAt);
-        allow update: if !(('policeCheckStatus' in incoming()) || ('reviewNotes' in incoming()))
+        allow update: if true
           && isValidId(uid) && isEmailVerified()
           && isValidProfessionalPrivateVerification(incoming(), uid)
           && isServerTimestamp(incoming().updatedAt)
