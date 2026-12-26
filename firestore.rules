@@ -259,7 +259,7 @@ service cloud.firestore {
       return y is string
         && m is string
         && d is string
-        && y.matches('^(?!0000)[0-9]{4}
+        && y.matches('^[0-9]{4}
 
     function isOneHourSlotPair(startTime, endTime) {
       return startTime is string
@@ -1234,13 +1234,10 @@ service cloud.firestore {
     match /providerSlotLocks/{lockId} {
       allow read, write: if false;
     }
-    // Strictly server-only transactional scheduling idempotency receipts (Admin SDK only)
-    match /schedulingIdempotency/{receiptId} {
-      allow read, write: if false;
-    }
   }
 }
 )
+        && y != '0000'
         && m.matches('^(0[1-9]|1[0-2])
 
     function isOneHourSlotPair(startTime, endTime) {
@@ -2214,10 +2211,6 @@ service cloud.firestore {
 
     // Strictly server-only atomic slot locks preventing double-booking (Admin SDK only)
     match /providerSlotLocks/{lockId} {
-      allow read, write: if false;
-    }
-    // Strictly server-only transactional scheduling idempotency receipts (Admin SDK only)
-    match /schedulingIdempotency/{receiptId} {
       allow read, write: if false;
     }
   }
@@ -3196,10 +3189,6 @@ service cloud.firestore {
 
     // Strictly server-only atomic slot locks preventing double-booking (Admin SDK only)
     match /providerSlotLocks/{lockId} {
-      allow read, write: if false;
-    }
-    // Strictly server-only transactional scheduling idempotency receipts (Admin SDK only)
-    match /schedulingIdempotency/{receiptId} {
       allow read, write: if false;
     }
   }
@@ -4186,13 +4175,9 @@ service cloud.firestore {
     match /providerSlotLocks/{lockId} {
       allow read, write: if false;
     }
-    // Strictly server-only transactional scheduling idempotency receipts (Admin SDK only)
-    match /schedulingIdempotency/{receiptId} {
-      allow read, write: if false;
-    }
   }
 }
-) && y != '0000')
+))
           )));
     }
 
@@ -5171,10 +5156,6 @@ service cloud.firestore {
 
     // Strictly server-only atomic slot locks preventing double-booking (Admin SDK only)
     match /providerSlotLocks/{lockId} {
-      allow read, write: if false;
-    }
-    // Strictly server-only transactional scheduling idempotency receipts (Admin SDK only)
-    match /schedulingIdempotency/{receiptId} {
       allow read, write: if false;
     }
   }
