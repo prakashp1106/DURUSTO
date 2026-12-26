@@ -32,17 +32,20 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
+    // Match the server's verified-ID-token admin policy exactly.
+    // Avoid a Firestore document lookup here: nested exists() calls can trigger
+    // additional rules evaluation and turn ordinary denials into evaluation errors.
+    // Admin access is granted only by the verified owner email or a server-issued
+    // Firebase custom claim. Never trust a client-writable admins/{uid} document.
     function isAdmin() {
       return isEmailVerified() && (
         request.auth.token.email == 'rinapathak470@gmail.com' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        request.auth.token.admin == true
       );
     }
 
-    // Use ONLY inside rules that have already verified isEmailVerified().
     function isAdminVerified() {
-      return request.auth.token.email == 'rinapathak470@gmail.com'
-        || exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+      return isAdmin();
     }
 
     function isServerTimestamp(val) {
