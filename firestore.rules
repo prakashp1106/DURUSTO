@@ -673,7 +673,7 @@ service cloud.firestore {
 
     // ---- Collection Rules ----
     match /admins/{uid} {
-      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow get: if isOwner(uid) || isAdmin();
       allow list: if isAdmin();
       allow create, update, delete: if false;
     }
