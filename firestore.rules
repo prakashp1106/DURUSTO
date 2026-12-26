@@ -771,12 +771,18 @@ service cloud.firestore {
 
       match /private/verification {
         allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+        // Reject forbidden client-supplied review states before evaluating the
+        // larger document schema. This keeps invalid-status writes as ordinary
+        // policy denials instead of allowing later validation to mask the reason.
         allow create: if isValidId(uid) && isEmailVerified() && isOwner(uid)
-          && isValidProfessionalPrivateVerification(incoming(), uid)
-          && isServerTimestamp(incoming().updatedAt)
           && (!('policeCheckStatus' in incoming()) || incoming().policeCheckStatus in ['NOT_SUBMITTED', 'SUBMITTED', 'PENDING'])
-          && (!('reviewNotes' in incoming()) || incoming().reviewNotes == '');
-        allow update: if isValidId(uid) && isEmailVerified() && isValidProfessionalPrivateVerification(incoming(), uid)
+          && (!('reviewNotes' in incoming()) || incoming().reviewNotes == '')
+          && isValidProfessionalPrivateVerification(incoming(), uid)
+          && isServerTimestamp(incoming().updatedAt);
+        allow update: if isValidId(uid) && isEmailVerified()
+          && (!('policeCheckStatus' in incoming()) || incoming().policeCheckStatus in ['NOT_SUBMITTED', 'SUBMITTED', 'PENDING'])
+          && (!('reviewNotes' in incoming()) || incoming().reviewNotes == '' || isAdmin())
+          && isValidProfessionalPrivateVerification(incoming(), uid)
           && isServerTimestamp(incoming().updatedAt)
           && (
             isAdmin() ||
