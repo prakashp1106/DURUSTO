@@ -17,9 +17,13 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import type { User as FirebaseUser } from 'firebase/auth';
-import { ADMIN_EMAIL, db, handleFirestoreError, OperationType } from './firebase';
+import { ADMIN_EMAIL, auth, db, handleFirestoreError, OperationType } from './firebase';
 import { authorizedFetch } from './apiClient';
 import { canTransition } from './bookingStateMachine';
+import {
+  classifySchedulingResponseForIdempotency,
+  SchedulingIdempotencyKeyManager,
+} from './scheduling';
 import type {
   AccountRole,
   AgreementVersion,
@@ -1816,82 +1820,165 @@ export async function fetchProviderAvailabilityApi(proId: string, date?: string)
   }>(res);
 }
 
-export async function updateProviderAvailabilityApi(payload: {
-  proId?: string;
-  timezone: string;
-  workingDays: WeekdayShort[];
-  startHour: number;
-  endHour: number;
-  blockedDates: string[];
-  blockedPeriods: BlockedTimePeriod[];
-}) {
-  const res = await authorizedFetch('/api/scheduling/availability', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  return parseSchedulingResponse<{ schedule: ProviderAvailabilitySchedule }>(res);
+const schedulingIdempotencyManager = new SchedulingIdempotencyKeyManager();
+
+export function clearClientSchedulingIdempotencyKeys(actorUid?: string): void {
+  if (actorUid) {
+    schedulingIdempotencyManager.clearForActor(actorUid);
+  } else {
+    schedulingIdempotencyManager.clearAll();
+  }
 }
 
-export async function acceptRequestSchedulingApi(requestId: string) {
-  const res = await authorizedFetch(`/api/scheduling/requests/${encodeURIComponent(requestId)}/accept`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({}),
+async function sendIdempotentSchedulingMutation<T>(params: {
+  url: string;
+  method: 'POST' | 'PUT';
+  action: string;
+  targetId: string;
+  prefix: string;
+  payload: unknown;
+  idempotencyKeyOverride?: string;
+}): Promise<SchedulingApiResponse<T>> {
+  const explicitKey = params.idempotencyKeyOverride;
+  const lease = explicitKey
+    ? null
+    : schedulingIdempotencyManager.acquire({
+        actorUid: auth.currentUser?.uid || '',
+        action: params.action,
+        targetId: params.targetId,
+        payload: params.payload,
+        prefix: params.prefix,
+      });
+
+  const idempotencyKey = explicitKey || lease!.key;
+  let res: Response;
+  try {
+    res = await authorizedFetch(params.url, {
+      method: params.method,
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': idempotencyKey,
+      },
+      body: JSON.stringify(params.payload),
+    });
+  } catch (err) {
+    if (lease) {
+      schedulingIdempotencyManager.settle(lease, 'retain');
+    }
+    throw err;
+  }
+
+  const parsed = await parseSchedulingResponse<T>(res);
+  if (lease) {
+    schedulingIdempotencyManager.settle(
+      lease,
+      classifySchedulingResponseForIdempotency(res.status, parsed.ok, parsed.code)
+    );
+  }
+  return parsed;
+}
+
+export async function updateProviderAvailabilityApi(
+  payload: {
+    proId?: string;
+    timezone: string;
+    workingDays: WeekdayShort[];
+    startHour: number;
+    endHour: number;
+    blockedDates: string[];
+    blockedPeriods: BlockedTimePeriod[];
+  },
+  options?: { idempotencyKey?: string }
+) {
+  return sendIdempotentSchedulingMutation<{ schedule: ProviderAvailabilitySchedule }>({
+    url: '/api/scheduling/availability',
+    method: 'PUT',
+    action: 'UPDATE_AVAILABILITY',
+    targetId: payload.proId || auth.currentUser?.uid || 'self',
+    prefix: 'avail',
+    payload,
+    idempotencyKeyOverride: options?.idempotencyKey,
   });
-  return parseSchedulingResponse<{ proposal?: SlotProposalRecord }>(res);
+}
+
+export async function acceptRequestSchedulingApi(
+  requestId: string,
+  options?: { idempotencyKey?: string }
+) {
+  return sendIdempotentSchedulingMutation<{ proposal?: SlotProposalRecord }>({
+    url: `/api/scheduling/requests/${encodeURIComponent(requestId)}/accept`,
+    method: 'POST',
+    action: 'ACCEPT_REQUEST',
+    targetId: requestId,
+    prefix: 'accept',
+    payload: {},
+    idempotencyKeyOverride: options?.idempotencyKey,
+  });
 }
 
 export async function createSlotProposalApi(
   requestId: string,
-  payload: { date: string; startTime: string; endTime: string; timezone?: string; note?: string }
+  payload: { date: string; startTime: string; endTime: string; timezone?: string; note?: string },
+  options?: { idempotencyKey?: string }
 ) {
-  const res = await authorizedFetch(`/api/scheduling/requests/${encodeURIComponent(requestId)}/proposals`, {
+  return sendIdempotentSchedulingMutation<{ proposal: SlotProposalRecord }>({
+    url: `/api/scheduling/requests/${encodeURIComponent(requestId)}/proposals`,
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    action: 'CREATE_PROPOSAL',
+    targetId: requestId,
+    prefix: 'prop',
+    payload,
+    idempotencyKeyOverride: options?.idempotencyKey,
   });
-  return parseSchedulingResponse<{ proposal: SlotProposalRecord }>(res);
 }
 
 export async function respondSlotProposalApi(
   requestId: string,
   proposalId: string,
-  payload: { decision: 'ACCEPT' | 'REJECT'; expectedVersion: number; note?: string }
+  payload: { decision: 'ACCEPT' | 'REJECT'; expectedVersion: number; note?: string },
+  options?: { idempotencyKey?: string }
 ) {
-  const res = await authorizedFetch(
-    `/api/scheduling/requests/${encodeURIComponent(requestId)}/proposals/${encodeURIComponent(proposalId)}/respond`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    }
-  );
-  return parseSchedulingResponse<{ proposal: SlotProposalRecord }>(res);
+  return sendIdempotentSchedulingMutation<{ proposal: SlotProposalRecord }>({
+    url: `/api/scheduling/requests/${encodeURIComponent(requestId)}/proposals/${encodeURIComponent(proposalId)}/respond`,
+    method: 'POST',
+    action: 'RESPOND_PROPOSAL',
+    targetId: `${requestId}:${proposalId}`,
+    prefix: 'resp',
+    payload,
+    idempotencyKeyOverride: options?.idempotencyKey,
+  });
 }
 
 export async function confirmScheduledBookingApi(
   requestId: string,
-  payload: { expectedSlotVersion: number; expectedAgreementVersion: number }
+  payload: { expectedSlotVersion: number; expectedAgreementVersion: number },
+  options?: { idempotencyKey?: string }
 ) {
-  const res = await authorizedFetch(`/api/scheduling/requests/${encodeURIComponent(requestId)}/confirm`, {
+  return sendIdempotentSchedulingMutation<{ lockId: string }>({
+    url: `/api/scheduling/requests/${encodeURIComponent(requestId)}/confirm`,
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    action: 'CONFIRM_BOOKING',
+    targetId: requestId,
+    prefix: 'conf',
+    payload,
+    idempotencyKeyOverride: options?.idempotencyKey,
   });
-  return parseSchedulingResponse<{ lockId: string }>(res);
 }
 
 export async function cancelScheduledBookingApi(
   requestId: string,
-  payload: { reason?: string } = {}
+  payload: { reason?: string } = {},
+  options?: { idempotencyKey?: string }
 ) {
-  const res = await authorizedFetch(`/api/scheduling/requests/${encodeURIComponent(requestId)}/cancel`, {
+  return sendIdempotentSchedulingMutation<{ releasedLockIds: string[]; idempotent: boolean }>({
+    url: `/api/scheduling/requests/${encodeURIComponent(requestId)}/cancel`,
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    action: 'CANCEL_BOOKING',
+    targetId: requestId,
+    prefix: 'cancel',
+    payload,
+    idempotencyKeyOverride: options?.idempotencyKey,
   });
-  return parseSchedulingResponse<{ releasedLockIds: string[]; idempotent: boolean }>(res);
 }
 
 

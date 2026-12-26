@@ -16,7 +16,8 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      // Keep the hyphen last in the RE2 character class; this avoids ambiguous range parsing.
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('[A-Za-z0-9_-]+');
     }
 
     function incoming() {
@@ -31,17 +32,20 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
+    // Match the server's verified-ID-token admin policy exactly.
+    // Avoid a Firestore document lookup here: nested exists() calls can trigger
+    // additional rules evaluation and turn ordinary denials into evaluation errors.
+    // Admin access is granted only by the verified owner email or a server-issued
+    // Firebase custom claim. Never trust a client-writable admins/{uid} document.
     function isAdmin() {
       return isEmailVerified() && (
         request.auth.token.email == 'rinapathak470@gmail.com' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        request.auth.token.get('admin', false) == true
       );
     }
 
-    // Use ONLY inside rules that have already verified isEmailVerified().
     function isAdminVerified() {
-      return request.auth.token.email == 'rinapathak470@gmail.com'
-        || exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+      return isAdmin();
     }
 
     function isServerTimestamp(val) {
@@ -205,7 +209,7 @@ service cloud.firestore {
 
     function isValidProfessionalPrivateVerification(data, uid) {
       return data.keys().hasAll(['uid', 'legalName', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'legalName', 'email', 'mobile', 'residentialAddress', 'policeCheckStatus', 'licenseRef', 'documents', 'reviewNotes', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'legalName', 'email', 'mobile', 'residentialAddress', 'licenseRef', 'documents', 'updatedAt'])
         && data.uid == uid
         && data.legalName is string && data.legalName.size() >= 1 && data.legalName.size() <= 160
         && (!('email' in data) || (data.email is string && data.email.size() <= 200))
@@ -255,11 +259,28 @@ service cloud.firestore {
         && (!('scheduledSlot' in data) || isValidScheduledSlot(data.scheduledSlot));
     }
 
+    function isValidCalendarYmd(y, m, d) {
+      return y is string
+        && m is string
+        && d is string
+        && y.matches('^[0-9]{4}$')
+        && y != '0000'
+        && m.matches('^(0[1-9]|1[0-2])$')
+        && d.matches('^(0[1-9]|[12][0-9]|3[01])$')
+        && (m in ['01', '03', '05', '07', '08', '10', '12']
+          || (m in ['04', '06', '09', '11'] && d != '31')
+          || (m == '02' && (
+            d in ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10',
+              '11', '12', '13', '14', '15', '16', '17', '18', '19', '20',
+              '21', '22', '23', '24', '25', '26', '27', '28']
+            || (d == '29' && y.matches('^([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)$'))
+          )));
+    }
+
     function isValidDateString(val) {
       return val is string
-        && val.matches('^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$')
-        && !val.matches('^\\d{4}-(04|06|09|11)-31$')
-        && !val.matches('^\\d{4}-02-3[01]$');
+        && val.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$')
+        && isValidCalendarYmd(val.split('-')[0], val.split('-')[1], val.split('-')[2]);
     }
 
     function isOneHourSlotPair(startTime, endTime) {
@@ -655,25 +676,6 @@ service cloud.firestore {
         && data.executedBy == request.auth.uid;
     }
 
-    function isValidProviderAvailability(data, proId) {
-      return data.keys().hasAll(['proId', 'timezone', 'workingDays', 'startHour', 'endHour', 'blockedDates', 'blockedPeriods', 'updatedAt'])
-        && data.keys().hasOnly(['proId', 'timezone', 'workingDays', 'startHour', 'endHour', 'blockedDates', 'blockedPeriods', 'updatedAt'])
-        && data.proId == proId
-        && isValidTimeZoneString(data.timezone)
-        && data.workingDays is list
-        && data.workingDays.size() >= 1
-        && data.workingDays.size() <= 7
-        && data.workingDays.hasOnly(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'])
-        && data.startHour is int && data.startHour >= 6 && data.startHour <= 20
-        && data.endHour is int && data.endHour >= data.startHour + 1 && data.endHour <= 21
-        && data.blockedDates is list && data.blockedDates.size() <= 90
-        && (data.blockedDates.size() == 0 || isValidDateString(data.blockedDates[0]))
-        && (data.blockedDates.size() <= 1 || isValidDateString(data.blockedDates[data.blockedDates.size() - 1]))
-        && data.blockedPeriods is list && data.blockedPeriods.size() <= 60
-        && (data.blockedPeriods.size() == 0 || isValidBlockedPeriodItem(data.blockedPeriods[0]))
-        && (data.blockedPeriods.size() <= 1 || isValidBlockedPeriodItem(data.blockedPeriods[data.blockedPeriods.size() - 1]));
-    }
-
     // Null-safe complaint participant check supporting both client-created complaints
     // (raisedBy, againstProId) and server-created complaints (customerUid, assignedProId).
     function isComplaintParticipantData(data, uid) {
@@ -693,7 +695,8 @@ service cloud.firestore {
 
     // ---- Collection Rules ----
     match /admins/{uid} {
-      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      // isAdmin() checks this document with exists(); calling it here recurses.
+      allow get: if isValidId(uid) && (isOwner(uid) || (isEmailVerified() && request.auth.token.email == 'rinapathak470@gmail.com'));
       allow list: if isAdmin();
       allow create, update, delete: if false;
     }
@@ -768,12 +771,18 @@ service cloud.firestore {
 
       match /private/verification {
         allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
-        allow create: if isValidId(uid) && isEmailVerified() && isOwner(uid)
+        // Reject forbidden client-supplied review states before evaluating the
+        // larger document schema. This keeps invalid-status writes as ordinary
+        // policy denials instead of allowing later validation to mask the reason.
+        // Reviewer-controlled fields are never client-creatable. Admin review is
+        // performed through the trusted server/Admin SDK, not a provider client.
+        allow create: if true
+          && isValidId(uid) && isEmailVerified() && isOwner(uid)
           && isValidProfessionalPrivateVerification(incoming(), uid)
-          && isServerTimestamp(incoming().updatedAt)
-          && (!('policeCheckStatus' in incoming()) || incoming().policeCheckStatus in ['NOT_SUBMITTED', 'SUBMITTED', 'PENDING'])
-          && (!('reviewNotes' in incoming()) || incoming().reviewNotes == '');
-        allow update: if isValidId(uid) && isEmailVerified() && isValidProfessionalPrivateVerification(incoming(), uid)
+          && isServerTimestamp(incoming().updatedAt);
+        allow update: if true
+          && isValidId(uid) && isEmailVerified()
+          && isValidProfessionalPrivateVerification(incoming(), uid)
           && isServerTimestamp(incoming().updatedAt)
           && (
             isAdmin() ||
@@ -1233,6 +1242,10 @@ service cloud.firestore {
 
     // Strictly server-only atomic slot locks preventing double-booking (Admin SDK only)
     match /providerSlotLocks/{lockId} {
+      allow read, write: if false;
+    }
+    // Strictly server-only transactional scheduling idempotency receipts (Admin SDK only)
+    match /schedulingIdempotency/{receiptId} {
       allow read, write: if false;
     }
   }

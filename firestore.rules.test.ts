@@ -9,7 +9,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
   initializeTestEnvironment,
-  assertFails,
   assertSucceeds,
 } from '@firebase/rules-unit-testing';
 import {
@@ -21,9 +20,60 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
+import { deleteApp, initializeApp as initializeAdminApp } from 'firebase-admin/app';
+import { getFirestore as getAdminFirestoreSdk } from 'firebase-admin/firestore';
+import {
+  acceptRequestProvisionally,
+  cancelScheduledBooking,
+  confirmScheduledBooking,
+  createFirestoreSchedulingStore,
+  createSlotProposal,
+  respondToSlotProposal,
+  setTestSchedulingStore,
+} from './server/scheduling';
+import { addDaysToDateString, getLocalDateString } from './src/lib/scheduling';
 
 const PROJECT_ID = 'durusto-rules-test';
 const ADMIN_EMAIL = 'rinapathak470@gmail.com';
+
+const RULES_EVAL_ERROR_RE =
+  /evaluation error|expression limit|maximum evaluation|too many expressions|evaluation limit|null value error|undefined on object|function not found|index out of bounds|type mismatch|cannot parse|unable to evaluate|runtime error|invalid argument/i;
+
+function getAssertionLocation(): string {
+  const stack = new Error().stack?.split('\n') ?? [];
+  const frame = stack.find(
+    (line) =>
+      line.includes('firestore.rules.test.ts') &&
+      !line.includes('getAssertionLocation') &&
+      !line.includes('assertFails')
+  );
+  return frame ? frame.trim() : 'unknown location';
+}
+
+/**
+ * Strict replacement for `@firebase/rules-unit-testing`'s `assertFails`.
+ * Fails loudly if Firestore returns a rules evaluation or 1,000-expression-limit
+ * error instead of a genuine `permission-denied` policy rejection.
+ */
+async function assertFails<T>(promise: Promise<T>, label?: string): Promise<void> {
+  const loc = label || getAssertionLocation();
+  try {
+    await promise;
+  } catch (err: unknown) {
+    const code = String((err as { code?: unknown })?.code ?? '');
+    const msg = err instanceof Error ? err.message : String(err);
+    if (RULES_EVAL_ERROR_RE.test(msg)) {
+      assert.fail(`[${loc}] Expected clean permission-denied, got rules evaluation/expression error (${code}): ${msg}`);
+    }
+    assert.equal(
+      code,
+      'permission-denied',
+      `[${loc}] Expected error code 'permission-denied', got '${code}': ${msg}`
+    );
+    return;
+  }
+  assert.fail(`[${loc}] Expected operation to fail with 'permission-denied', but it succeeded.`);
+}
 
 async function main() {
   const rules = fs.readFileSync('./firestore.rules', 'utf8');
@@ -992,7 +1042,287 @@ async function main() {
     }));
     console.log('PASS [20] P0 #2 & P1 B: Direct client CANCELLED on lock-holding states, Feb 30 / Apr 31 dates & multi-hour requestedSlot blocked');
 
-    console.log('ALL FIRESTORE EMULATOR SECURITY, CONCURRENCY & AGREEMENT TESTS PASSED.');
+    // 21. Critical Issue B: Strict Gregorian calendar-date validation (leap years, 30/31-day boundaries, year/month/day bounds, UTC ISO) + admin MUTUAL_SLOT_ACCEPTED block
+    const validUtcPair = { startUtc: '2025-03-01T04:30:00.000Z', endUtc: '2025-03-01T05:30:00.000Z' };
+    const makeDateReq = (id: string, date: string, utcPair = validUtcPair) => ({
+      id, repairId: `REP-${id}`, userId: 'user_a', userName: 'User A',
+      assignedProId: null, categoryId: 'plumbing', problemText: `Date rule check ${date}`,
+      status: 'SENT_TO_PROVIDERS', agreementVersion: 0, slotProposalVersion: 0,
+      requestedSlot: { date, startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata', ...utcPair },
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    });
+    // Invalid dates with VALID startUtc/endUtc prove isValidDateString(slot.date) itself rejects them
+    const invalidDates = [
+      '2025-02-29', // non-leap year
+      '2026-02-29', // non-leap year
+      '1900-02-29', // century non-leap year
+      '2100-02-29', // century non-leap year
+      '2025-02-30',
+      '2024-02-30', // even in leap year
+      '2025-02-31',
+      '2025-04-31',
+      '2025-06-31',
+      '2025-09-31',
+      '2025-11-31',
+      '2025-00-15', // invalid month 00
+      '2025-13-01', // invalid month 13
+      '2025-01-00', // invalid day 00
+      '2025-01-32', // invalid day 32
+      '0000-01-01', // invalid year 0000
+    ];
+    for (let i = 0; i < invalidDates.length; i += 1) {
+      const d = invalidDates[i];
+      await assertFails(setDoc(doc(userA, 'serviceRequests', `req_inv_dt_${i}`), makeDateReq(`req_inv_dt_${i}`, d)));
+    }
+    // Valid leap-year, 30-day, 31-day, and year boundary dates MUST succeed
+    const validDates: Array<[string, { startUtc: string; endUtc: string }]> = [
+      ['2000-02-29', { startUtc: '2000-02-29T04:30:00.000Z', endUtc: '2000-02-29T05:30:00.000Z' }],
+      ['2024-02-29', { startUtc: '2024-02-29T04:30:00.000Z', endUtc: '2024-02-29T05:30:00.000Z' }],
+      ['2028-02-29', { startUtc: '2028-02-29T04:30:00.000Z', endUtc: '2028-02-29T05:30:00.000Z' }],
+      ['2025-04-30', { startUtc: '2025-04-30T04:30:00.000Z', endUtc: '2025-04-30T05:30:00.000Z' }],
+      ['2025-11-30', { startUtc: '2025-11-30T04:30:00.000Z', endUtc: '2025-11-30T05:30:00.000Z' }],
+      ['2025-01-31', { startUtc: '2025-01-31T04:30:00.000Z', endUtc: '2025-01-31T05:30:00.000Z' }],
+      ['2025-03-31', { startUtc: '2025-03-31T04:30:00.000Z', endUtc: '2025-03-31T05:30:00.000Z' }],
+      ['2025-05-31', { startUtc: '2025-05-31T04:30:00.000Z', endUtc: '2025-05-31T05:30:00.000Z' }],
+      ['2025-07-31', { startUtc: '2025-07-31T04:30:00.000Z', endUtc: '2025-07-31T05:30:00.000Z' }],
+      ['2025-08-31', { startUtc: '2025-08-31T04:30:00.000Z', endUtc: '2025-08-31T05:30:00.000Z' }],
+      ['2025-10-31', { startUtc: '2025-10-31T04:30:00.000Z', endUtc: '2025-10-31T05:30:00.000Z' }],
+      ['2025-12-31', { startUtc: '2025-12-31T04:30:00.000Z', endUtc: '2025-12-31T05:30:00.000Z' }],
+      ['0001-01-01', { startUtc: '0001-01-01T04:30:00.000Z', endUtc: '0001-01-01T05:30:00.000Z' }],
+      ['9999-12-31', { startUtc: '9999-12-31T04:30:00.000Z', endUtc: '9999-12-31T05:30:00.000Z' }],
+    ];
+    for (let i = 0; i < validDates.length; i += 1) {
+      const [d, utcPair] = validDates[i];
+      await assertSucceeds(setDoc(doc(userA, 'serviceRequests', `req_val_dt_${i}`), makeDateReq(`req_val_dt_${i}`, d, utcPair)));
+    }
+    // Invalid date inside startUtc MUST also fail even when slot.date is valid
+    await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_bad_utc_date'), makeDateReq('req_bad_utc_date', '2025-03-01', {
+      startUtc: '2025-02-29T04:30:00.000Z',
+      endUtc: '2025-03-01T05:30:00.000Z',
+    })));
+    await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_bad_utc_time'), makeDateReq('req_bad_utc_time', '2025-03-01', {
+      startUtc: '2025-03-01T25:00:00.000Z',
+      endUtc: '2025-03-01T26:00:00.000Z',
+    })));
+    // Admin web client cannot directly transition booking to MUTUAL_SLOT_ACCEPTED either
+    await assertFails(updateDoc(doc(admin, 'serviceRequests', 'req_sched'), {
+      status: 'MUTUAL_SLOT_ACCEPTED', updatedAt: serverTimestamp(),
+    }));
+    console.log('PASS [21] Strict leap-year/calendar-date/UTC-ISO validation & admin MUTUAL_SLOT_ACCEPTED block verified on Emulator');
+
+    // 22. Critical Issue A: REAL Firestore Emulator Admin SDK transaction regression tests
+    // Exercises actual server/scheduling.ts transactions via db.runTransaction() against the Firestore Emulator
+    // (NOT a mock!), verifying zero read-after-write errors across accept, slot-change lock release, and cancel.
+    const adminApp = initializeAdminApp({ projectId: PROJECT_ID }, 'durusto-rules-admin-test');
+    const adminDb = getAdminFirestoreSdk(adminApp);
+    try {
+      setTestSchedulingStore(createFirestoreSchedulingStore(() => adminDb));
+
+      const futureDay = addDaysToDateString(getLocalDateString(new Date(), 'Asia/Kolkata'), 3);
+      const futureDay2 = addDaysToDateString(futureDay, 1);
+
+      await adminDb.collection('professionals').doc('pro_tx_1').set({
+        uid: 'pro_tx_1', displayName: 'Tx Pro One', isEligible: true,
+        verificationStatus: 'Fully Eligible', availability: 'AVAILABLE',
+        workingDays: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+        workingHours: '06:00 – 21:00', visitCharge: 200, expectedArrivalMin: 30,
+      });
+      await adminDb.collection('professionals').doc('pro_tx_2').set({
+        uid: 'pro_tx_2', displayName: 'Tx Pro Two', isEligible: true,
+        verificationStatus: 'Fully Eligible', availability: 'AVAILABLE',
+        workingDays: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+        workingHours: '06:00 – 21:00', visitCharge: 220, expectedArrivalMin: 35,
+      });
+      // Request with agreementVersion: 0 and NO agreements/v1 document yet (exact repro of read-after-write bug)
+      await adminDb.collection('serviceRequests').doc('req_tx_first').set({
+        id: 'req_tx_first', repairId: 'REP-TX-1', userId: 'user_a', userName: 'User A',
+        assignedProId: null, assignedProName: null, categoryId: 'plumbing',
+        status: 'SENT_TO_PROVIDERS', visitCharge: 200, initialEstimate: 400,
+        agreementVersion: 0, userAgreedVersion: 0, proAgreedVersion: 0, slotProposalVersion: 0,
+        invitedProIds: ['pro_tx_1', 'pro_tx_2'],
+        requestedSlot: {
+          date: futureDay, startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata',
+          startUtc: `${futureDay}T04:30:00.000Z`, endUtc: `${futureDay}T05:30:00.000Z`,
+        },
+        timeline: [], createdAt: new Date(), updatedAt: new Date(),
+      });
+      await adminDb.collection('serviceRequests').doc('req_tx_first').collection('invitations').doc('pro_tx_1').set({
+        proId: 'pro_tx_1', requestId: 'req_tx_first', userId: 'user_a', status: 'PENDING',
+      });
+      await adminDb.collection('serviceRequests').doc('req_tx_first').collection('invitations').doc('pro_tx_2').set({
+        proId: 'pro_tx_2', requestId: 'req_tx_first', userId: 'user_a', status: 'PENDING',
+      });
+      // Unrelated active lock belonging to another booking (must never be released by req_tx_first cancel)
+      await adminDb.collection('providerSlotLocks').doc('lock_unrelated').set({
+        id: 'lock_unrelated', proId: 'pro_tx_1', requestId: 'req_other', repairId: 'REP-OTHER',
+        date: futureDay, startUtc: `${futureDay}T08:30:00.000Z`, endUtc: `${futureDay}T09:30:00.000Z`,
+        timezone: 'Asia/Kolkata', status: 'LOCKED', createdAt: new Date(), updatedAt: new Date(),
+      });
+
+      // First provisional acceptance when agreements/v1 does NOT exist — MUST commit cleanly on real Firestore!
+      const accept1 = await acceptRequestProvisionally({ actorUid: 'pro_tx_1', requestId: 'req_tx_first' });
+      assert.equal(accept1.ok, true, `First provisional accept failed: ${JSON.stringify(accept1)}`);
+      assert.equal(accept1.code, 'PROVISIONALLY_ACCEPTED');
+      assert.ok(accept1.data?.proposal, 'Expected requestedSlot proposal v1 to be created');
+
+      const bookingAfterAccept = (await adminDb.collection('serviceRequests').doc('req_tx_first').get()).data()!;
+      assert.equal(bookingAfterAccept.assignedProId, 'pro_tx_1');
+      assert.equal(bookingAfterAccept.status, 'SLOT_NEGOTIATION');
+      assert.equal(bookingAfterAccept.agreementVersion, 1);
+      assert.equal(bookingAfterAccept.userAgreedVersion, 0);
+      assert.equal(bookingAfterAccept.proAgreedVersion, 0);
+      const agrV1 = (await adminDb.collection('serviceRequests').doc('req_tx_first').collection('agreements').doc('v1').get()).data()!;
+      assert.equal(agrV1.userConfirmed, false, 'Must not introduce implicit customer consent');
+      assert.equal(agrV1.proConfirmed, false, 'Must not introduce implicit provider consent');
+      const inv1 = (await adminDb.collection('serviceRequests').doc('req_tx_first').collection('invitations').doc('pro_tx_1').get()).data()!;
+      const inv2 = (await adminDb.collection('serviceRequests').doc('req_tx_first').collection('invitations').doc('pro_tx_2').get()).data()!;
+      assert.equal(inv1.status, 'ACCEPTED');
+      assert.equal(inv2.status, 'CLOSED_OTHER_ACCEPTED');
+
+      // Duplicate / second provider acceptance MUST fail with 409 and never alter agreements/v1
+      const accept2 = await acceptRequestProvisionally({ actorUid: 'pro_tx_2', requestId: 'req_tx_first' });
+      assert.equal(accept2.statusCode, 409);
+      assert.equal(accept2.code, 'ALREADY_ASSIGNED');
+
+      // Pro accepts requestedSlot v1 -> record mutual agreement v1 -> confirm booking (creates real slot lock)
+      const propV1Id = accept1.data!.proposal!.id;
+      const respV1 = await respondToSlotProposal({
+        actorUid: 'pro_tx_1', actorName: 'Tx Pro One', actorRole: 'SERVICE_PROFESSIONAL',
+        isAdmin: false, requestId: 'req_tx_first', proposalId: propV1Id, decision: 'ACCEPT', expectedVersion: 1,
+      });
+      assert.equal(respV1.ok, true, `respondToSlotProposal failed: ${JSON.stringify(respV1)}`);
+      await adminDb.collection('serviceRequests').doc('req_tx_first').update({
+        agreementVersion: 1, userAgreedVersion: 1, proAgreedVersion: 1,
+      });
+      const conf1 = await confirmScheduledBooking({
+        actorUid: 'user_a', actorName: 'User A', actorRole: 'USER',
+        isAdmin: false, requestId: 'req_tx_first', expectedSlotVersion: 1, expectedAgreementVersion: 1,
+      });
+      assert.equal(conf1.ok, true, `confirmScheduledBooking failed: ${JSON.stringify(conf1)}`);
+      const lock1Id = conf1.data!.lockId;
+      assert.equal((await adminDb.collection('providerSlotLocks').doc(lock1Id).get()).data()!.status, 'LOCKED');
+
+      // Changing slot after CONFIRMED (createSlotProposal) MUST read locks before writes & release old lock cleanly
+      const propV2 = await createSlotProposal({
+        actorUid: 'user_a', actorName: 'User A', actorRole: 'USER', isAdmin: false,
+        requestId: 'req_tx_first', date: futureDay2, startTime: '11:00', endTime: '12:00', timezone: 'Asia/Kolkata',
+      });
+      assert.equal(propV2.ok, true, `Post-CONFIRMED createSlotProposal failed: ${JSON.stringify(propV2)}`);
+      assert.equal((await adminDb.collection('providerSlotLocks').doc(lock1Id).get()).data()!.status, 'RELEASED');
+      assert.equal((await adminDb.collection('serviceRequests').doc('req_tx_first').get()).data()!.userAgreedVersion, 0);
+
+      // Re-accept & re-confirm v2, then cancelScheduledBooking MUST commit cleanly & release only owned lock
+      const respV2 = await respondToSlotProposal({
+        actorUid: 'pro_tx_1', actorName: 'Tx Pro One', actorRole: 'SERVICE_PROFESSIONAL',
+        isAdmin: false, requestId: 'req_tx_first', proposalId: propV2.data!.proposal.id, decision: 'ACCEPT', expectedVersion: 2,
+      });
+      assert.equal(respV2.ok, true);
+      await adminDb.collection('serviceRequests').doc('req_tx_first').update({
+        agreementVersion: 1, userAgreedVersion: 1, proAgreedVersion: 1,
+      });
+      const conf2 = await confirmScheduledBooking({
+        actorUid: 'pro_tx_1', actorName: 'Tx Pro One', actorRole: 'SERVICE_PROFESSIONAL',
+        isAdmin: false, requestId: 'req_tx_first', expectedSlotVersion: 2, expectedAgreementVersion: 1,
+      });
+      assert.equal(conf2.ok, true);
+      const lock2Id = conf2.data!.lockId;
+      // Add a residual PENDING invitation to exercise invitation-update + lock-release in the same tx
+      await adminDb.collection('serviceRequests').doc('req_tx_first').collection('invitations').doc('pro_tx_residual').set({
+        proId: 'pro_tx_residual', requestId: 'req_tx_first', userId: 'user_a', status: 'PENDING',
+      });
+      const cancelRes = await cancelScheduledBooking({
+        actorUid: 'user_a', actorName: 'User A', actorRole: 'USER',
+        requestId: 'req_tx_first', reason: 'Schedule change',
+      });
+      assert.equal(cancelRes.ok, true, `cancelScheduledBooking failed: ${JSON.stringify(cancelRes)}`);
+      assert.deepEqual(cancelRes.data?.releasedLockIds, [lock2Id]);
+      assert.equal((await adminDb.collection('providerSlotLocks').doc(lock2Id).get()).data()!.status, 'RELEASED');
+      assert.equal((await adminDb.collection('providerSlotLocks').doc('lock_unrelated').get()).data()!.status, 'LOCKED', 'Unrelated lock MUST remain LOCKED');
+      assert.equal((await adminDb.collection('serviceRequests').doc('req_tx_first').collection('invitations').doc('pro_tx_residual').get()).data()!.status, 'CANCELLED');
+      assert.equal((await adminDb.collection('serviceRequests').doc('req_tx_first').collection('slotProposals').doc(propV2.data!.proposal.id).get()).data()!.status, 'EXPIRED');
+      console.log('PASS [22] Real Firestore Emulator transaction regression tests passed (accept v1, retry guard, post-CONFIRMED slot change, cancel & lock isolation)');
+
+      // 23. Phase 2 M2: schedulingIdempotency deny-all rules & real Firestore Emulator atomic idempotency tests
+      await adminDb.collection('schedulingIdempotency').doc('schidem_seed_1').set({
+        id: 'schidem_seed_1', actorUid: 'user_a', action: 'CREATE_PROPOSAL', requestId: 'req_tx_first',
+        statusCode: 201, responseCode: 'SLOT_PROPOSED', responseOk: true,
+        createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      });
+      await assertFails(getDoc(doc(userA, 'schedulingIdempotency', 'schidem_seed_1')), 'schedulingIdempotency customer read');
+      await assertFails(getDoc(doc(pro1, 'schedulingIdempotency', 'schidem_seed_1')), 'schedulingIdempotency pro read');
+      await assertFails(getDoc(doc(admin, 'schedulingIdempotency', 'schidem_seed_1')), 'schedulingIdempotency admin read');
+      await assertFails(setDoc(doc(userA, 'schedulingIdempotency', 'schidem_spoof'), {
+        id: 'schidem_spoof', actorUid: 'user_a',
+      }), 'schedulingIdempotency client write');
+
+      const idemDay = addDaysToDateString(futureDay2, 2);
+      await adminDb.collection('serviceRequests').doc('req_tx_idem').set({
+        id: 'req_tx_idem', repairId: 'REP-TX-IDEM', userId: 'user_a', userName: 'User A',
+        assignedProId: 'pro_tx_1', assignedProName: 'Tx Pro One', categoryId: 'plumbing',
+        status: 'SLOT_NEGOTIATION', visitCharge: 200, initialEstimate: 400,
+        agreementVersion: 1, userAgreedVersion: 0, proAgreedVersion: 0, slotProposalVersion: 0,
+        invitedProIds: ['pro_tx_1'], timeline: [], createdAt: new Date(), updatedAt: new Date(),
+      });
+      const idemKey = 'emu-prop-key-0001';
+      const [r1, r2] = await Promise.all([
+        createSlotProposal({
+          actorUid: 'user_a', actorName: 'User A', actorRole: 'USER', isAdmin: false,
+          requestId: 'req_tx_idem', date: idemDay, startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata',
+          idempotencyKey: idemKey,
+        }),
+        createSlotProposal({
+          actorUid: 'user_a', actorName: 'User A', actorRole: 'USER', isAdmin: false,
+          requestId: 'req_tx_idem', date: idemDay, startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata',
+          idempotencyKey: idemKey,
+        }),
+      ]);
+      assert.equal(r1.ok, true, `Concurrent idempotent call 1 failed: ${JSON.stringify(r1)}`);
+      assert.equal(r2.ok, true, `Concurrent idempotent call 2 failed: ${JSON.stringify(r2)}`);
+      assert.equal(r1.data!.proposal.id, r2.data!.proposal.id, 'Concurrent retries must return identical proposal ID');
+      assert.equal(
+        Number(Boolean(r1.idempotentReplay)) + Number(Boolean(r2.idempotentReplay)),
+        1,
+        'Exactly one concurrent call executes and the other replays from receipt'
+      );
+      const proposalsSnap = await adminDb.collection('serviceRequests').doc('req_tx_idem').collection('slotProposals').get();
+      assert.equal(proposalsSnap.size, 1, 'Concurrent retries must create only ONE slot proposal');
+
+      const mismatchRes = await createSlotProposal({
+        actorUid: 'user_a', actorName: 'User A', actorRole: 'USER', isAdmin: false,
+        requestId: 'req_tx_idem', date: idemDay, startTime: '11:00', endTime: '12:00', timezone: 'Asia/Kolkata',
+        idempotencyKey: idemKey,
+      });
+      assert.equal(mismatchRes.statusCode, 409);
+      assert.equal(mismatchRes.code, 'IDEMPOTENCY_KEY_PAYLOAD_MISMATCH');
+
+      // Simulate restart by creating a fresh store instance backed by the same Firestore Emulator DB
+      setTestSchedulingStore(createFirestoreSchedulingStore(() => adminDb));
+      const postRestartReplay = await createSlotProposal({
+        actorUid: 'user_a', actorName: 'User A', actorRole: 'USER', isAdmin: false,
+        requestId: 'req_tx_idem', date: idemDay, startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata',
+        idempotencyKey: idemKey,
+      });
+      assert.equal(postRestartReplay.ok, true);
+      assert.equal(postRestartReplay.idempotentReplay, true);
+      assert.equal(postRestartReplay.data!.proposal.id, r1.data!.proposal.id);
+
+      // Expiry enforcement MUST NOT rely on TTL deletion
+      const futureAfterExpiry = new Date(Date.now() + 25 * 3_600_000);
+      const expiredRes = await createSlotProposal({
+        actorUid: 'user_a', actorName: 'User A', actorRole: 'USER', isAdmin: false,
+        requestId: 'req_tx_idem', date: idemDay, startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata',
+        idempotencyKey: idemKey, now: futureAfterExpiry,
+      });
+      assert.equal(expiredRes.statusCode, 409);
+      assert.equal(expiredRes.code, 'IDEMPOTENCY_KEY_EXPIRED');
+      console.log('PASS [23] M2 schedulingIdempotency deny-all rules & Emulator atomic replay/concurrency/mismatch/restart/expiry verified');
+    } finally {
+      setTestSchedulingStore(null);
+      await adminDb.terminate();
+      await deleteApp(adminApp);
+    }
+
+    console.log('ALL FIRESTORE EMULATOR SECURITY, CONCURRENCY, AGREEMENT & IDEMPOTENCY TESTS PASSED.');
   } finally {
     await testEnv.cleanup();
   }

@@ -210,5 +210,25 @@ assert.equal(
   true,
   'server/scheduling.ts must enforce SCHEDULING_ELIGIBLE_STATUSES allowlist'
 );
+assert.equal(
+  /match \/schedulingIdempotency\/\{receiptId\}[\s\S]*?allow read, write: if false;/.test(rulesText),
+  true,
+  'firestore.rules must lock schedulingIdempotency to Admin SDK only (deny-all for clients)'
+);
+assert.equal(
+  rulesText.includes('function isValidCalendarYmd(y, m, d)'),
+  true,
+  'firestore.rules must validate calendar dates via expression-light isValidCalendarYmd'
+);
+assert.equal(
+  rulesText.includes('isValidProviderAvailability'),
+  false,
+  'firestore.rules must not keep dead unused isValidProviderAvailability helper'
+);
+assert.equal(
+  schedServerText.includes('SCHEDULING_IDEMPOTENCY_KEY_RE'),
+  true,
+  'server/scheduling.ts must validate idempotency key format'
+);
 
-console.log('ALL CORE LOGIC & RULES-PARITY CHECKS PASSED (27 states, rules parity, privacy gate, race guard, agreement versioning, Phase 1.2 & Milestone 1 rule invariants, 4 phases/16 categories/14 languages).');
+console.log('ALL CORE LOGIC & RULES-PARITY CHECKS PASSED (27 states, rules parity, privacy gate, race guard, agreement versioning, Phase 1.2 & M1/M2 rule invariants, 4 phases/16 categories/14 languages).');
