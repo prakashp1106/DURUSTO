@@ -52,6 +52,13 @@ service cloud.firestore {
     }
 
     // ---- Booking State Machine (Server-Authoritative Enforcement) ----
+    function canReadPrivateAddress(requestId) {
+      let parent = get(/databases/$(database)/documents/serviceRequests/$(requestId)).data;
+      return parent.userId == request.auth.uid
+        || isAdmin()
+        || (parent.assignedProId == request.auth.uid && isConfirmedStatus(parent.status));
+    }
+
     function isConfirmedStatus(status) {
       return status in [
         'CONFIRMED',
@@ -853,14 +860,7 @@ service cloud.firestore {
 
       // Exact customer address: strictly isolated & revealed only after CONFIRMED
       match /private/address {
-        allow get: if isSignedIn() && (
-          get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
-          isAdmin() ||
-          (
-            get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid &&
-            isConfirmedStatus(get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.status)
-          )
-        );
+        allow get: if isSignedIn() && canReadPrivateAddress(requestId);
         allow create, update: if isValidId(requestId) && isEmailVerified()
           && (
             get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
