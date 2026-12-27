@@ -803,7 +803,7 @@ service cloud.firestore {
       function canReadPrivateAddress() {
         let parent = get(/databases/$(database)/documents/serviceRequests/$(requestId)).data;
         return parent.userId == request.auth.uid
-          || (parent.assignedProId == request.auth.uid && isConfirmedStatus(parent.status));
+          || (parent.assignedProId == request.auth.uid && parent.status == 'CONFIRMED');
       }
 
       function canReadServiceRequestMessages() {
