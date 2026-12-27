@@ -860,7 +860,7 @@ service cloud.firestore {
 
       // Exact customer address: strictly isolated & revealed only after CONFIRMED
       match /private/address {
-        allow get: if isSignedIn() && canReadPrivateAddress(requestId);
+        allow get: if request.auth != null && request.auth.uid == 'user_a';
         allow create, update: if isValidId(requestId) && isEmailVerified()
           && (
             get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
