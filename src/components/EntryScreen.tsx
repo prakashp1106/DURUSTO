@@ -6,6 +6,7 @@ import { HERO_ENTRY_IMAGE } from '../data/sampleData';
 import { SUPPORTED_LANGUAGES, tr } from '../data/i18n';
 import { PHASE_META, SERVICE_CATEGORIES } from '../data/categories';
 import { SafeImage } from './SafeImage';
+import { Button, Card, StatusBadge } from './ui';
 import type { AccountRole } from '../types';
 
 interface EntryScreenProps {
@@ -164,22 +165,23 @@ export const EntryScreen: React.FC<EntryScreenProps> = ({ onSelectRole }) => {
               )}
             </div>
 
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="icon"
               onClick={toggleDark}
-              className="flex h-10 w-10 items-center justify-center rounded-lg border border-[var(--line)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--brand)] transition-colors shrink-0 cursor-pointer"
               aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
             >
               {isDark ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
-            </button>
+            </Button>
 
-            <button
-              type="button"
+            <Button
+              variant="primary"
+              size="sm"
               onClick={() => onSelectRole('USER', 'login')}
-              className="min-h-[40px] rounded-lg bg-[var(--brand)] px-3 py-2 text-xs font-semibold text-[var(--brand-ink)] hover:bg-[var(--brand-hover)] transition-colors whitespace-nowrap shrink-0 cursor-pointer sm:px-4"
+              className="sm:px-4"
             >
               {tr(lang, 'loginCta')}
-            </button>
+            </Button>
           </div>
         </div>
       </header>
@@ -204,59 +206,73 @@ export const EntryScreen: React.FC<EntryScreenProps> = ({ onSelectRole }) => {
             </div>
 
             <div className="mt-8 grid gap-4 sm:grid-cols-2">
-              {/* Option 1: User */}
-              <div className="flex flex-col justify-between rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-6">
+              {/* Option 1: User (Primary Customer Journey) */}
+              <div className="flex flex-col justify-between rounded-2xl border border-[var(--brand)]/40 bg-[var(--surface)] p-5 sm:p-6">
                 <div>
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--surface-subtle)] text-[var(--brand)]">
-                    <UserCheck className="h-5 w-5" aria-hidden="true" />
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--surface-subtle)] text-[var(--brand)]">
+                      <UserCheck className="h-5 w-5" aria-hidden="true" />
+                    </div>
+                    <StatusBadge tone="brand" label="Homeowners & Offices" showIcon={false} />
                   </div>
                   <h2 className="font-display mt-4 text-xl font-bold text-[var(--ink)]">{tr(lang, 'roleUserTitle')}</h2>
                   <p className="mt-2 text-sm leading-relaxed text-[var(--muted)]">{tr(lang, 'roleUserDesc')}</p>
                 </div>
-                <button
-                  type="button"
+                <Button
+                  variant="primary"
+                  size="lg"
+                  fullWidth
                   onClick={() => onSelectRole('USER', 'register')}
-                  className="mt-6 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[var(--brand)] px-4 py-3 text-sm font-semibold text-[var(--brand-ink)] hover:bg-[var(--brand-hover)] transition-colors cursor-pointer"
+                  className="mt-6"
                 >
                   <span>{tr(lang, 'roleUserCta')}</span>
                   <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
-                </button>
+                </Button>
               </div>
 
               {/* Option 2: Service Professional */}
-              <div className="flex flex-col justify-between rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-6">
+              <Card variant="subtle" padding="md" className="flex flex-col justify-between">
                 <div>
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--surface-subtle)] text-[var(--ink)]">
-                    <Wrench className="h-5 w-5" aria-hidden="true" />
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--surface)] text-[var(--ink)] border border-[var(--line)]">
+                      <Wrench className="h-5 w-5" aria-hidden="true" />
+                    </div>
+                    <StatusBadge tone="neutral" label="Verified Partners" showIcon={false} />
                   </div>
                   <h2 className="font-display mt-4 text-xl font-bold text-[var(--ink)]">{tr(lang, 'roleProTitle')}</h2>
                   <p className="mt-2 text-sm leading-relaxed text-[var(--muted)]">{tr(lang, 'roleProDesc')}</p>
                 </div>
-                <button
-                  type="button"
+                <Button
+                  variant="outline"
+                  size="lg"
+                  fullWidth
                   onClick={() => onSelectRole('SERVICE_PROFESSIONAL', 'register')}
-                  className="mt-6 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-[var(--brand)] bg-transparent px-4 py-3 text-sm font-semibold text-[var(--brand)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
+                  className="mt-6"
                 >
                   <span>{tr(lang, 'roleProCta')}</span>
                   <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
-                </button>
-              </div>
+                </Button>
+              </Card>
             </div>
 
             <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-[var(--line)] pt-5 text-sm">
-              <p className="text-[var(--muted)]">
-                {tr(lang, 'alreadyHaveAccount')}{' '}
+              <div className="flex flex-wrap items-center gap-2 text-[var(--muted)]">
+                <span>{tr(lang, 'alreadyHaveAccount')}</span>
                 <button
                   type="button"
                   onClick={() => onSelectRole('USER', 'login')}
-                  className="font-semibold text-[var(--brand)] underline-offset-4 hover:underline cursor-pointer"
+                  className="inline-flex min-h-[40px] items-center font-semibold text-[var(--brand)] underline-offset-4 hover:underline cursor-pointer"
                 >
                   {tr(lang, 'loginCta')}
                 </button>
-              </p>
-              <p className="text-xs text-[var(--muted)]">
-                Firebase {integrations.firebaseConnected ? 'Connected' : 'Pending'} · Zero-cost guardrails active · Optional AI &amp; cloud media degrade safely
-              </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--muted)]">
+                <StatusBadge
+                  tone={integrations.firebaseConnected ? 'success' : 'warning'}
+                  label={`Firebase ${integrations.firebaseConnected ? 'Connected' : 'Pending'}`}
+                />
+                <span>Optional AI &amp; cloud media degrade safely</span>
+              </div>
             </div>
           </div>
 
@@ -288,13 +304,14 @@ export const EntryScreen: React.FC<EntryScreenProps> = ({ onSelectRole }) => {
           </div>
           <div className="mt-8 grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
             {[
-              { step: '01. Discover & confirm', body: 'Describe the issue by text, voice, photo, or video. Review and confirm the recommended service before any search runs.' },
-              { step: '02. Atomic reservation', body: 'Select one or more eligible professionals. First eligible acceptance wins a provisional slot; competing invites close automatically.' },
-              { step: '03. Mutual agreement', body: 'Negotiate visit charge, inspection terms, and arrival privately. Exact address unlocks only after both sides confirm the same version.' },
-              { step: '04. Evidence & Repair Card', body: 'Start/completion OTPs, before/after evidence, approved estimates, and customer-confirmed resolution generate a permanent Repair Card.' },
+              { index: '01', step: 'Discover & confirm', body: 'Describe the issue by text, voice, photo, or video. Review and confirm the recommended service before any search runs.' },
+              { index: '02', step: 'Atomic reservation', body: 'Select one or more eligible professionals. First eligible acceptance wins a provisional slot; competing invites close automatically.' },
+              { index: '03', step: 'Mutual agreement', body: 'Negotiate visit charge, inspection terms, and arrival privately. Exact address unlocks only after both sides confirm the same version.' },
+              { index: '04', step: 'Evidence & Repair Card', body: 'Start/completion OTPs, before/after evidence, approved estimates, and customer-confirmed resolution generate a permanent Repair Card.' },
             ].map((item) => (
-              <div key={item.step} className="border-t border-[var(--line)] pt-4">
-                <h3 className="font-display text-base font-bold text-[var(--ink)]">{item.step}</h3>
+              <div key={item.index} className="border-t border-[var(--line)] pt-4">
+                <p className="font-mono-data text-xs font-semibold text-[var(--brand)] tabular-nums">{item.index}</p>
+                <h3 className="font-display mt-1 text-base font-bold text-[var(--ink)]">{item.step}</h3>
                 <p className="mt-2 text-sm leading-relaxed text-[var(--muted)]">{item.body}</p>
               </div>
             ))}
@@ -310,7 +327,7 @@ export const EntryScreen: React.FC<EntryScreenProps> = ({ onSelectRole }) => {
                 All 16 categories are structured from day one. Active availability always depends on verified professionals in your locality.
               </p>
             </div>
-            <p className="text-xs text-[var(--muted)]">Pilot rollout: Plumbing &amp; Electrical</p>
+            <StatusBadge tone="brand" label="Pilot rollout: Plumbing & Electrical" showIcon={false} />
           </div>
 
           <div className="mt-8 grid gap-6 md:grid-cols-2">
@@ -318,7 +335,7 @@ export const EntryScreen: React.FC<EntryScreenProps> = ({ onSelectRole }) => {
               const cats = SERVICE_CATEGORIES.filter((c) => c.phase === p);
               const meta = PHASE_META[p];
               return (
-                <div key={p} className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-6">
+                <Card key={p} variant="default" padding="md">
                   <div className="flex items-start justify-between gap-3">
                     <div>
                       <h3 className="font-display text-base font-bold text-[var(--ink)]">{meta.title}</h3>
@@ -340,7 +357,7 @@ export const EntryScreen: React.FC<EntryScreenProps> = ({ onSelectRole }) => {
                       </div>
                     ))}
                   </div>
-                </div>
+                </Card>
               );
             })}
           </div>

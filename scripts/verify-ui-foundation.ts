@@ -379,8 +379,59 @@ function testButtonErrorBoundaryAndPolishContracts(): void {
   console.log('PASS [UI-4] Button wrapping/40px floor, ErrorBoundary recovery/non-PII logging, M4 avatar guard, L2-L4 polish & ES asset imports');
 }
 
+function testMission032PolishContracts(): void {
+  // EntryScreen: M3.1 primitive reuse & prohibited-literal guard
+  const entrySrc = readSource('src/components/EntryScreen.tsx');
+  assert.ok(entrySrc.includes("from './ui'"), 'EntryScreen must reuse M3.1 UI primitives');
+  assert.ok(entrySrc.includes('<Card'), 'EntryScreen must use Card primitive');
+  assert.ok(entrySrc.includes('<Button'), 'EntryScreen must use Button primitive');
+  assert.ok(entrySrc.includes('<StatusBadge'), 'EntryScreen must use StatusBadge primitive');
+  assert.equal(entrySrc.includes('Demo fallback'), false, 'EntryScreen must not contain Demo fallback literal');
+  assert.equal(entrySrc.includes('Local preview'), false, 'EntryScreen must not contain Local preview literal');
+  assert.ok(entrySrc.includes('tabular-nums'), 'EntryScreen step indices must use tabular-nums');
+
+  // AuthPortal: unmistakable live vs sandbox separation, field-level validation & >=40px aria-pressed toggles
+  const authSrc = readSource('src/components/AuthPortal.tsx');
+  assert.ok(authSrc.includes('Live Firebase Auth'), 'AuthPortal must explicitly label Live Firebase Auth');
+  assert.ok(authSrc.includes('Sandbox / Local Demo Only'), 'AuthPortal must explicitly label Sandbox / Local Demo Only');
+  assert.ok(authSrc.includes('noValidate'), 'AuthPortal form must disable native bubbles for accessible inline errors');
+  assert.ok(authSrc.includes('fieldErrors'), 'AuthPortal must provide field-level validation state');
+  assert.ok(authSrc.includes('<FormField'), 'AuthPortal must use accessible FormField wrapper');
+  assert.ok(authSrc.includes('aria-pressed={active}'), 'AuthPortal subcategory & working day toggles must set aria-pressed');
+  assert.ok(authSrc.includes('aria-pressed={mode === '), 'AuthPortal mode toggles must set aria-pressed');
+  assert.ok(authSrc.includes('min-h-[40px]'), 'AuthPortal interactive toggles must meet 40px touch floor');
+  assert.ok(authSrc.includes('Hide password') && authSrc.includes('Show password'), 'AuthPortal must expose accessible password toggle labels');
+  assert.ok(authSrc.includes('<ErrorState'), 'AuthPortal must use ErrorState for form-level errors');
+
+  // UserDashboard: accessible intake label, EmptyState, SkeletonCard, ErrorState, aria-pressed sort/select & >=40px category buttons
+  const udSrc = readSource('src/components/UserDashboard.tsx');
+  assert.ok(udSrc.includes('label="Describe your issue"'), 'UserDashboard intake textarea must have explicit FormField label');
+  assert.ok(udSrc.includes('label="Add details to refine"'), 'UserDashboard follow-up input must have explicit FormField label');
+  assert.ok(udSrc.includes('matchingProsMeta.length === 0') && udSrc.includes('<EmptyState'), 'UserDashboard discovery must render EmptyState when no pros match');
+  assert.ok(udSrc.includes('livePickerLoading') && udSrc.includes('<SkeletonCard'), 'UserDashboard must render SkeletonCard while live availability loads');
+  assert.ok(udSrc.includes('aria-pressed={sortMode === m}'), 'UserDashboard sortMode buttons must set aria-pressed');
+  assert.ok(udSrc.includes('aria-pressed={isSel}'), 'UserDashboard pro Select button must set aria-pressed');
+  assert.ok(udSrc.includes('onDismiss={() => setAiError(\'\')}'), 'UserDashboard aiError must use dismissible ErrorState');
+  assert.ok(udSrc.includes('onDismiss={() => setDispatchError(\'\')}'), 'UserDashboard dispatchError must use dismissible ErrorState');
+  assert.ok(udSrc.includes('aria-label="Remove attachment"'), 'UserDashboard attachment removal must retain accessible label');
+  assert.ok(udSrc.includes('handlePickCategoryDirect(cat.id, sub)'), 'UserDashboard Categories tab must keep quick-pick behavior');
+  assert.ok(udSrc.includes('tabular-nums'), 'UserDashboard discovery metrics must use tabular-nums');
+
+  // Regression guards from Stage 1 diff review (CSS cascade, busy isolation, focus preservation)
+  assert.ok(authSrc.includes("busyAction === 'google'") && authSrc.includes("busyAction === 'form'"), 'AuthPortal must isolate google vs form busy spinners');
+  assert.equal(authSrc.includes('variant="secondary"\n                size="lg"\n                fullWidth\n                loading={busy}'), false, 'AuthPortal submit must not collide Button secondary variant with bg-[var(--ink)] text-[var(--surface)]');
+  assert.equal(entrySrc.includes('className="mt-6 bg-[var(--surface)]"'), false, 'EntryScreen Pro button must not carry dead bg-[var(--surface)] override on variant="outline"');
+  assert.ok(udSrc.includes('livePickerLoading && !previewSchedule'), 'UserDashboard must keep SlotPickerCard mounted when refreshing dates');
+
+  // Anti-regression: zero static pill badge borders introduced on StatusBadge usage
+  assert.equal(udSrc.includes('rounded-full border px-2 py-0.5'), false, 'Avoid static pill badge chrome in UserDashboard');
+
+  console.log('PASS [UI-5] M3.2 onboarding, AuthPortal live/sandbox separation, field errors, Discovery EmptyState/SkeletonCard, cascade fixes & >=40px touch floors');
+}
+
 testRoutingAndAuthRedirects();
 testNestedDialogStackAndFocusTrap();
 testToastDedupeAndAccessibilityContracts();
 testButtonErrorBoundaryAndPolishContracts();
-console.log('ALL M3.1 UI FOUNDATION REGRESSION CHECKS PASSED.');
+testMission032PolishContracts();
+console.log('ALL M3.1 & M3.2 UI FOUNDATION REGRESSION CHECKS PASSED.');

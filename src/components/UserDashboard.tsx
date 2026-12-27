@@ -39,7 +39,7 @@ import { computeFairLocationMatchScore, formatDistanceKm, formatDurationMinutes,
 import { mapplsApi, type MapplsDistanceEntry } from '../lib/mapplsClient';
 import { authorizedFetch, hasAiConsentOptInHint } from '../lib/apiClient';
 import { PRIVACY_NOTICE_VERSION } from '../data/complianceRegistry';
-import { Button, Dialog, ErrorState } from './ui';
+import { Button, Card, Dialog, EmptyState, ErrorState, FormField, Input, SkeletonCard, StatusBadge, Textarea } from './ui';
 import { useRouteTab } from '../lib/routing';
 import type { AddressLabelType, GeoCoordinates, ProviderAvailabilitySchedule, TimeSlotWindow } from '../types';
 
@@ -105,17 +105,20 @@ export const UserDashboard: React.FC = () => {
   const [livePickerSchedule, setLivePickerSchedule] = useState<ProviderAvailabilitySchedule | null>(null);
   const [livePickerLocks, setLivePickerLocks] = useState<Array<{ startUtc: string; endUtc: string; requestId: string; status: 'LOCKED' }>>([]);
   const [livePickerNote, setLivePickerNote] = useState('');
+  const [livePickerLoading, setLivePickerLoading] = useState(false);
 
   useEffect(() => {
     if (isSandboxMode || selectedProIds.length === 0) {
       setLivePickerSchedule(null);
       setLivePickerLocks([]);
       setLivePickerNote('');
+      setLivePickerLoading(false);
       return;
     }
     const targetProId = selectedProIds[0];
     let cancelled = false;
     setLivePickerNote('');
+    setLivePickerLoading(true);
     fetchProviderAvailabilityApi(targetProId, preferredDate)
       .then((res) => {
         if (cancelled) return;
@@ -141,6 +144,9 @@ export const UserDashboard: React.FC = () => {
           setLivePickerLocks([]);
           setLivePickerNote('Live availability preview unavailable right now; slots are re-checked on acceptance.');
         }
+      })
+      .finally(() => {
+        if (!cancelled) setLivePickerLoading(false);
       });
     return () => {
       cancelled = true;
@@ -607,41 +613,51 @@ export const UserDashboard: React.FC = () => {
             <p className="mb-4 text-xs text-[var(--muted)]" role="status">Syncing records from Firestore...</p>
           )}
           {/* DISCOVER TAB */}
-          {tab === 'discover' && (
+          {tab === 'discover' && (() => {
+            const aiConsentHintActive = hasAiConsentOptInHint(currentUserProfile?.uid, PRIVACY_NOTICE_VERSION);
+            return (
             <div className="space-y-8">
               <div>
                 <p className="text-xs font-medium text-[var(--brand)]">
                   Welcome, {currentUserProfile?.displayName} · {currentUserProfile?.preferredLocality}
                 </p>
-                <h1 className="font-display mt-1 text-2xl font-extrabold text-[var(--ink)] sm:text-3xl">
+                <h1 className="font-display mt-1 text-2xl font-extrabold text-[var(--ink)] sm:text-3xl text-balance">
                   {tr(lang, 'describeHeading')}
                 </h1>
-                <p className="mt-1.5 text-sm text-[var(--muted)]">
+                <p className="mt-1.5 text-sm leading-relaxed text-[var(--muted)]">
                   Explain the issue in your own words. We suggest a service category and ask for your confirmation before finding professionals.
                 </p>
               </div>
 
-              <section className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5 sm:p-6">
-                <textarea
-                  rows={3}
-                  value={problemText}
-                  onChange={(e) => setProblemText(e.target.value)}
-                  placeholder={tr(lang, 'describePlaceholder')}
-                  className="w-full resize-none rounded-xl border border-[var(--line)] bg-[var(--bg)] p-4 text-sm leading-relaxed text-[var(--ink)] focus:border-[var(--brand)]"
-                />
+              <Card variant="default" padding="md">
+                <FormField
+                  label="Describe your issue"
+                  hint="Include room, symptom, or urgency. You can also browse categories directly."
+                >
+                  {(fp) => (
+                    <Textarea
+                      {...fp}
+                      rows={3}
+                      value={problemText}
+                      onChange={(e) => setProblemText(e.target.value)}
+                      placeholder={tr(lang, 'describePlaceholder')}
+                      className="resize-none p-4 leading-relaxed"
+                    />
+                  )}
+                </FormField>
 
                 <div className="mt-3 flex flex-wrap items-center gap-2.5">
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="md"
                     onClick={handleVoiceInput}
-                    className="flex min-h-[44px] items-center gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] px-4 text-xs font-semibold text-[var(--ink)] hover:border-[var(--brand)] cursor-pointer"
                   >
-                    <Mic className="h-4 w-4 text-[var(--brand)]" aria-hidden="true" />
+                    <Mic className="h-4 w-4 text-[var(--brand)] shrink-0" aria-hidden="true" />
                     <span>{tr(lang, 'voiceButton')}</span>
-                  </button>
+                  </Button>
 
-                  <label className="flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] px-4 text-xs font-semibold text-[var(--ink)] hover:border-[var(--brand)]">
-                    <Camera className="h-4 w-4 text-[var(--brand)]" aria-hidden="true" />
+                  <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] px-4 py-2 text-sm font-semibold text-[var(--ink)] hover:border-[var(--brand)] transition-colors focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--brand)]">
+                    <Camera className="h-4 w-4 text-[var(--brand)] shrink-0" aria-hidden="true" />
                     <span>{tr(lang, 'mediaButton')}</span>
                     <input
                       type="file"
@@ -654,58 +670,92 @@ export const UserDashboard: React.FC = () => {
                     />
                   </label>
 
-                  <button
-                    type="button"
-                    disabled={analyzing}
+                  <Button
+                    variant="primary"
+                    size="md"
+                    loading={analyzing}
                     onClick={() => handleAnalyzeProblem()}
-                    className="ml-auto flex min-h-[44px] items-center gap-2 rounded-xl bg-[var(--brand)] px-5 text-xs font-semibold text-[var(--brand-ink)] hover:bg-[var(--brand-hover)] disabled:opacity-60 cursor-pointer"
+                    className="sm:ml-auto"
                   >
                     <span>{analyzing ? 'Analyzing...' : tr(lang, 'analyzeButton')}</span>
-                  </button>
+                  </Button>
                 </div>
 
-                {voiceNote && <p className="mt-2.5 text-xs text-[var(--muted)]">{voiceNote}</p>}
-                {aiError && <p className="mt-2.5 text-xs text-[var(--amber-ink)] bg-[var(--amber-soft)] rounded-lg px-3 py-2">{aiError}</p>}
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] pt-3 text-xs">
+                  <StatusBadge
+                    tone={aiConsentHintActive ? 'success' : 'neutral'}
+                    label={aiConsentHintActive ? 'Optional AI consent active (local hint)' : 'Optional AI off — manual selection ready'}
+                  />
+                  {!aiConsentHintActive && (
+                    <button
+                      type="button"
+                      onClick={() => setTab('privacy')}
+                      className="inline-flex min-h-[40px] items-center font-semibold text-[var(--brand)] hover:underline cursor-pointer"
+                    >
+                      Manage AI consent
+                    </button>
+                  )}
+                </div>
+
+                {voiceNote && (
+                  <p role="status" className="mt-2.5 text-xs text-[var(--muted)]">
+                    {voiceNote}
+                  </p>
+                )}
+                {aiError && (
+                  <ErrorState
+                    compact
+                    message={aiError}
+                    onDismiss={() => setAiError('')}
+                    className="mt-3"
+                  />
+                )}
 
                 {mediaPreview && (
-                  <div className="mt-4 flex items-start gap-3 rounded-xl border border-[var(--line)] p-3">
+                  <div className="mt-4 flex items-start gap-3 rounded-xl border border-[var(--line)] bg-[var(--bg)] p-3">
                     {mediaPreview.type === 'video' ? (
                       <video controls src={mediaPreview.url} className="max-h-40 rounded-lg" />
                     ) : (
-                      <img src={mediaPreview.url} alt="Uploaded problem preview" className="h-24 w-24 rounded-lg object-cover" />
+                      <img src={mediaPreview.url} alt="Uploaded problem preview" className="h-24 w-24 shrink-0 rounded-lg object-cover" />
                     )}
-                    <div className="flex-1 text-xs">
-                      <p className="font-medium text-[var(--ink)]">{mediaPreview.name}</p>
+                    <div className="min-w-0 flex-1 text-xs">
+                      <p className="truncate font-medium text-[var(--ink)]">{mediaPreview.name}</p>
                       <p className="mt-0.5 text-[var(--muted)]">Local preview attached to your discovery draft.</p>
                     </div>
-                    <button
-                      type="button"
+                    <Button
+                      variant="ghost"
+                      size="icon"
                       onClick={() => setMediaPreview(null)}
-                      className="p-1.5 text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
                       aria-label="Remove attachment"
                     >
-                      <X className="h-4 w-4" />
-                    </button>
+                      <X className="h-4 w-4" aria-hidden="true" />
+                    </Button>
                   </div>
                 )}
-              </section>
+              </Card>
 
               {/* AI Recommendation (Requires Explicit User Confirmation!) */}
               {aiResult && !confirmedCategory && (
-                <section className="rounded-2xl border border-[var(--brand)]/40 bg-[var(--surface)] p-5 sm:p-6 space-y-4">
-                  <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <div>
-                      <p className="text-xs font-medium text-[var(--brand)]">
-                        {aiResult.source === 'GEMINI_BACKEND' ? 'Gemini AI suggestion' : 'Demo fallback keyword suggestion'} · Confidence: {aiResult.confidence}
-                      </p>
-                      <h2 className="font-display mt-1 text-xl font-bold text-[var(--ink)]">
+                <section className="space-y-4 rounded-2xl border border-[var(--brand)]/40 bg-[var(--surface)] p-5 sm:p-6">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <StatusBadge
+                          tone={aiResult.source === 'GEMINI_BACKEND' ? 'brand' : 'warning'}
+                          label={aiResult.source === 'GEMINI_BACKEND' ? 'Gemini AI suggestion' : 'Demo fallback keyword suggestion'}
+                        />
+                        <span className="font-mono-data text-xs text-[var(--muted)] tabular-nums">
+                          Confidence: {aiResult.confidence}
+                        </span>
+                      </div>
+                      <h2 className="font-display mt-2 text-xl font-bold text-[var(--ink)]">
                         {aiResult.categoryId ? `Recommended: ${aiResult.categoryName}` : 'Could not determine category yet'}
                       </h2>
                       <p className="text-sm text-[var(--muted)]">{aiResult.subcategory}</p>
                     </div>
                   </div>
 
-                  <p className="text-sm text-[var(--ink)]">{aiResult.reason}</p>
+                  <p className="text-sm leading-relaxed text-[var(--ink)]">{aiResult.reason}</p>
                   {aiResult.safetyNote && (
                     <p className="rounded-xl bg-[var(--amber-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--amber-ink)]">
                       Safety note: {aiResult.safetyNote}
@@ -720,55 +770,49 @@ export const UserDashboard: React.FC = () => {
                           <li key={q}>{q}</li>
                         ))}
                       </ul>
-                      <div className="mt-3 flex gap-2">
-                        <input
-                          type="text"
-                          value={followUpInput}
-                          onChange={(e) => setFollowUpInput(e.target.value)}
-                          placeholder="Add details to refine the recommendation..."
-                          className="min-h-[40px] flex-1 rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 text-xs"
-                        />
-                        <button
-                          type="button"
+                      <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-end">
+                        <FormField label="Add details to refine" className="flex-1">
+                          {(fp) => (
+                            <Input
+                              {...fp}
+                              type="text"
+                              value={followUpInput}
+                              onChange={(e) => setFollowUpInput(e.target.value)}
+                              placeholder="Add details to refine the recommendation..."
+                              className="text-xs"
+                            />
+                          )}
+                        </FormField>
+                        <Button
+                          variant="secondary"
+                          size="md"
+                          disabled={analyzing || !followUpInput.trim()}
                           onClick={() => {
                             if (followUpInput.trim()) {
                               handleAnalyzeProblem(followUpInput.trim());
                               setFollowUpInput('');
                             }
                           }}
-                          className="min-h-[40px] rounded-lg border border-[var(--line)] px-3 text-xs font-semibold cursor-pointer"
                         >
                           Refine
-                        </button>
+                        </Button>
                       </div>
                     </div>
                   )}
 
                   <div className="flex flex-wrap items-center gap-3 border-t border-[var(--line)] pt-4">
                     {aiResult.categoryId ? (
-                      <button
-                        type="button"
-                        onClick={handleConfirmAiAndFind}
-                        className="min-h-[44px] rounded-xl bg-[var(--brand)] px-5 text-sm font-semibold text-[var(--brand-ink)] cursor-pointer"
-                      >
+                      <Button variant="primary" size="md" onClick={handleConfirmAiAndFind}>
                         {tr(lang, 'findProsButton')}
-                      </button>
+                      </Button>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => setTab('categories')}
-                        className="min-h-[44px] rounded-xl bg-[var(--brand)] px-5 text-sm font-semibold text-[var(--brand-ink)] cursor-pointer"
-                      >
+                      <Button variant="primary" size="md" onClick={() => setTab('categories')}>
                         Browse categories manually
-                      </button>
+                      </Button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => setAiResult(null)}
-                      className="min-h-[44px] rounded-xl border border-[var(--line)] px-4 text-sm font-medium text-[var(--muted)] cursor-pointer"
-                    >
+                    <Button variant="secondary" size="md" onClick={() => setAiResult(null)}>
                       {tr(lang, 'editProblem')}
-                    </button>
+                    </Button>
                   </div>
                 </section>
               )}
@@ -781,21 +825,28 @@ export const UserDashboard: React.FC = () => {
                       <p className="text-xs text-[var(--brand)] font-medium">
                         Confirmed service: {getCategoryName(confirmedCategory, lang)} · {confirmedSubcategory}
                       </p>
-                      <h2 className="font-display mt-1 text-xl font-bold text-[var(--ink)]">
+                      <h2 className="font-display mt-1 text-xl font-bold text-[var(--ink)] tabular-nums">
                         Eligible nearby professionals ({matchingPros.length})
                       </h2>
                       <p className="text-xs text-[var(--muted)]">
                         Paid placement never overrides eligibility. Select one or multiple professionals to send your request.
                       </p>
                     </div>
-                    <div className="flex items-center gap-1 rounded-lg bg-[var(--surface-subtle)] p-1">
+                    <div
+                      className="flex items-center gap-1 rounded-xl bg-[var(--surface-subtle)] p-1"
+                      role="group"
+                      aria-label="Sort professionals"
+                    >
                       {(['fair', 'near', 'rating'] as const).map((m) => (
                         <button
                           key={m}
                           type="button"
+                          aria-pressed={sortMode === m}
                           onClick={() => setSortMode(m)}
-                          className={`rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer ${
-                            sortMode === m ? 'bg-[var(--surface)] text-[var(--ink)] shadow-sm' : 'text-[var(--muted)]'
+                          className={`min-h-[40px] rounded-lg px-3 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                            sortMode === m
+                              ? 'bg-[var(--surface)] text-[var(--ink)] border border-[var(--line)]'
+                              : 'text-[var(--muted)] hover:text-[var(--ink)]'
                           }`}
                         >
                           {m === 'fair' ? 'Fair match' : m === 'near' ? 'Nearest' : 'Top rated'}
@@ -805,24 +856,24 @@ export const UserDashboard: React.FC = () => {
                   </div>
 
                   {/* Optional Customer Location Bar (never forces GPS) */}
-                  <div className="space-y-3 rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-4">
+                  <Card variant="default" padding="sm" className="space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <div className="flex items-center gap-2 text-[var(--ink)]">
-                        <MapPin className="h-4 w-4 text-[var(--brand)]" aria-hidden="true" />
-                        <span>
+                      <div className="flex min-w-0 items-center gap-2 text-[var(--ink)]">
+                        <MapPin className="h-4 w-4 shrink-0 text-[var(--brand)]" aria-hidden="true" />
+                        <span className="break-words">
                           Matching near: <strong>{effectiveCustomerLocality || 'All local areas'}</strong>
                           {effectiveCustomerCoords
                             ? ` (${effectiveCustomerCoords.latitude.toFixed(3)}, ${effectiveCustomerCoords.longitude.toFixed(3)})`
                             : ''}
                         </span>
                       </div>
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="sm"
                         onClick={() => setShowDiscoveryPicker((prev) => !prev)}
-                        className="rounded-lg border border-[var(--line)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] hover:border-[var(--brand)] cursor-pointer"
                       >
                         {showDiscoveryPicker ? 'Hide location picker' : 'Change location / GPS'}
-                      </button>
+                      </Button>
                     </div>
                     {matrixNote && <p className="text-[11px] text-[var(--muted)]">{matrixNote}</p>}
                     {showDiscoveryPicker && (
@@ -835,7 +886,7 @@ export const UserDashboard: React.FC = () => {
                         privacyNote="Exact street address is never shared during discovery."
                       />
                     )}
-                  </div>
+                  </Card>
 
                   <LocalityMap
                     professionals={matchingPros}
@@ -845,104 +896,116 @@ export const UserDashboard: React.FC = () => {
                     routeCoordinates={discoveryRoute}
                   />
 
-                  <div className="grid gap-4 md:grid-cols-2">
-                    {matchingProsMeta.map(({ pro, meta }) => {
-                      const isSel = selectedProIds.includes(pro.uid);
-                      const dm = drivingMatrix[pro.uid];
-                      const distanceLabel =
-                        dm && typeof dm.distanceMeters === 'number'
-                          ? `${formatDistanceKm(dm.distanceMeters / 1000)} drive · ${formatDurationMinutes(dm.durationSeconds)}`
-                          : meta.aerialKm !== null
-                          ? `${formatDistanceKm(meta.aerialKm)} aerial`
-                          : null;
-                      return (
-                        <article
-                          key={pro.uid}
-                          className={`flex flex-col justify-between rounded-2xl border p-5 transition-colors bg-[var(--surface)] ${
-                            isSel ? 'border-[var(--brand)] ring-1 ring-[var(--brand)]' : 'border-[var(--line)]'
-                          }`}
-                        >
-                          <div>
-                            <div className="flex items-start gap-3.5">
-                              <SafeImage
-                                src={pro.photoUrl}
-                                alt={pro.displayName}
-                                className="h-14 w-14 rounded-xl object-cover shrink-0 border border-[var(--line)]"
-                              />
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center justify-between gap-2">
-                                  <h3 className="truncate font-display text-base font-bold text-[var(--ink)]">{pro.displayName}</h3>
-                                  <span className="font-mono-data text-sm font-semibold text-[var(--ink)]">₹{pro.visitCharge}</span>
+                  {matchingProsMeta.length === 0 ? (
+                    <EmptyState
+                      title="No eligible professionals found yet"
+                      description="Active availability depends on verified professionals in your locality. Try another service category or adjust your location."
+                      actionLabel="Browse all categories"
+                      onAction={() => setTab('categories')}
+                    />
+                  ) : (
+                    <div className="grid gap-4 md:grid-cols-2">
+                      {matchingProsMeta.map(({ pro, meta }) => {
+                        const isSel = selectedProIds.includes(pro.uid);
+                        const dm = drivingMatrix[pro.uid];
+                        const distanceLabel =
+                          dm && typeof dm.distanceMeters === 'number'
+                            ? `${formatDistanceKm(dm.distanceMeters / 1000)} drive · ${formatDurationMinutes(dm.durationSeconds)}`
+                            : meta.aerialKm !== null
+                            ? `${formatDistanceKm(meta.aerialKm)} aerial`
+                            : null;
+                        return (
+                          <article
+                            key={pro.uid}
+                            className={`flex flex-col justify-between rounded-2xl border p-5 transition-colors bg-[var(--surface)] ${
+                              isSel ? 'border-[var(--brand)] ring-1 ring-[var(--brand)]' : 'border-[var(--line)]'
+                            }`}
+                          >
+                            <div>
+                              <div className="flex items-start gap-3.5">
+                                <SafeImage
+                                  src={pro.photoUrl}
+                                  alt={pro.displayName}
+                                  className="h-14 w-14 rounded-xl object-cover shrink-0 border border-[var(--line)]"
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <h3 className="truncate font-display text-base font-bold text-[var(--ink)]">{pro.displayName}</h3>
+                                    <span className="font-mono-data text-sm font-semibold text-[var(--ink)] tabular-nums shrink-0">₹{pro.visitCharge}</span>
+                                  </div>
+                                  <p className="text-xs text-[var(--muted)]">
+                                    {getCategoryName(pro.primaryCategory, lang)} · {pro.locality}
+                                  </p>
+                                  <div className="mt-1.5">
+                                    <StatusBadge
+                                      tone={pro.isDemo ? 'warning' : 'brand'}
+                                      label={`${pro.verificationStatus}${pro.isDemo ? ' (Sample)' : ''}`}
+                                      showIcon={!pro.isDemo}
+                                    />
+                                  </div>
                                 </div>
-                                <p className="text-xs text-[var(--muted)]">
-                                  {getCategoryName(pro.primaryCategory, lang)} · {pro.locality}
-                                </p>
-                                <p className="mt-1 text-xs font-medium text-[var(--brand)]">
-                                  {pro.verificationStatus}
-                                  {pro.isDemo ? ' (Sample)' : ''}
-                                </p>
                               </div>
+
+                              <div className="mt-4 flex flex-wrap gap-x-4 gap-y-1 text-xs text-[var(--muted)] font-mono-data tabular-nums">
+                                <span>{pro.yearsExperience} yrs exp</span>
+                                <span>{pro.completedJobs} jobs</span>
+                                <span>{pro.confirmedResolutions} resolved</span>
+                                <span>{pro.rating}/5 feedback</span>
+                                {distanceLabel ? (
+                                  <span className={dm ? 'text-[var(--brand)] font-semibold' : ''}>{distanceLabel}</span>
+                                ) : (
+                                  <span>~{pro.expectedArrivalMin} min est.</span>
+                                )}
+                                {!meta.withinRadius && effectiveCustomerCoords && (
+                                  <span className="text-[var(--amber-ink)]">Outside radius</span>
+                                )}
+                              </div>
+
+                              <p className="mt-3 text-xs leading-relaxed text-[var(--muted)]">
+                                Skills: {pro.skills.slice(0, 3).join(', ')}
+                              </p>
                             </div>
 
-                            <div className="mt-4 flex flex-wrap gap-x-4 gap-y-1 text-xs text-[var(--muted)] font-mono-data">
-                              <span>{pro.yearsExperience} yrs exp</span>
-                              <span>{pro.completedJobs} jobs</span>
-                              <span>{pro.confirmedResolutions} resolved</span>
-                              <span>{pro.rating}/5 feedback</span>
-                              {distanceLabel ? (
-                                <span className={dm ? 'text-[var(--brand)] font-semibold' : ''}>{distanceLabel}</span>
-                              ) : (
-                                <span>~{pro.expectedArrivalMin} min est.</span>
-                              )}
-                              {!meta.withinRadius && effectiveCustomerCoords && (
-                                <span className="text-[var(--amber-ink)]">Outside radius</span>
-                              )}
-                            </div>
-
-                            <p className="mt-3 text-xs leading-relaxed text-[var(--muted)]">
-                              Skills: {pro.skills.slice(0, 3).join(', ')}
-                            </p>
-                          </div>
-
-                          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[var(--line)] pt-3">
-                            <button
-                              type="button"
-                              onClick={() => toggleSelectPro(pro.uid)}
-                              className={`flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl text-xs font-semibold cursor-pointer ${
-                                isSel
-                                  ? 'bg-[var(--brand)] text-[var(--brand-ink)]'
-                                  : 'border border-[var(--brand)] text-[var(--brand)] hover:bg-[var(--surface-subtle)]'
-                              }`}
-                            >
-                              {isSel && <CheckCircle2 className="h-3.5 w-3.5" />}
-                              <span>{isSel ? 'Selected' : 'Select'}</span>
-                            </button>
-                            {effectiveCustomerCoords && (
-                              <button
-                                type="button"
-                                onClick={() => handlePreviewRouteToPro(pro)}
-                                className="min-h-[40px] rounded-xl border border-[var(--line)] px-3 text-xs font-medium text-[var(--ink)] hover:border-[var(--brand)] cursor-pointer"
+                            <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[var(--line)] pt-3">
+                              <Button
+                                variant={isSel ? 'primary' : 'outline'}
+                                size="sm"
+                                aria-pressed={isSel}
+                                onClick={() => toggleSelectPro(pro.uid)}
+                                className="flex-1"
                               >
-                                Route
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => setDetailPro(pro)}
-                              className="min-h-[40px] rounded-xl border border-[var(--line)] px-3.5 text-xs font-medium text-[var(--ink)] hover:border-[var(--brand)] cursor-pointer"
-                            >
-                              View profile
-                            </button>
-                          </div>
-                        </article>
-                      );
-                    })}
-                  </div>
+                                {isSel && <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
+                                <span>{isSel ? 'Selected' : 'Select'}</span>
+                              </Button>
+                              {effectiveCustomerCoords && (
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  onClick={() => handlePreviewRouteToPro(pro)}
+                                >
+                                  Route
+                                </Button>
+                              )}
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => setDetailPro(pro)}
+                              >
+                                View profile
+                              </Button>
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  )}
 
                   {dispatchError && (
-                    <p className="rounded-xl bg-[var(--amber-soft)] px-4 py-2.5 text-xs font-medium text-[var(--amber-ink)]">
-                      {dispatchError}
-                    </p>
+                    <ErrorState
+                      compact
+                      message={dispatchError}
+                      onDismiss={() => setDispatchError('')}
+                    />
                   )}
 
                   {selectedProIds.length > 0 && (() => {
@@ -966,7 +1029,7 @@ export const UserDashboard: React.FC = () => {
                     return (
                     <div className="space-y-4">
                       {livePickerNote && !isSandboxMode && (
-                        <p className="rounded-xl bg-[var(--amber-soft)] px-4 py-2 text-xs text-[var(--amber-ink)]">
+                        <p role="status" className="rounded-xl bg-[var(--amber-soft)] px-4 py-2.5 text-xs text-[var(--amber-ink)]">
                           {livePickerNote}
                         </p>
                       )}
@@ -975,31 +1038,42 @@ export const UserDashboard: React.FC = () => {
                           Showing availability preview for {previewPro?.displayName || 'first selected professional'}. Each invited professional confirms slot availability when accepting.
                         </p>
                       )}
-                      <SlotPickerCard
-                        title="Choose preferred 1-hour appointment slot"
-                        subtitle="Professionals can accept this slot or propose an alternate 1-hour window before final confirmation."
-                        timezone={previewSchedule?.timezone || DEFAULT_APP_TIMEZONE}
-                        selectedDate={preferredDate}
-                        selectedStartTime={preferredStartTime}
-                        availabilitySchedule={previewSchedule}
-                        availabilityStatus={previewPro?.availability || 'AVAILABLE'}
-                        existingLocks={previewLocks}
-                        onChangeDate={setPreferredDate}
-                        onChangeStartTime={setPreferredStartTime}
-                        onSelectValidSlot={setPreferredSlot}
-                      />
+                      {!isSandboxMode && livePickerLoading && !previewSchedule ? (
+                        <SkeletonCard lines={4} />
+                      ) : (
+                        <>
+                          {!isSandboxMode && livePickerLoading && (
+                            <p role="status" className="text-xs text-[var(--muted)]">
+                              Refreshing live availability for {preferredDate}...
+                            </p>
+                          )}
+                          <SlotPickerCard
+                            title="Choose preferred 1-hour appointment slot"
+                            subtitle="Professionals can accept this slot or propose an alternate 1-hour window before final confirmation."
+                            timezone={previewSchedule?.timezone || DEFAULT_APP_TIMEZONE}
+                            selectedDate={preferredDate}
+                            selectedStartTime={preferredStartTime}
+                            availabilitySchedule={previewSchedule}
+                            availabilityStatus={previewPro?.availability || 'AVAILABLE'}
+                            existingLocks={previewLocks}
+                            onChangeDate={setPreferredDate}
+                            onChangeStartTime={setPreferredStartTime}
+                            onSelectValidSlot={setPreferredSlot}
+                          />
+                        </>
+                      )}
                       <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--brand)] bg-[var(--surface)] p-4">
-                        <p className="text-sm font-medium text-[var(--ink)]">
+                        <p className="text-sm font-medium text-[var(--ink)] tabular-nums">
                           {selectedProIds.length}/{MAX_DISPATCH_PROS} professional(s) selected. First eligible acceptance enters slot &amp; agreement negotiation.
                         </p>
-                        <button
-                          type="button"
-                          disabled={dispatching}
+                        <Button
+                          variant="primary"
+                          size="lg"
+                          loading={dispatching}
                           onClick={handleDispatchSelected}
-                          className="min-h-[46px] rounded-xl bg-[var(--brand)] px-6 text-sm font-semibold text-[var(--brand-ink)] hover:bg-[var(--brand-hover)] disabled:opacity-60 cursor-pointer"
                         >
                           {dispatching ? 'Dispatching...' : tr(lang, 'sendRequest')}
-                        </button>
+                        </Button>
                       </div>
                     </div>
                     );
@@ -1007,7 +1081,8 @@ export const UserDashboard: React.FC = () => {
                 </section>
               )}
             </div>
-          )}
+            );
+          })()}
 
           {/* CATEGORIES TAB (ALL 4 PHASES) */}
           {tab === 'categories' && (
@@ -1026,25 +1101,29 @@ export const UserDashboard: React.FC = () => {
                   </div>
                   <div className="grid gap-4 sm:grid-cols-2">
                     {SERVICE_CATEGORIES.filter((c) => c.phase === phase).map((cat) => (
-                      <div key={cat.id} className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5">
-                        <div className="flex items-start justify-between gap-2">
+                      <Card key={cat.id} variant="default" padding="md">
+                        <div className="flex items-start justify-between gap-3">
                           <h3 className="font-display text-base font-bold text-[var(--ink)]">{getCategoryName(cat.id, lang)}</h3>
-                          <span className="text-[11px] text-[var(--muted)]">{cat.pilotActive ? 'Pilot active' : 'Expanding'}</span>
+                          <StatusBadge
+                            tone={cat.pilotActive ? 'brand' : 'neutral'}
+                            label={cat.pilotActive ? 'Pilot active' : 'Expanding'}
+                            showIcon={false}
+                          />
                         </div>
-                        <p className="mt-1 text-xs text-[var(--muted)]">{cat.shortDesc}</p>
-                        <div className="mt-3 flex flex-wrap gap-1.5">
+                        <p className="mt-1.5 text-xs leading-relaxed text-[var(--muted)]">{cat.shortDesc}</p>
+                        <div className="mt-4 flex flex-wrap gap-2">
                           {cat.subcategories.slice(0, 5).map((sub) => (
                             <button
                               key={sub}
                               type="button"
                               onClick={() => handlePickCategoryDirect(cat.id, sub)}
-                              className="rounded-lg border border-[var(--line)] bg-[var(--bg)] px-2.5 py-1 text-xs text-[var(--ink)] hover:border-[var(--brand)] cursor-pointer"
+                              className="min-h-[40px] rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 text-xs font-medium text-[var(--ink)] hover:border-[var(--brand)] transition-colors cursor-pointer"
                             >
                               {sub}
                             </button>
                           ))}
                         </div>
-                      </div>
+                      </Card>
                     ))}
                   </div>
                 </section>
