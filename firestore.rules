@@ -808,10 +808,8 @@ service cloud.firestore {
 
     match /serviceRequests/{requestId} {
       allow get: if isSignedIn() && (
-        existing().userId == request.auth.uid ||
-        existing().assignedProId == request.auth.uid ||
-        (request.auth.uid in existing().invitedProIds) ||
-        isAdmin()
+        resource.data.userId == request.auth.uid ||
+        resource.data.assignedProId == request.auth.uid
       );
       allow list: if isSignedIn() && (
         existing().userId == request.auth.uid ||
