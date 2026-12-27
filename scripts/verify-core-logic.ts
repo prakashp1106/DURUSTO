@@ -254,5 +254,9 @@ assert.equal(rulesText.includes("request.auth.token.get('email_verified', false)
 assert.equal(rulesText.includes("request.auth.token.get('email', '') is string"), true, 'firestore.rules must safely guard missing/non-string email');
 assert.equal(rulesText.includes("request.auth.token.get('admin', false) == true"), true, 'firestore.rules must safely default missing admin claim');
 assert.equal(/request\.auth\.token\.(email_verified|email|admin)\b/.test(rulesText), false, 'firestore.rules must not directly read potentially missing auth token fields');
+const authContextText = fs.readFileSync('./src/context/DurustoContext.tsx', 'utf8');
+assert.equal(authContextText.includes('authHydrationGenerationRef'), true, 'auth hydration must guard against stale account results');
+assert.equal(authContextText.includes('auth.currentUser?.uid !== user.uid'), true, 'ID-token callback must ignore results for a previous account');
+assert.equal(authContextText.includes("prev?.role === 'ADMIN' ? { ...prev, role: 'USER' } : prev"), true, 'revoked admin must be downgraded in hydrated profile state');
 
 console.log('ALL CORE LOGIC & RULES-PARITY CHECKS PASSED (27 states, rules parity, admin auth consistency, privacy gate, race guard, agreement versioning, Phase 1.2 & M1/M2 rule invariants, 4 phases/16 categories/14 languages).');
