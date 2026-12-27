@@ -10,6 +10,7 @@
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { ADMIN_EMAIL, isAuthorizedAdminTokenClaims } from '../src/lib/adminAuth';
 import {
   ALLOWED_TRANSITIONS,
   BOOKING_STATUS_ORDER,
@@ -231,4 +232,27 @@ assert.equal(
   'server/scheduling.ts must validate idempotency key format'
 );
 
-console.log('ALL CORE LOGIC & RULES-PARITY CHECKS PASSED (27 states, rules parity, privacy gate, race guard, agreement versioning, Phase 1.2 & M1/M2 rule invariants, 4 phases/16 categories/14 languages).');
+// Shared admin authorization consistency tests (client, server & firestore.rules parity)
+assert.equal(isAuthorizedAdminTokenClaims({ email: ADMIN_EMAIL, email_verified: true }), true, 'verified owner email must be admin');
+assert.equal(isAuthorizedAdminTokenClaims({ email: 'RinaPathak470@GMAIL.COM', email_verified: true }), true, 'verified owner email check must be case-insensitive');
+assert.equal(isAuthorizedAdminTokenClaims({ email: ADMIN_EMAIL, email_verified: false }), false, 'unverified owner email must NOT be admin');
+assert.equal(isAuthorizedAdminTokenClaims({ email: 'claim-admin@example.com', email_verified: false, admin: true }), true, 'server-issued admin custom claim must be admin');
+assert.equal(isAuthorizedAdminTokenClaims({ admin: true }), true, 'custom-claim-only token missing email/email_verified must still be admin');
+assert.equal(isAuthorizedAdminTokenClaims({ email: 'user@example.com', email_verified: true }), false, 'normal verified user must NOT be admin');
+assert.equal(isAuthorizedAdminTokenClaims({}), false, 'missing token fields must fail closed');
+assert.equal(isAuthorizedAdminTokenClaims(null), false, 'null claims must fail closed');
+assert.equal(isAuthorizedAdminTokenClaims({ email: 'user@example.com', email_verified: true, admin: false }), false, 'admin: false must NOT be admin');
+assert.equal(isAuthorizedAdminTokenClaims({ email: 'user@example.com', email_verified: true, admin: 'true' }), false, 'string admin claim must NOT be admin');
+assert.equal(isAuthorizedAdminTokenClaims({ email: ADMIN_EMAIL, email_verified: 'true' }), false, 'string email_verified claim must NOT be admin');
+
+const serverAuthText = fs.readFileSync('./server/auth.ts', 'utf8');
+const firestoreServiceText = fs.readFileSync('./src/lib/firestoreService.ts', 'utf8');
+assert.equal(serverAuthText.includes('isAuthorizedAdminTokenClaims(decoded)'), true, 'server/auth.ts must use shared isAuthorizedAdminTokenClaims');
+assert.equal(firestoreServiceText.includes('isAuthorizedAdminTokenClaims(tokenResult?.claims)'), true, 'firestoreService.ts must use shared isAuthorizedAdminTokenClaims');
+assert.equal(firestoreServiceText.includes("doc(db, 'admins',"), false, 'client checkAdminAuthorization must NOT trust /admins/{uid} docs');
+assert.equal(rulesText.includes("request.auth.token.get('email_verified', false) == true"), true, 'firestore.rules must safely default missing email_verified');
+assert.equal(rulesText.includes("request.auth.token.get('email', '') is string"), true, 'firestore.rules must safely guard missing/non-string email');
+assert.equal(rulesText.includes("request.auth.token.get('admin', false) == true"), true, 'firestore.rules must safely default missing admin claim');
+assert.equal(/request\.auth\.token\.(email_verified|email|admin)\b/.test(rulesText), false, 'firestore.rules must not directly read potentially missing auth token fields');
+
+console.log('ALL CORE LOGIC & RULES-PARITY CHECKS PASSED (27 states, rules parity, admin auth consistency, privacy gate, race guard, agreement versioning, Phase 1.2 & M1/M2 rule invariants, 4 phases/16 categories/14 languages).');

@@ -193,7 +193,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBac
                 {role === 'SERVICE_PROFESSIONAL'
                   ? 'New applicants are held in Verification Pending and cannot receive service requests until eligibility is reviewed.'
                   : role === 'ADMIN'
-                    ? `Privileged access is restricted to verified admin email (${ADMIN_EMAIL}) in live mode.`
+                    ? `Privileged access is restricted to verified admin email (${ADMIN_EMAIL}) or accounts with a server-issued admin claim in live mode.`
                     : 'Simple customer verification—no unnecessary sensitive ID documents required.'}
               </p>
             </div>

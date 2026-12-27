@@ -89,7 +89,7 @@ jobs:
       - name: Run Phase 2 Milestone 1 Scheduling, DST, Proposal Integrity & Lock Lifecycle suite
         run: npm run test:scheduling
 
-      - name: Run Firestore Emulator security, concurrency, agreement & Milestone 1 remediation tests (PASS [1]-[19])
+      - name: Run Firestore Emulator security, concurrency, agreement & Milestone 1/2 remediation tests (PASS [1]-[23])
         run: npx --yes firebase-tools@16.0.1 emulators:exec --only firestore --project durusto-rules-test "npx tsx firestore.rules.test.ts"
 
       - name: Dump Firestore Emulator diagnostics on failure

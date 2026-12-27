@@ -19,11 +19,12 @@ import { getApp, getApps, initializeApp, type App } from 'firebase-admin/app';
 import { getAppCheck } from 'firebase-admin/app-check';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { logSecurityEvent } from './security';
+import { ADMIN_EMAIL, isAuthorizedAdminTokenClaims } from '../src/lib/adminAuth';
+
+export { ADMIN_EMAIL };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-
-export const ADMIN_EMAIL = 'rinapathak470@gmail.com';
 
 export interface VerifiedAuthContext {
   uid: string;
@@ -242,8 +243,7 @@ export async function verifyFirebaseIdToken(
     }
     const email = typeof decoded.email === 'string' ? decoded.email.toLowerCase() : null;
     const emailVerified = decoded.email_verified === true;
-    const isAdmin =
-      (emailVerified && email === ADMIN_EMAIL.toLowerCase()) || decoded.admin === true;
+    const isAdmin = isAuthorizedAdminTokenClaims(decoded);
 
     liveTokenVerifiedCount += 1;
     req.auth = {

@@ -140,6 +140,10 @@ async function main() {
         id: 'msg_1', senderId: 'user_a', senderName: 'User A', senderRole: 'USER',
         body: 'Private message', createdAt: new Date(),
       });
+      // Seed an /admins/{uid} record for a non-admin account to prove rules do NOT trust it
+      await setDoc(doc(db, 'admins', 'spoof_admin_doc_uid'), {
+        uid: 'spoof_admin_doc_uid', role: 'ADMIN', createdAt: new Date(),
+      });
     });
 
     const userA = testEnv.authenticatedContext('user_a', { email: 'a@example.com', email_verified: true }).firestore();
@@ -148,17 +152,54 @@ async function main() {
     const pro2 = testEnv.authenticatedContext('pro_2', { email: 'p2@example.com', email_verified: true }).firestore();
     const proUnv = testEnv.authenticatedContext('pro_unverified', { email: 'p3@example.com', email_verified: true }).firestore();
     const admin = testEnv.authenticatedContext('admin_uid', { email: ADMIN_EMAIL, email_verified: true }).firestore();
+    const adminMixedCase = testEnv.authenticatedContext('admin_mixed_uid', { email: 'RinaPathak470@GMAIL.COM', email_verified: true }).firestore();
+    const adminUnverified = testEnv.authenticatedContext('admin_unverified_uid', { email: ADMIN_EMAIL, email_verified: false }).firestore();
     const adminClaim = testEnv.authenticatedContext('admin_claim_uid', {
       admin: true, email: 'claim-admin@example.com', email_verified: false,
     }).firestore();
+    const adminClaimOnly = testEnv.authenticatedContext('admin_claim_only_uid', {
+      admin: true,
+    }).firestore();
+    const missingFieldsUser = testEnv.authenticatedContext('missing_fields_uid', {}).firestore();
+    const falseAdminClaimUser = testEnv.authenticatedContext('false_admin_uid', {
+      email: 'false-admin@example.com', email_verified: true, admin: false,
+    }).firestore();
+    const stringAdminClaimUser = testEnv.authenticatedContext('string_admin_uid', {
+      email: 'str-admin@example.com', email_verified: true, admin: 'true' as unknown as boolean,
+    }).firestore();
+    const spoofAdminDocUser = testEnv.authenticatedContext('spoof_admin_doc_uid', {
+      email: 'spoof@example.com', email_verified: true,
+    }).firestore();
 
-    // 1. User-to-user & private info isolation
+    // 1. User-to-user isolation & admin auth matrix (verified owner email, custom claim, missing fields, denied cases)
     await assertFails(getDoc(doc(userB, 'users', 'user_a')));
     await assertFails(getDoc(doc(userB, 'users', 'user_a', 'private', 'info')));
     await assertSucceeds(getDoc(doc(userA, 'users', 'user_a', 'private', 'info')));
+
+    // Owner-email admin (exact and mixed-case)
+    await assertSucceeds(getDoc(doc(admin, 'users', 'user_a')));
+    await assertSucceeds(getDoc(doc(admin, 'admins', 'spoof_admin_doc_uid')));
+    await assertSucceeds(getDoc(doc(adminMixedCase, 'users', 'user_a')));
+    await assertSucceeds(getDoc(doc(adminMixedCase, 'admins', 'spoof_admin_doc_uid')));
+
+    // Custom-claim-only admin (with unverified email AND with email/email_verified omitted)
     await assertSucceeds(getDoc(doc(adminClaim, 'users', 'user_a')));
     await assertSucceeds(getDoc(doc(adminClaim, 'professionals', 'pro_1', 'private', 'verification')));
-    console.log('PASS [1] User-to-user isolation & server-issued admin custom-claim access');
+    await assertSucceeds(getDoc(doc(adminClaimOnly, 'users', 'user_a')));
+    await assertSucceeds(getDoc(doc(adminClaimOnly, 'professionals', 'pro_1', 'private', 'verification')));
+
+    // Denied cases MUST return genuine permission-denied (never rules evaluation errors)
+    await assertFails(getDoc(doc(adminUnverified, 'users', 'user_a')), 'unverified owner email denied');
+    await assertFails(getDoc(doc(adminUnverified, 'admins', 'spoof_admin_doc_uid')), 'unverified owner email /admins get denied');
+    await assertFails(getDoc(doc(missingFieldsUser, 'users', 'user_a')), 'missing token fields admin check denied cleanly');
+    await assertFails(setDoc(doc(missingFieldsUser, 'users', 'missing_fields_uid', 'private', 'info'), {
+      uid: 'missing_fields_uid', email: '', updatedAt: serverTimestamp(),
+    }), 'missing email_verified private/info create denied cleanly');
+    await assertFails(getDoc(doc(falseAdminClaimUser, 'users', 'user_a')), 'admin:false claim denied');
+    await assertFails(getDoc(doc(stringAdminClaimUser, 'users', 'user_a')), 'admin:"true" string claim denied');
+    await assertFails(getDoc(doc(spoofAdminDocUser, 'users', 'user_a')), 'spoofed /admins/{uid} doc does not grant admin access');
+    await assertSucceeds(getDoc(doc(spoofAdminDocUser, 'admins', 'spoof_admin_doc_uid')));
+    console.log('PASS [1] User-to-user isolation, owner-email/custom-claim admin parity & missing-field safe denials');
 
     // 2. Pro-to-pro verification document isolation + spoof protection
     await assertFails(getDoc(doc(pro2, 'professionals', 'pro_1', 'private', 'verification')));

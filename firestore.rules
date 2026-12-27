@@ -12,7 +12,7 @@ service cloud.firestore {
     }
 
     function isEmailVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn() && request.auth.token.get('email_verified', false) == true;
     }
 
     function isValidId(id) {
@@ -33,11 +33,17 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
-    // Match server/auth.ts: verified owner email OR server-issued admin custom claim.
-    // Never trust a client-writable admins/{uid} document for privilege elevation.
+    function isOwnerAdminEmail() {
+      return isEmailVerified()
+        && request.auth.token.get('email', '') is string
+        && request.auth.token.get('email', '').lower() == 'rinapathak470@gmail.com';
+    }
+
+    // Match server/auth.ts and client checkAdminAuthorization():
+    // verified owner email OR server-issued admin custom claim (`admin: true`).
+    // Never trust a client-writable /admins/{uid} document for privilege elevation.
     function isAdmin() {
-      return (isEmailVerified()
-          && request.auth.token.email == 'rinapathak470@gmail.com')
+      return isOwnerAdminEmail()
         || (isSignedIn() && request.auth.token.get('admin', false) == true);
     }
 
@@ -678,8 +684,10 @@ service cloud.firestore {
 
     // ---- Collection Rules ----
     match /admins/{uid} {
-      // isAdmin() checks this document with exists(); calling it here recurses.
-      allow get: if isValidId(uid) && (isOwner(uid) || (isEmailVerified() && request.auth.token.email == 'rinapathak470@gmail.com'));
+      // Restricted to the document owner or the verified owner-admin email.
+      // Note: isAdmin() evaluates verified owner email and the server-issued `admin`
+      // custom claim only; it does not read or trust /admins/{uid} for authorization.
+      allow get: if isValidId(uid) && (isOwner(uid) || isOwnerAdminEmail());
       allow list: if isAdmin();
       allow create, update, delete: if false;
     }
@@ -708,7 +716,7 @@ service cloud.firestore {
       match /private/info {
         allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
         // `uid` is already a single Firestore path segment; avoid re-validating it here.
-        allow create: if request.auth != null && request.auth.token.email_verified == true && isOwner(uid)
+        allow create: if isEmailVerified() && isOwner(uid)
           && isValidUserPrivateInfo(incoming(), uid)
           && isServerTimestamp(incoming().updatedAt);
         allow update: if isValidId(uid) && isEmailVerified() && isValidUserPrivateInfo(incoming(), uid)

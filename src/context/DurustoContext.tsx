@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut as fbSignOut, type User as FirebaseUser } from 'firebase/auth';
+import { onAuthStateChanged, onIdTokenChanged, signInWithPopup, signOut as fbSignOut, type User as FirebaseUser } from 'firebase/auth';
 import { auth, googleProvider, testFirestoreConnection } from '../lib/firebase';
 import { canRevealExactAddress, canTransition } from '../lib/bookingStateMachine';
 import {
@@ -15,6 +15,7 @@ import {
   adminUpdateProVerificationFs,
   appendAuditLogFs,
   cancelScheduledBookingApi,
+  checkAdminAuthorization,
   clearClientSchedulingIdempotencyKeys,
   closeCompetingInvitationsFs,
   confirmAgreementTx,
@@ -586,6 +587,23 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return unsub;
   }, [lang, reportDbError]);
 
+  // Keep client admin authorization synchronized when Firebase ID tokens refresh or custom claims change
+  useEffect(() => {
+    const unsub = onIdTokenChanged(auth, async (user) => {
+      if (!user) {
+        setIsAuthorizedAdmin(false);
+        return;
+      }
+      if (signingInRef.current) return;
+      const nextIsAdmin = await checkAdminAuthorization(user);
+      setIsAuthorizedAdmin(nextIsAdmin);
+      if (!nextIsAdmin) {
+        setActiveRole((prev) => (prev === 'ADMIN' ? 'USER' : prev));
+      }
+    });
+    return unsub;
+  }, []);
+
   // Scoped Firestore real-time listeners when authenticated in live mode
   useEffect(() => {
     if (!isLive || !firebaseUser || !activeRole) return;
@@ -756,7 +774,9 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     try {
       const result = await signInWithPopup(auth, googleProvider);
       const user = result.user;
-      const session = await ensureAndHydrateAccount(user, intendedRole, lang);
+      const session = await ensureAndHydrateAccount(user, intendedRole, lang, {
+        forceTokenRefresh: intendedRole === 'ADMIN',
+      });
 
       setFirebaseUser(user);
       setIsAuthorizedAdmin(session.isAuthorizedAdmin);
