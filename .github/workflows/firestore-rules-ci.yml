@@ -91,3 +91,8 @@ jobs:
 
       - name: Run Firestore Emulator security, concurrency, agreement & Milestone 1 remediation tests (PASS [1]-[19])
         run: npx --yes firebase-tools@15 emulators:exec --only firestore --project durusto-rules-test "npx tsx firestore.rules.test.ts"
+
+      - name: Dump Firestore Emulator diagnostics on failure
+        if: failure()
+        run: |
+          if [ -f firestore-debug.log ]; then cat firestore-debug.log; else echo "firestore-debug.log not found"; fi
