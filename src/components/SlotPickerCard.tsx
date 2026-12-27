@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useId, useMemo } from 'react';
 import { Calendar, Clock, AlertCircle, CheckCircle2 } from 'lucide-react';
 import {
   addDaysToDateString,
@@ -49,6 +49,8 @@ export const SlotPickerCard: React.FC<SlotPickerCardProps> = ({
   onSelectValidSlot,
   disabled = false,
 }) => {
+  const dateInputId = useId();
+  const noteInputId = useId();
   const minDate = useMemo(() => getLocalDateString(new Date(), timezone), [timezone]);
   const maxDate = useMemo(() => addDaysToDateString(minDate, MAX_ADVANCE_DAYS), [minDate]);
   const activeDate = selectedDate || getDefaultAppointmentDate(new Date(), timezone);
@@ -142,28 +144,31 @@ export const SlotPickerCard: React.FC<SlotPickerCardProps> = ({
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div>
-          <label className="block text-[11px] font-medium text-[var(--muted)] mb-1">Appointment Date</label>
+          <label htmlFor={dateInputId} className="block text-[11px] font-medium text-[var(--muted)] mb-1">
+            Appointment Date
+          </label>
           <input
+            id={dateInputId}
             type="date"
             value={activeDate}
             min={minDate}
             max={maxDate}
             disabled={disabled}
             onChange={(e) => handleDateChange(e.target.value)}
-            className="w-full rounded-lg border border-[var(--line)] bg-[var(--surface-subtle)] px-3 py-2 text-sm text-[var(--ink)] disabled:opacity-60"
+            className="min-h-[40px] w-full rounded-lg border border-[var(--line)] bg-[var(--surface-subtle)] px-3 py-2 text-sm text-[var(--ink)] disabled:opacity-60"
           />
         </div>
         <div className="flex items-end">
           {activeSlotInfo?.selectable && activeSlotInfo.slot ? (
-            <div className="w-full rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200 flex items-center gap-1.5">
-              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            <div className="w-full min-h-[40px] rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200 flex items-center gap-1.5">
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span className="truncate font-medium">
                 {activeDate} · {activeSlotInfo.label}
               </span>
             </div>
           ) : (
-            <div className="w-full rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-1.5">
-              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            <div className="w-full min-h-[40px] rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-1.5">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>{isBlockedDay ? 'Provider blocked this date' : 'Choose an available 1-hour slot'}</span>
             </div>
           )}
@@ -172,23 +177,24 @@ export const SlotPickerCard: React.FC<SlotPickerCardProps> = ({
 
       <div>
         <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--muted)] mb-1.5">
-          <Clock className="w-3.5 h-3.5" />
+          <Clock className="w-3.5 h-3.5" aria-hidden="true" />
           <span>1-hour slots (6:00 AM – 9:00 PM)</span>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-1.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-1.5" role="group" aria-label="1-hour appointment slots">
           {slotStatuses.map((slotDef) => {
             const isSelected = selectedStartTime === slotDef.startTime && slotDef.selectable;
             return (
               <button
                 key={slotDef.startTime}
                 type="button"
+                aria-pressed={isSelected}
                 disabled={disabled || !slotDef.selectable}
                 onClick={() => handlePick(slotDef)}
-                className={`px-2 py-2 rounded-lg border text-left transition text-[11px] leading-tight ${
+                className={`min-h-[40px] px-2 py-2 rounded-lg border text-left transition text-[11px] leading-tight cursor-pointer ${
                   isSelected
-                    ? 'border-teal-600 bg-teal-600 text-white font-semibold shadow-sm'
+                    ? 'border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-ink)] font-semibold'
                     : slotDef.selectable
-                      ? 'border-[var(--line)] bg-[var(--surface-subtle)] text-[var(--ink)] hover:border-teal-500'
+                      ? 'border-[var(--line)] bg-[var(--surface-subtle)] text-[var(--ink)] hover:border-[var(--brand)]'
                       : 'border-[var(--line)] bg-[var(--surface-subtle)]/40 text-[var(--muted)] opacity-55 cursor-not-allowed'
                 }`}
               >
@@ -202,15 +208,18 @@ export const SlotPickerCard: React.FC<SlotPickerCardProps> = ({
 
       {showNoteInput && onChangeNote && (
         <div>
-          <label className="block text-[11px] font-medium text-[var(--muted)] mb-1">Optional scheduling note</label>
+          <label htmlFor={noteInputId} className="block text-[11px] font-medium text-[var(--muted)] mb-1">
+            Optional scheduling note
+          </label>
           <input
+            id={noteInputId}
             type="text"
             maxLength={300}
             disabled={disabled}
             value={note}
             onChange={(e) => onChangeNote(e.target.value)}
             placeholder="e.g., Gate entry easier between 10–11 AM"
-            className="w-full rounded-lg border border-[var(--line)] bg-[var(--surface-subtle)] px-3 py-2 text-xs text-[var(--ink)]"
+            className="min-h-[40px] w-full rounded-lg border border-[var(--line)] bg-[var(--surface-subtle)] px-3 py-2 text-xs text-[var(--ink)]"
           />
         </div>
       )}

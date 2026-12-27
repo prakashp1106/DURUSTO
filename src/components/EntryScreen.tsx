@@ -106,7 +106,7 @@ export const EntryScreen: React.FC<EntryScreenProps> = ({ onSelectRole }) => {
             <button
               type="button"
               onClick={() => onSelectRole('ADMIN', 'login')}
-              className="hover:text-[var(--ink)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex min-h-[40px] items-center hover:text-[var(--ink)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               Admin
             </button>

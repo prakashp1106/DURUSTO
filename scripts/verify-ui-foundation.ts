@@ -423,10 +423,21 @@ function testMission032PolishContracts(): void {
   assert.equal(entrySrc.includes('className="mt-6 bg-[var(--surface)]"'), false, 'EntryScreen Pro button must not carry dead bg-[var(--surface)] override on variant="outline"');
   assert.ok(udSrc.includes('livePickerLoading && !previewSchedule'), 'UserDashboard must keep SlotPickerCard mounted when refreshing dates');
 
+  // Regression guards from Browser QA (HeadlessChrome/155.0.8059.12)
+  const slotSrc = readSource('src/components/SlotPickerCard.tsx');
+  assert.ok(slotSrc.includes('htmlFor={dateInputId}') && slotSrc.includes('id={dateInputId}'), 'SlotPickerCard date input must have linked label');
+  assert.ok(slotSrc.includes('htmlFor={noteInputId}') && slotSrc.includes('id={noteInputId}'), 'SlotPickerCard note input must have linked label');
+  assert.ok(slotSrc.includes('aria-pressed={isSelected}'), 'SlotPickerCard slot buttons must set aria-pressed');
+  assert.ok(slotSrc.includes('bg-[var(--brand)] text-[var(--brand-ink)]'), 'SlotPickerCard selected slot must use WCAG AA semantic brand tokens');
+  assert.equal(slotSrc.includes('bg-teal-600 text-white'), false, 'SlotPickerCard must not use low-contrast bg-teal-600 text-white (3.67:1)');
+  assert.ok(slotSrc.includes('min-h-[40px]'), 'SlotPickerCard controls must meet 40px touch floor');
+  assert.ok(entrySrc.includes('inline-flex min-h-[40px] items-center hover:text-[var(--ink)]'), 'EntryScreen Admin header button must meet 40px touch floor');
+  assert.equal(udSrc.includes('min-h-[38px]'), false, 'UserDashboard sidebar footer buttons must meet 40px touch floor');
+
   // Anti-regression: zero static pill badge borders introduced on StatusBadge usage
   assert.equal(udSrc.includes('rounded-full border px-2 py-0.5'), false, 'Avoid static pill badge chrome in UserDashboard');
 
-  console.log('PASS [UI-5] M3.2 onboarding, AuthPortal live/sandbox separation, field errors, Discovery EmptyState/SkeletonCard, cascade fixes & >=40px touch floors');
+  console.log('PASS [UI-5] M3.2 onboarding, AuthPortal live/sandbox separation, field errors, Discovery EmptyState/SkeletonCard, cascade/QA fixes & >=40px touch floors');
 }
 
 testRoutingAndAuthRedirects();

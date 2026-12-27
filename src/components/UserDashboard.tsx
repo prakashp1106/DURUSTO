@@ -572,7 +572,7 @@ export const UserDashboard: React.FC = () => {
             <button
               type="button"
               onClick={toggleDark}
-              className="flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[var(--line)] text-xs text-[var(--ink)] cursor-pointer"
+              className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[var(--line)] text-xs text-[var(--ink)] cursor-pointer"
               aria-label="Toggle theme"
             >
               {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
@@ -581,7 +581,7 @@ export const UserDashboard: React.FC = () => {
             <button
               type="button"
               onClick={signOut}
-              className="flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[var(--line)] text-xs text-[var(--danger)] cursor-pointer"
+              className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[var(--line)] text-xs text-[var(--danger)] cursor-pointer"
             >
               <LogOut className="h-3.5 w-3.5" />
               <span>{tr(lang, 'signOut')}</span>
