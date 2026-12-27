@@ -38,7 +38,7 @@ service cloud.firestore {
     function isAdmin() {
       return (isEmailVerified()
           && request.auth.token.email == 'rinapathak470@gmail.com')
-        || (isSignedIn() && request.auth.token.admin == true);
+        || (isSignedIn() && request.auth.token.get('admin', false) == true);
     }
 
     function isAdminVerified() {
