@@ -148,12 +148,17 @@ async function main() {
     const pro2 = testEnv.authenticatedContext('pro_2', { email: 'p2@example.com', email_verified: true }).firestore();
     const proUnv = testEnv.authenticatedContext('pro_unverified', { email: 'p3@example.com', email_verified: true }).firestore();
     const admin = testEnv.authenticatedContext('admin_uid', { email: ADMIN_EMAIL, email_verified: true }).firestore();
+    const adminClaim = testEnv.authenticatedContext('admin_claim_uid', {
+      admin: true, email: 'claim-admin@example.com', email_verified: false,
+    }).firestore();
 
     // 1. User-to-user & private info isolation
     await assertFails(getDoc(doc(userB, 'users', 'user_a')));
     await assertFails(getDoc(doc(userB, 'users', 'user_a', 'private', 'info')));
     await assertSucceeds(getDoc(doc(userA, 'users', 'user_a', 'private', 'info')));
-    console.log('PASS [1] User-to-user & private info isolation');
+    await assertSucceeds(getDoc(doc(adminClaim, 'users', 'user_a')));
+    await assertSucceeds(getDoc(doc(adminClaim, 'professionals', 'pro_1', 'private', 'verification')));
+    console.log('PASS [1] User-to-user isolation & server-issued admin custom-claim access');
 
     // 2. Pro-to-pro verification document isolation + spoof protection
     await assertFails(getDoc(doc(pro2, 'professionals', 'pro_1', 'private', 'verification')));
