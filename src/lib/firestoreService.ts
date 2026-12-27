@@ -17,7 +17,8 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import type { User as FirebaseUser } from 'firebase/auth';
-import { ADMIN_EMAIL, auth, db, handleFirestoreError, OperationType } from './firebase';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import { isAuthorizedAdminTokenClaims } from './adminAuth';
 import { authorizedFetch } from './apiClient';
 import { canTransition } from './bookingStateMachine';
 import {
@@ -71,15 +72,21 @@ export interface HydratedAccountSession {
 }
 
 /**
- * Checks whether the verified Firebase user is independently authorized as ADMIN
- * via either the verified bootstrap email or an existing /admins/{uid} document.
+ * Checks whether the signed-in Firebase user is authorized as ADMIN using verified
+ * Firebase ID token claims only:
+ * - Verified owner email (`email_verified === true && email === ADMIN_EMAIL`), OR
+ * - Server-issued `admin: true` custom claim.
+ *
+ * Never trusts client-writable `/admins/{uid}` Firestore documents as an independent
+ * admin authority. Pass `options.forceRefresh = true` when refreshing claims on demand.
  */
-export async function checkAdminAuthorization(fbUser: FirebaseUser): Promise<boolean> {
-  if (!fbUser.emailVerified) return false;
-  if (fbUser.email === ADMIN_EMAIL) return true;
+export async function checkAdminAuthorization(
+  fbUser: FirebaseUser,
+  options?: { forceRefresh?: boolean }
+): Promise<boolean> {
   try {
-    const snap = await getDoc(doc(db, 'admins', fbUser.uid));
-    return snap.exists();
+    const tokenResult = await fbUser.getIdTokenResult(Boolean(options?.forceRefresh));
+    return isAuthorizedAdminTokenClaims(tokenResult?.claims);
   } catch {
     return false;
   }
@@ -92,14 +99,15 @@ export async function checkAdminAuthorization(fbUser: FirebaseUser): Promise<boo
 export async function ensureAndHydrateAccount(
   fbUser: FirebaseUser,
   intendedRole: AccountRole | null,
-  preferredLang: string
+  preferredLang: string,
+  options?: { forceTokenRefresh?: boolean }
 ): Promise<HydratedAccountSession> {
   const userRef = doc(db, 'users', fbUser.uid);
   const privateRef = doc(db, 'users', fbUser.uid, 'private', 'info');
   const proRef = doc(db, 'professionals', fbUser.uid);
   const proPrivRef = doc(db, 'professionals', fbUser.uid, 'private', 'verification');
 
-  const isAdmin = await checkAdminAuthorization(fbUser);
+  const isAdmin = await checkAdminAuthorization(fbUser, { forceRefresh: options?.forceTokenRefresh });
 
   try {
     const userSnap = await getDoc(userRef);
@@ -168,7 +176,7 @@ export async function ensureAndHydrateAccount(
 
     batch.set(userRef, {
       uid: fbUser.uid,
-      role: finalRole === 'ADMIN' ? 'USER' : finalRole, // /users role stays USER unless /admins/{uid} exists
+      role: finalRole === 'ADMIN' ? 'USER' : finalRole, // /users role stays USER; ADMIN authority comes strictly from verified token claims
       displayName,
       preferredLanguage: preferredLang,
       photoUrl: fbUser.photoURL || '',
