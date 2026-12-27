@@ -41,10 +41,8 @@ service cloud.firestore {
     // Admin access is granted only by the verified owner email or a server-issued
     // Firebase custom claim. Never trust a client-writable admins/{uid} document.
     function isAdmin() {
-      return isEmailVerified() && (
-        request.auth.token.email == 'rinapathak470@gmail.com' ||
-        ('admin' in request.auth.token) && request.auth.token.admin == true
-      );
+      return isEmailVerified()
+        && request.auth.token.email == 'rinapathak470@gmail.com';
     }
 
     function isAdminVerified() {
