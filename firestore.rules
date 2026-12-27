@@ -862,7 +862,17 @@ service cloud.firestore {
 
       // Exact customer address: strictly isolated & revealed only after CONFIRMED
       match /private/address {
-        allow get: if get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid;
+        // The customer always retains access. Admins may review for support.
+        // The assigned professional receives the exact address only after the
+        // server-authoritative booking state reaches CONFIRMED (or later).
+        allow get: if isValidId(requestId) && isSignedIn() && (
+          get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
+          isAdmin() ||
+          (
+            get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid &&
+            isConfirmedStatus(get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.status)
+          )
+        );
         allow create, update: if isValidId(requestId) && isEmailVerified()
           && (
             get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
