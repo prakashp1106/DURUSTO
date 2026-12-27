@@ -378,6 +378,15 @@ async function main() {
     ]);
     const wins = results.filter((r) => r.status === 'fulfilled');
     const losses = results.filter((r) => r.status === 'rejected');
+    if (wins.length !== 1 || losses.length !== 1) {
+      console.error('RACE_ACCEPT_DIAGNOSTICS', results.map((result, index) => ({
+        proId: index === 0 ? 'pro_1' : 'pro_2',
+        status: result.status,
+        reason: result.status === 'rejected'
+          ? (result.reason instanceof Error ? { name: result.reason.name, message: result.reason.message, code: (result.reason as { code?: string }).code } : String(result.reason))
+          : null,
+      })));
+    }
     assert.equal(wins.length, 1, 'Exactly one eligible pro must win the race');
     assert.equal(losses.length, 1, 'Exactly one eligible pro must be rejected');
     console.log('PASS [8] Batched dispatch notifications succeeded, duplicate notification ID blocked & atomic first-pro acceptance race passed');
