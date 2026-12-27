@@ -41,7 +41,7 @@ service cloud.firestore {
     function isAdmin() {
       return isEmailVerified() && (
         request.auth.token.email == 'rinapathak470@gmail.com' ||
-        request.auth.token.get('admin', false) == true
+        ('admin' in request.auth.token) && request.auth.token.admin == true
       );
     }
 
@@ -776,7 +776,7 @@ service cloud.firestore {
         // Reject forbidden client-supplied review states before evaluating the
         // larger document schema. This keeps invalid-status writes as ordinary
         // policy denials instead of allowing later validation to mask the reason.
-        allow create: if isValidId(uid) && isEmailVerified() && isOwner(uid)
+        allow create: if uid != '' && isEmailVerified() && isOwner(uid)
           && (!('policeCheckStatus' in incoming()) || incoming().policeCheckStatus in ['NOT_SUBMITTED', 'SUBMITTED', 'PENDING'])
           && (!('reviewNotes' in incoming()) || incoming().reviewNotes == '')
           && isValidProfessionalPrivateVerification(incoming(), uid)
