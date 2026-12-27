@@ -803,20 +803,17 @@ service cloud.firestore {
       function canReadPrivateAddress() {
         let parent = get(/databases/$(database)/documents/serviceRequests/$(requestId)).data;
         return parent.userId == request.auth.uid
-          || isAdmin()
           || (parent.assignedProId == request.auth.uid && isConfirmedStatus(parent.status));
       }
 
       function canReadServiceRequestMessages() {
         let parent = get(/databases/$(database)/documents/serviceRequests/$(requestId)).data;
         return parent.userId == request.auth.uid
-          || parent.assignedProId == request.auth.uid
-          || isAdmin();
+          || parent.assignedProId == request.auth.uid;
       }
       allow get: if isSignedIn() && (
         resource.data.userId == request.auth.uid ||
-        resource.data.assignedProId == request.auth.uid ||
-        isAdmin()
+        resource.data.assignedProId == request.auth.uid
       );
       allow list: if isSignedIn() && (
         existing().userId == request.auth.uid ||
