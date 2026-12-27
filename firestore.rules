@@ -800,9 +800,23 @@ service cloud.firestore {
     }
 
     match /serviceRequests/{requestId} {
+      function canReadPrivateAddress() {
+        let parent = get(/databases/$(database)/documents/serviceRequests/$(requestId)).data;
+        return parent.userId == request.auth.uid
+          || isAdmin()
+          || (parent.assignedProId == request.auth.uid && isConfirmedStatus(parent.status));
+      }
+
+      function canReadServiceRequestMessages() {
+        let parent = get(/databases/$(database)/documents/serviceRequests/$(requestId)).data;
+        return parent.userId == request.auth.uid
+          || parent.assignedProId == request.auth.uid
+          || isAdmin();
+      }
       allow get: if isSignedIn() && (
         resource.data.userId == request.auth.uid ||
-        resource.data.assignedProId == request.auth.uid
+        resource.data.assignedProId == request.auth.uid ||
+        isAdmin()
       );
       allow list: if isSignedIn() && (
         existing().userId == request.auth.uid ||
@@ -851,14 +865,7 @@ service cloud.firestore {
 
       // Exact customer address: strictly isolated & revealed only after CONFIRMED
       match /private/address {
-        allow get: if isSignedIn() && (
-          get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
-          isAdmin() ||
-          (
-            get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid &&
-            isConfirmedStatus(get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.status)
-          )
-        );
+        allow get: if isSignedIn() && canReadPrivateAddress();
         allow create, update: if isValidId(requestId) && isEmailVerified()
           && (
             get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
@@ -919,11 +926,7 @@ service cloud.firestore {
       }
 
       match /messages/{messageId} {
-        allow list, get: if isSignedIn() && (
-          get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
-          get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid ||
-          isAdmin()
-        );
+        allow list, get: if isSignedIn() && canReadServiceRequestMessages();
         allow create: if isValidId(requestId) && isValidId(messageId) && isEmailVerified()
           && isServerTimestamp(incoming().createdAt)
           && incoming().keys().hasAll(['id', 'senderId', 'senderName', 'senderRole', 'body', 'createdAt'])
