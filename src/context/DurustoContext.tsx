@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut as fbSignOut, type User as FirebaseUser } from 'firebase/auth';
+import { onAuthStateChanged, onIdTokenChanged, signInWithPopup, signOut as fbSignOut, type User as FirebaseUser } from 'firebase/auth';
 import { auth, googleProvider, testFirestoreConnection } from '../lib/firebase';
 import { canRevealExactAddress, canTransition } from '../lib/bookingStateMachine';
 import {
@@ -15,6 +15,7 @@ import {
   adminUpdateProVerificationFs,
   appendAuditLogFs,
   cancelScheduledBookingApi,
+  checkAdminAuthorization,
   clearClientSchedulingIdempotencyKeys,
   closeCompetingInvitationsFs,
   confirmAgreementTx,
@@ -398,6 +399,8 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const syncedClosedReqIds = useRef<Set<string>>(new Set());
   // Guard to prevent onAuthStateChanged from overwriting explicit signInWithGoogle role hydration
   const signingInRef = useRef(false);
+  // Ignore stale asynchronous hydration when the authenticated account changes.
+  const authHydrationGenerationRef = useRef(0);
 
   const isLive = !isSandboxMode && Boolean(firebaseUser);
 
@@ -546,11 +549,14 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
   // Firebase Auth listener — reliably hydrates USER, SERVICE_PROFESSIONAL, and ADMIN
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
+      const hydrationGeneration = ++authHydrationGenerationRef.current;
       setFirebaseUser(user);
       if (user && !signingInRef.current) {
         setDbLoading(true);
         try {
           const session = await ensureAndHydrateAccount(user, null, lang);
+          // Do not let an earlier account's delayed Firestore read overwrite a newer session.
+          if (hydrationGeneration !== authHydrationGenerationRef.current || auth.currentUser?.uid !== user.uid) return;
           setIsAuthorizedAdmin(session.isAuthorizedAdmin);
           if (session.userProfile) {
             setLiveUser(session.userProfile);
@@ -562,13 +568,14 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
             }
           }
         } catch (err) {
-          reportDbError(err);
+          if (hydrationGeneration === authHydrationGenerationRef.current && auth.currentUser?.uid === user.uid) reportDbError(err);
         } finally {
-          setDbLoading(false);
+          if (hydrationGeneration === authHydrationGenerationRef.current) setDbLoading(false);
         }
       } else if (!user) {
         setLiveUser(null);
         setLiveOwnPro(null);
+        setActiveRole(null);
         setIsAuthorizedAdmin(false);
         setLivePros([]);
         setLiveUserReqs([]);
@@ -585,6 +592,25 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
     return unsub;
   }, [lang, reportDbError]);
+
+  // Keep client admin authorization synchronized when Firebase ID tokens refresh or custom claims change
+  useEffect(() => {
+    const unsub = onIdTokenChanged(auth, async (user) => {
+      if (!user) {
+        setIsAuthorizedAdmin(false);
+        return;
+      }
+      if (signingInRef.current) return;
+      const nextIsAdmin = await checkAdminAuthorization(user);
+      if (auth.currentUser?.uid !== user.uid) return;
+      setIsAuthorizedAdmin(nextIsAdmin);
+      if (!nextIsAdmin) {
+        setActiveRole((prev) => (prev === 'ADMIN' ? 'USER' : prev));
+        setLiveUser((prev) => (prev?.role === 'ADMIN' ? { ...prev, role: 'USER' } : prev));
+      }
+    });
+    return unsub;
+  }, []);
 
   // Scoped Firestore real-time listeners when authenticated in live mode
   useEffect(() => {
@@ -756,7 +782,9 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     try {
       const result = await signInWithPopup(auth, googleProvider);
       const user = result.user;
-      const session = await ensureAndHydrateAccount(user, intendedRole, lang);
+      const session = await ensureAndHydrateAccount(user, intendedRole, lang, {
+        forceTokenRefresh: intendedRole === 'ADMIN',
+      });
 
       setFirebaseUser(user);
       setIsAuthorizedAdmin(session.isAuthorizedAdmin);
