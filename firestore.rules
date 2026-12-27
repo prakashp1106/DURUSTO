@@ -811,9 +811,15 @@ service cloud.firestore {
         return parent.userId == request.auth.uid
           || parent.assignedProId == request.auth.uid;
       }
-      allow get: if isSignedIn() && (
+      // Invited professionals must read the request to validate and accept their
+      // own invitation. Keep access limited to the customer, assigned provider,
+      // explicitly invited providers, and admins.
+      allow get: if isValidId(requestId) && isSignedIn() && (
         resource.data.userId == request.auth.uid ||
-        resource.data.assignedProId == request.auth.uid
+        resource.data.assignedProId == request.auth.uid ||
+        (resource.data.get('invitedProIds', []) is list
+          && request.auth.uid in resource.data.get('invitedProIds', [])) ||
+        isAdmin()
       );
       allow list: if isSignedIn() && (
         existing().userId == request.auth.uid ||
