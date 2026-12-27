@@ -216,9 +216,9 @@ assert.equal(
   'firestore.rules must lock schedulingIdempotency to Admin SDK only (deny-all for clients)'
 );
 assert.equal(
-  rulesText.includes('function isValidCalendarYmd(y, m, d)'),
+  rulesText.includes('function isValidDateString(val)'),
   true,
-  'firestore.rules must validate calendar dates via expression-light isValidCalendarYmd'
+  'firestore.rules must validate Gregorian calendar dates via expression-light isValidDateString'
 );
 assert.equal(
   rulesText.includes('isValidProviderAvailability'),
