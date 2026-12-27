@@ -412,6 +412,7 @@ service cloud.firestore {
 
     function canProAcceptRequest(requestId, reqData, resData, changed) {
       return reqData.assignedProId == request.auth.uid
+        && request.auth.uid in reqData.invitedProIds
         && reqData.status in ['PROVISIONALLY_ACCEPTED', 'SLOT_NEGOTIATION', 'MUTUAL_AGREEMENT_PENDING']
         && reqData.agreementVersion in [0, 1]
         && (!('userAgreedVersion' in reqData) || reqData.userAgreedVersion == 0)
@@ -424,8 +425,7 @@ service cloud.firestore {
         ])
         && isEligibleProfessional(request.auth.uid)
         && exists(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid))
-        && get(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid)).data.status == 'PENDING'
-        && getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid)).data.status == 'ACCEPTED';
+        && get(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid)).data.status == 'PENDING';
     }
 
     function canAssignedProUpdateRequest(reqData, resData, changed) {
@@ -923,7 +923,10 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'respondedAt', 'updatedAt'])
           && incoming().status in ['ACCEPTED', 'REJECTED', 'CLOSED_OTHER_ACCEPTED', 'CANCELLED']
           && (
-            (request.auth.uid == proId && incoming().status in ['ACCEPTED', 'REJECTED']) ||
+            (request.auth.uid == proId
+              && incoming().status in ['ACCEPTED', 'REJECTED']
+              && (incoming().status == 'REJECTED'
+                || getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid)) ||
             (existing().userId == request.auth.uid && incoming().status in ['CANCELLED', 'CLOSED_OTHER_ACCEPTED']) ||
             isAdmin() ||
             (getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid
