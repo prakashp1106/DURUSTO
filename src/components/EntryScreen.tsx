@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { ArrowRight, CheckCircle2, Globe, Moon, ShieldCheck, Sun, Wrench, UserCheck } from 'lucide-react';
 import { useDurusto } from '../context/DurustoContext';
@@ -15,19 +15,90 @@ interface EntryScreenProps {
 export const EntryScreen: React.FC<EntryScreenProps> = ({ onSelectRole }) => {
   const { lang, setLang, isDark, toggleDark, integrations } = useDurusto();
   const [langMenuOpen, setLangMenuOpen] = useState(false);
+  const langContainerRef = useRef<HTMLDivElement>(null);
+  const langTriggerRef = useRef<HTMLButtonElement>(null);
+  const langOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    if (!langMenuOpen) return;
+
+    const raf = window.requestAnimationFrame(() => {
+      const selectedIdx = Math.max(
+        0,
+        SUPPORTED_LANGUAGES.findIndex((opt) => opt.code === lang)
+      );
+      langOptionRefs.current[selectedIdx]?.focus();
+    });
+
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (
+        langContainerRef.current &&
+        event.target instanceof Node &&
+        !langContainerRef.current.contains(event.target)
+      ) {
+        setLangMenuOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      document.removeEventListener('mousedown', handleOutsideClick);
+    };
+  }, [lang, langMenuOpen]);
+
+  const closeLangMenu = (restoreFocus: boolean) => {
+    setLangMenuOpen(false);
+    if (restoreFocus) {
+      window.requestAnimationFrame(() => langTriggerRef.current?.focus());
+    }
+  };
+
+  const handleLangKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!langMenuOpen) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeLangMenu(true);
+      return;
+    }
+    const count = SUPPORTED_LANGUAGES.length;
+    if (count === 0) return;
+    const activeEl = document.activeElement;
+    const currentIdx = langOptionRefs.current.findIndex((el) => el === activeEl);
+
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      const next = currentIdx >= 0 ? (currentIdx + 1) % count : 0;
+      langOptionRefs.current[next]?.focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      const prev = currentIdx >= 0 ? (currentIdx - 1 + count) % count : count - 1;
+      langOptionRefs.current[prev]?.focus();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      langOptionRefs.current[0]?.focus();
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      langOptionRefs.current[count - 1]?.focus();
+    }
+  };
 
   const phases: Array<1 | 2 | 3 | 4> = [1, 2, 3, 4];
 
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--ink)]">
+      <a href="#top" className="skip-link">
+        Skip to main content
+      </a>
       {/* Clean 3-Zone Top Bar */}
       <header className="sticky top-0 z-30 border-b border-[var(--line)] bg-[var(--bg)]/95 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-8 px-4 py-3.5 sm:px-6">
-          <a href="#top" className="font-display text-lg font-extrabold tracking-tight text-[var(--brand)] whitespace-nowrap shrink-0">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-3 sm:gap-8 sm:px-6 sm:py-3.5">
+          <a href="#top" className="font-display text-base font-extrabold tracking-tight text-[var(--brand)] whitespace-nowrap shrink-0 sm:text-lg">
             DURUSTO
           </a>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[var(--muted)]">
+          <nav aria-label="Primary" className="hidden md:flex items-center gap-6 text-sm font-medium text-[var(--muted)]">
             <a href="#roles" className="hover:text-[var(--ink)] transition-colors whitespace-nowrap shrink-0">Get Started</a>
             <a href="#phases" className="hover:text-[var(--ink)] transition-colors whitespace-nowrap shrink-0">Services</a>
             <a href="#how-it-works" className="hover:text-[var(--ink)] transition-colors whitespace-nowrap shrink-0">Trust Process</a>
@@ -40,28 +111,46 @@ export const EntryScreen: React.FC<EntryScreenProps> = ({ onSelectRole }) => {
             </button>
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="relative">
+          <div className="flex items-center gap-1.5 shrink-0 sm:gap-2">
+            <div
+              ref={langContainerRef}
+              className="relative"
+              onKeyDown={handleLangKeyDown}
+            >
               <button
+                ref={langTriggerRef}
                 type="button"
                 onClick={() => setLangMenuOpen((v) => !v)}
-                className="flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--ink)] hover:border-[var(--brand)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                aria-expanded={langMenuOpen}
+                aria-haspopup="listbox"
+                className="flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink)] hover:border-[var(--brand)] transition-colors whitespace-nowrap shrink-0 cursor-pointer sm:px-3"
                 aria-label={tr(lang, 'language')}
               >
-                <Globe className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{SUPPORTED_LANGUAGES.find((l) => l.code === lang)?.nativeLabel || 'English'}</span>
+                <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="max-w-[72px] truncate sm:max-w-none">
+                  {SUPPORTED_LANGUAGES.find((l) => l.code === lang)?.nativeLabel || 'English'}
+                </span>
               </button>
               {langMenuOpen && (
-                <div className="absolute right-0 mt-2 max-h-80 w-60 overflow-y-auto rounded-xl border border-[var(--line)] bg-[var(--surface)] p-1.5 shadow-lg z-40">
-                  {SUPPORTED_LANGUAGES.map((opt) => (
+                <div
+                  role="listbox"
+                  aria-label={tr(lang, 'language')}
+                  className="absolute right-0 mt-2 max-h-80 w-60 max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-xl border border-[var(--line)] bg-[var(--surface-elevated)] p-1.5 shadow-lg z-40"
+                >
+                  {SUPPORTED_LANGUAGES.map((opt, idx) => (
                     <button
                       key={opt.code}
+                      ref={(el) => {
+                        langOptionRefs.current[idx] = el;
+                      }}
                       type="button"
+                      role="option"
+                      aria-selected={lang === opt.code}
                       onClick={() => {
                         setLang(opt.code);
-                        setLangMenuOpen(false);
+                        closeLangMenu(true);
                       }}
-                      className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
+                      className={`flex min-h-[40px] w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
                         lang === opt.code
                           ? 'bg-[var(--brand)] text-[var(--brand-ink)] font-semibold'
                           : 'text-[var(--ink)] hover:bg-[var(--surface-subtle)]'
@@ -87,7 +176,7 @@ export const EntryScreen: React.FC<EntryScreenProps> = ({ onSelectRole }) => {
             <button
               type="button"
               onClick={() => onSelectRole('USER', 'login')}
-              className="min-h-[40px] rounded-lg bg-[var(--brand)] px-4 py-2 text-xs font-semibold text-[var(--brand-ink)] hover:bg-[var(--brand-hover)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[40px] rounded-lg bg-[var(--brand)] px-3 py-2 text-xs font-semibold text-[var(--brand-ink)] hover:bg-[var(--brand-hover)] transition-colors whitespace-nowrap shrink-0 cursor-pointer sm:px-4"
             >
               {tr(lang, 'loginCta')}
             </button>
@@ -95,7 +184,7 @@ export const EntryScreen: React.FC<EntryScreenProps> = ({ onSelectRole }) => {
         </div>
       </header>
 
-      <main id="top" className="mx-auto max-w-6xl px-4 pb-16 pt-8 sm:px-6 sm:pt-12">
+      <main id="top" tabIndex={-1} className="mx-auto max-w-6xl px-4 pb-16 pt-8 outline-none sm:px-6 sm:pt-12">
         {/* Hero + Role Selection Split */}
         <section id="roles" className="grid items-stretch gap-8 lg:grid-cols-12">
           <div className="flex flex-col justify-between lg:col-span-7">

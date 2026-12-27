@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowLeft, AlertCircle, CheckCircle2, Info, ShieldCheck } from 'lucide-react';
 import { useDurusto } from '../context/DurustoContext';
 import { SERVICE_CATEGORIES } from '../data/categories';
@@ -17,7 +17,11 @@ const WEEK_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBack, onSwitchRole }) => {
   const { lang, signInWithGoogle, registerUserAccount, registerProAccount, enterSandboxRole } = useDurusto();
-  const [mode, setMode] = useState<'register' | 'login'>(initialMode);
+  const [mode, setMode] = useState<'register' | 'login'>(role === 'ADMIN' ? 'login' : initialMode);
+
+  useEffect(() => {
+    setMode(role === 'ADMIN' ? 'login' : initialMode);
+  }, [initialMode, role]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');

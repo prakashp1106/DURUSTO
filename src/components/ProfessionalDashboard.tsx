@@ -24,9 +24,12 @@ import { LocationPicker } from './LocationPicker';
 import { PrivacyRightsPanel } from './PrivacyRightsPanel';
 import { HelpSupportPanel } from './HelpSupportPanel';
 import { AvailabilityManager } from './AvailabilityManager';
+import { ErrorState } from './ui';
+import { useRouteTab } from '../lib/routing';
 import { formatSlotSummary } from '../lib/scheduling';
 
 type ProTab = 'requests' | 'active' | 'alerts' | 'verification' | 'profile' | 'history' | 'privacy' | 'appeals';
+const PRO_TABS: readonly ProTab[] = ['requests', 'active', 'alerts', 'verification', 'profile', 'history', 'privacy', 'appeals'];
 
 const ALL_PRO_VERIFICATION_STATUSES: ProfessionalVerificationStatus[] = [
   'Registration Incomplete',
@@ -67,7 +70,7 @@ export const ProfessionalDashboard: React.FC = () => {
     updateProviderAvailability,
   } = useDurusto();
 
-  const [tab, setTab] = useState<ProTab>('requests');
+  const [tab, setTab] = useRouteTab<ProTab>('SERVICE_PROFESSIONAL', PRO_TABS, 'requests');
   const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState('');
 
@@ -144,7 +147,7 @@ export const ProfessionalDashboard: React.FC = () => {
               Professional Portal{isSandboxMode ? ' · Sandbox' : ''}
             </p>
           </div>
-          <nav className="space-y-1 p-3">
+          <nav aria-label="Professional portal navigation" className="space-y-1 p-3">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = tab === item.id;
@@ -152,6 +155,7 @@ export const ProfessionalDashboard: React.FC = () => {
                 <button
                   key={item.id}
                   type="button"
+                  aria-current={active ? 'page' : undefined}
                   onClick={() => setTab(item.id)}
                   className={`flex min-h-[42px] w-full items-center gap-3 rounded-xl px-3.5 text-sm font-medium transition-colors cursor-pointer ${
                     active
@@ -197,18 +201,18 @@ export const ProfessionalDashboard: React.FC = () => {
             <button
               type="button"
               onClick={() => setTab('alerts')}
-              className="relative flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--line)]"
+              className="relative flex h-10 w-10 items-center justify-center rounded-lg border border-[var(--line)] cursor-pointer"
               aria-label="Open alerts"
             >
-              <Bell className="h-4 w-4" />
+              <Bell className="h-4 w-4" aria-hidden="true" />
               {unreadCount > 0 && (
                 <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--brand)] px-1 text-[10px] font-bold text-[var(--brand-ink)]">
                   {unreadCount}
                 </span>
               )}
             </button>
-            <button type="button" onClick={signOut} className="flex h-9 items-center gap-1 rounded-lg border border-[var(--line)] px-3 text-xs">
-              <LogOut className="h-3.5 w-3.5" /> Exit
+            <button type="button" onClick={signOut} className="flex min-h-[40px] items-center gap-1 rounded-lg border border-[var(--line)] px-3 text-xs cursor-pointer">
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" /> Exit
             </button>
           </div>
         </header>
@@ -224,8 +228,9 @@ export const ProfessionalDashboard: React.FC = () => {
             <button
               key={t.id}
               type="button"
+              aria-current={tab === t.id ? 'page' : undefined}
               onClick={() => setTab(t.id)}
-              className={`shrink-0 rounded-lg border px-2.5 py-1.5 ${
+              className={`min-h-[36px] shrink-0 rounded-lg border px-2.5 py-1.5 cursor-pointer ${
                 tab === t.id
                   ? 'border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-ink)]'
                   : 'border-[var(--line)] text-[var(--muted)]'
@@ -238,12 +243,7 @@ export const ProfessionalDashboard: React.FC = () => {
 
         <main className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6 sm:py-8 space-y-6">
           {dbError && (
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-4 py-3 text-xs text-[var(--danger)]" role="alert">
-              <span>{dbError}</span>
-              <button type="button" onClick={clearDbError} className="font-semibold underline cursor-pointer">
-                Dismiss
-              </button>
-            </div>
+            <ErrorState compact message={dbError} onDismiss={clearDbError} />
           )}
           {/* Operational KPI Strip */}
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
@@ -826,7 +826,7 @@ export const ProfessionalDashboard: React.FC = () => {
       </div>
 
       {/* Mobile bottom nav */}
-      <nav className="fixed bottom-0 left-0 right-0 z-30 grid grid-cols-4 border-t border-[var(--line)] bg-[var(--surface)]/95 backdrop-blur-md lg:hidden">
+      <nav aria-label="Mobile professional navigation" className="fixed bottom-0 left-0 right-0 z-30 grid grid-cols-4 border-t border-[var(--line)] bg-[var(--surface)]/95 backdrop-blur-md lg:hidden">
         {[
           { id: 'requests' as ProTab, label: 'Requests', icon: Inbox },
           { id: 'active' as ProTab, label: 'Active', icon: ClipboardList },
@@ -834,16 +834,18 @@ export const ProfessionalDashboard: React.FC = () => {
           { id: 'history' as ProTab, label: 'Records', icon: Briefcase },
         ].map((item) => {
           const Icon = item.icon;
+          const active = tab === item.id;
           return (
             <button
               key={item.id}
               type="button"
+              aria-current={active ? 'page' : undefined}
               onClick={() => setTab(item.id)}
-              className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
-                tab === item.id ? 'text-[var(--brand)]' : 'text-[var(--muted)]'
+              className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 text-[11px] font-medium cursor-pointer ${
+                active ? 'text-[var(--brand)]' : 'text-[var(--muted)]'
               }`}
             >
-              <Icon className="h-4 w-4" />
+              <Icon className="h-4 w-4" aria-hidden="true" />
               <span>{item.label}</span>
             </button>
           );
