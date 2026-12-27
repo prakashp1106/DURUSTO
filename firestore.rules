@@ -774,7 +774,6 @@ service cloud.firestore {
         allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
         allow create: if request.auth != null
           && request.auth.uid == uid
-          && request.resource.data.keys().hasAll(['uid', 'legalName', 'updatedAt'])
           && request.resource.data.policeCheckStatus != 'CLEARED';
         allow update: if false;
         allow delete: if isAdmin();
