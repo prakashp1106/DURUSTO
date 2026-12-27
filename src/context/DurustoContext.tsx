@@ -399,6 +399,8 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const syncedClosedReqIds = useRef<Set<string>>(new Set());
   // Guard to prevent onAuthStateChanged from overwriting explicit signInWithGoogle role hydration
   const signingInRef = useRef(false);
+  // Ignore stale asynchronous hydration when the authenticated account changes.
+  const authHydrationGenerationRef = useRef(0);
 
   const isLive = !isSandboxMode && Boolean(firebaseUser);
 
@@ -547,11 +549,14 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
   // Firebase Auth listener — reliably hydrates USER, SERVICE_PROFESSIONAL, and ADMIN
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
+      const hydrationGeneration = ++authHydrationGenerationRef.current;
       setFirebaseUser(user);
       if (user && !signingInRef.current) {
         setDbLoading(true);
         try {
           const session = await ensureAndHydrateAccount(user, null, lang);
+          // Do not let an earlier account's delayed Firestore read overwrite a newer session.
+          if (hydrationGeneration !== authHydrationGenerationRef.current || auth.currentUser?.uid !== user.uid) return;
           setIsAuthorizedAdmin(session.isAuthorizedAdmin);
           if (session.userProfile) {
             setLiveUser(session.userProfile);
@@ -563,13 +568,14 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
             }
           }
         } catch (err) {
-          reportDbError(err);
+          if (hydrationGeneration === authHydrationGenerationRef.current && auth.currentUser?.uid === user.uid) reportDbError(err);
         } finally {
-          setDbLoading(false);
+          if (hydrationGeneration === authHydrationGenerationRef.current) setDbLoading(false);
         }
       } else if (!user) {
         setLiveUser(null);
         setLiveOwnPro(null);
+        setActiveRole(null);
         setIsAuthorizedAdmin(false);
         setLivePros([]);
         setLiveUserReqs([]);
@@ -596,9 +602,11 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
       if (signingInRef.current) return;
       const nextIsAdmin = await checkAdminAuthorization(user);
+      if (auth.currentUser?.uid !== user.uid) return;
       setIsAuthorizedAdmin(nextIsAdmin);
       if (!nextIsAdmin) {
         setActiveRole((prev) => (prev === 'ADMIN' ? 'USER' : prev));
+        setLiveUser((prev) => (prev?.role === 'ADMIN' ? { ...prev, role: 'USER' } : prev));
       }
     });
     return unsub;
