@@ -299,7 +299,9 @@ service cloud.firestore {
 
     function isValidUtcIsoString(val) {
       return val is string
-        && val.matches('^\\d{4}-\\d{2}-\\d{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.\\d{3})?Z
+        && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([.][0-9]{3})?Z$')
+        && isValidDateString(val.split('T')[0]);
+    }
 
     function isValidTimeSlotWindow(slot) {
       return slot is map
