@@ -853,7 +853,7 @@ service cloud.firestore {
 
       // Exact customer address: strictly isolated & revealed only after CONFIRMED
       match /private/address {
-        allow get: if isValidId(requestId) && isSignedIn() && (
+        allow get: if false && isValidId(requestId) && isSignedIn() && (
           get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
           isAdmin() ||
           (
