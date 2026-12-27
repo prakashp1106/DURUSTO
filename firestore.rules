@@ -253,9 +253,7 @@ service cloud.firestore {
         && (!('additionalWork' in data) || (data.additionalWork is list && data.additionalWork.size() <= 25))
         && (!('timeline' in data) || (data.timeline is list && data.timeline.size() <= 60))
         && (!('invitedProIds' in data) || (data.invitedProIds is list && data.invitedProIds.size() <= 15))
-        && (!('slotProposalVersion' in data) || (data.slotProposalVersion is int && data.slotProposalVersion >= 0 && data.slotProposalVersion <= 1000))
-        && (!('requestedSlot' in data) || isValidTimeSlotWindow(data.requestedSlot))
-        && (!('scheduledSlot' in data) || isValidScheduledSlot(data.scheduledSlot));
+        && (!('slotProposalVersion' in data) || (data.slotProposalVersion is int && data.slotProposalVersion >= 0 && data.slotProposalVersion <= 1000));
     }
 
     // Validate Gregorian calendar dates with one compact regex.
@@ -850,6 +848,8 @@ service cloud.firestore {
           (isAdminVerified()
             && (resource.data.status == request.resource.data.status || request.resource.data.status != 'CONFIRMED')
             && !(isConfirmedStatus(resource.data.status) && request.resource.data.status == 'CANCELLED')
+            && (!('requestedSlot' in request.resource.data) || isValidTimeSlotWindow(request.resource.data.requestedSlot))
+            && (!('scheduledSlot' in request.resource.data) || isValidScheduledSlot(request.resource.data.scheduledSlot))
             && isValidServiceRequest(request.resource.data, requestId))
         );
       allow delete: if isAdmin();
