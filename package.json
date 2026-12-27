@@ -16,6 +16,7 @@
     "test:prod": "tsx scripts/verify-production-server.ts",
     "test:security": "tsx scripts/verify-security-compliance.ts",
     "test:trust": "tsx scripts/verify-trust-and-complaints.ts",
+    "test:ui": "tsx scripts/verify-ui-foundation.ts",
     "test:rules": "firebase emulators:exec --only firestore \"npx tsx firestore.rules.test.ts\""
   },
   "dependencies": {

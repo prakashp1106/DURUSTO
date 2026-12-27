@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { onAuthStateChanged, onIdTokenChanged, signInWithPopup, signOut as fbSignOut, type User as FirebaseUser } from 'firebase/auth';
+import proAvatarPlumberImg from '../assets/images/pro_avatar_plumber_1798021946113.jpg';
 import { auth, googleProvider, testFirestoreConnection } from '../lib/firebase';
 import { canRevealExactAddress, canTransition } from '../lib/bookingStateMachine';
 import {
@@ -865,7 +866,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
       legalName: input.legalName,
       email: input.email,
       mobile: input.mobile,
-      photoUrl: '/src/assets/images/pro_avatar_plumber_1798021946113.jpg',
+      photoUrl: proAvatarPlumberImg,
       primaryCategory: input.primaryCategory,
       secondaryCategories: [],
       subcategories: input.subcategories,

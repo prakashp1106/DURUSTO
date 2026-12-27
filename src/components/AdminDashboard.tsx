@@ -18,8 +18,11 @@ import { loadProVerificationPrivateFs, type PrivateVerificationSummary } from '.
 import type { ComplaintRecord, ComplaintSeverity, ComplaintStatus } from '../types';
 import { AdminCompliancePanel } from './AdminCompliancePanel';
 import { COMPLAINT_CATEGORY_LIST, HelpSupportPanel } from './HelpSupportPanel';
+import { ErrorState } from './ui';
+import { useRouteTab } from '../lib/routing';
 
 type AdminTab = 'verifications' | 'bookings' | 'complaints' | 'audit' | 'compliance' | 'support';
+const ADMIN_TABS: readonly AdminTab[] = ['verifications', 'bookings', 'complaints', 'audit', 'compliance', 'support'];
 
 const COMPLAINT_STATUS_OPTIONS: ComplaintStatus[] = [
   'SUBMITTED',
@@ -54,7 +57,7 @@ export const AdminDashboard: React.FC = () => {
     adminUpdateComplaint,
   } = useDurusto();
 
-  const [tab, setTab] = useState<AdminTab>('verifications');
+  const [tab, setTab] = useRouteTab<AdminTab>('ADMIN', ADMIN_TABS, 'verifications');
   const [adminNotes, setAdminNotes] = useState<Record<string, string>>({});
   const [privateDocsByPro, setPrivateDocsByPro] = useState<Record<string, PrivateVerificationSummary | null>>({});
   const [loadingDocsFor, setLoadingDocsFor] = useState<Record<string, boolean>>({});
@@ -219,14 +222,14 @@ export const AdminDashboard: React.FC = () => {
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--ink)]">
       <header className="sticky top-0 z-20 border-b border-[var(--line)] bg-[var(--surface)]">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-6 px-4 py-3.5 sm:px-6">
-          <div className="flex items-center gap-2.5">
-            <ShieldCheck className="h-5 w-5 text-[var(--brand)]" aria-hidden="true" />
-            <span className="font-display text-lg font-extrabold tracking-tight text-[var(--ink)]">DURUSTO Admin</span>
-            {isSandboxMode && <span className="text-xs text-[var(--muted)]">· Sandbox</span>}
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:gap-6 sm:px-6 sm:py-3.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <ShieldCheck className="h-5 w-5 shrink-0 text-[var(--brand)]" aria-hidden="true" />
+            <span className="font-display truncate text-base font-extrabold tracking-tight text-[var(--ink)] sm:text-lg">DURUSTO Admin</span>
+            {isSandboxMode && <span className="hidden text-xs text-[var(--muted)] sm:inline">· Sandbox</span>}
           </div>
 
-          <nav className="hidden md:flex items-center gap-5 text-sm font-medium">
+          <nav aria-label="Admin portal navigation" className="hidden md:flex items-center gap-5 text-sm font-medium">
             {([
               { id: 'verifications', label: 'Verifications' },
               { id: 'bookings', label: 'Bookings' },
@@ -238,6 +241,7 @@ export const AdminDashboard: React.FC = () => {
               <button
                 key={item.id}
                 type="button"
+                aria-current={tab === item.id ? 'page' : undefined}
                 onClick={() => setTab(item.id)}
                 className={`whitespace-nowrap cursor-pointer ${
                   tab === item.id ? 'text-[var(--brand)] font-semibold' : 'text-[var(--muted)] hover:text-[var(--ink)]'
@@ -248,25 +252,20 @@ export const AdminDashboard: React.FC = () => {
             ))}
           </nav>
 
-          <div className="flex items-center gap-2">
-            <button type="button" onClick={toggleDark} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--line)] cursor-pointer" aria-label="Toggle theme">
-              {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          <div className="flex shrink-0 items-center gap-2">
+            <button type="button" onClick={toggleDark} className="flex h-10 w-10 items-center justify-center rounded-lg border border-[var(--line)] cursor-pointer" aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}>
+              {isDark ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
             </button>
-            <button type="button" onClick={signOut} className="flex h-9 items-center gap-1.5 rounded-lg border border-[var(--line)] px-3 text-xs font-medium cursor-pointer">
-              <LogOut className="h-3.5 w-3.5" /> Sign out
+            <button type="button" onClick={signOut} className="flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[var(--line)] px-3 text-xs font-medium whitespace-nowrap cursor-pointer">
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" /> Sign out
             </button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 space-y-6">
+      <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8 space-y-6">
         {dbError && (
-          <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-4 py-3 text-xs text-[var(--danger)]" role="alert">
-            <span>{dbError}</span>
-            <button type="button" onClick={clearDbError} className="font-semibold underline cursor-pointer">
-              Dismiss
-            </button>
-          </div>
+          <ErrorState compact message={dbError} onDismiss={clearDbError} />
         )}
         <div className="flex gap-2 md:hidden overflow-x-auto pb-1">
           {([
@@ -280,8 +279,9 @@ export const AdminDashboard: React.FC = () => {
             <button
               key={t.id}
               type="button"
+              aria-current={tab === t.id ? 'page' : undefined}
               onClick={() => setTab(t.id)}
-              className={`rounded-lg border px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
+              className={`min-h-[36px] rounded-lg border px-3 py-1.5 text-xs font-semibold whitespace-nowrap cursor-pointer ${
                 tab === t.id ? 'border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-ink)]' : 'border-[var(--line)] bg-[var(--surface)]'
               }`}
             >

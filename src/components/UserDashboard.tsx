@@ -39,9 +39,12 @@ import { computeFairLocationMatchScore, formatDistanceKm, formatDurationMinutes,
 import { mapplsApi, type MapplsDistanceEntry } from '../lib/mapplsClient';
 import { authorizedFetch, hasAiConsentOptInHint } from '../lib/apiClient';
 import { PRIVACY_NOTICE_VERSION } from '../data/complianceRegistry';
+import { Button, Dialog, ErrorState } from './ui';
+import { useRouteTab } from '../lib/routing';
 import type { AddressLabelType, GeoCoordinates, ProviderAvailabilitySchedule, TimeSlotWindow } from '../types';
 
 type UserTab = 'discover' | 'categories' | 'bookings' | 'cards' | 'addresses' | 'notifications' | 'profile' | 'privacy' | 'support';
+const USER_TABS: readonly UserTab[] = ['discover', 'categories', 'bookings', 'cards', 'addresses', 'notifications', 'profile', 'privacy', 'support'];
 
 export const UserDashboard: React.FC = () => {
   const {
@@ -70,7 +73,7 @@ export const UserDashboard: React.FC = () => {
     resetSandboxData,
   } = useDurusto();
 
-  const [tab, setTab] = useState<UserTab>('discover');
+  const [tab, setTab] = useRouteTab<UserTab>('USER', USER_TABS, 'discover');
   const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
 
   // Discovery flow state
@@ -523,7 +526,7 @@ export const UserDashboard: React.FC = () => {
               User Portal{isSandboxMode ? ' · Sandbox' : ''}
             </p>
           </div>
-          <nav className="space-y-1 p-3">
+          <nav aria-label="Customer portal navigation" className="space-y-1 p-3">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = tab === item.id;
@@ -531,6 +534,7 @@ export const UserDashboard: React.FC = () => {
                 <button
                   key={item.id}
                   type="button"
+                  aria-current={active ? 'page' : undefined}
                   onClick={() => setTab(item.id)}
                   className={`flex min-h-[42px] w-full items-center gap-3 rounded-xl px-3.5 text-sm font-medium transition-colors cursor-pointer ${
                     active
@@ -586,23 +590,18 @@ export const UserDashboard: React.FC = () => {
         <header className="sticky top-0 z-20 flex items-center justify-between border-b border-[var(--line)] bg-[var(--surface)]/95 px-4 py-3 backdrop-blur-md lg:hidden">
           <span className="font-display text-base font-extrabold text-[var(--brand)]">DURUSTO</span>
           <div className="flex items-center gap-2">
-            <button type="button" onClick={toggleDark} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--line)]" aria-label="Toggle theme">
-              {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            <button type="button" onClick={toggleDark} className="flex h-10 w-10 items-center justify-center rounded-lg border border-[var(--line)] cursor-pointer" aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}>
+              {isDark ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
             </button>
-            <button type="button" onClick={signOut} className="flex h-9 items-center gap-1 rounded-lg border border-[var(--line)] px-2.5 text-xs font-medium">
-              <LogOut className="h-3.5 w-3.5" /> Exit
+            <button type="button" onClick={signOut} className="flex min-h-[40px] items-center gap-1 rounded-lg border border-[var(--line)] px-3 text-xs font-medium cursor-pointer">
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" /> Exit
             </button>
           </div>
         </header>
 
         <main className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6 sm:py-8">
           {dbError && (
-            <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-4 py-3 text-xs text-[var(--danger)]" role="alert">
-              <span>{dbError}</span>
-              <button type="button" onClick={clearDbError} className="font-semibold underline cursor-pointer">
-                Dismiss
-              </button>
-            </div>
+            <ErrorState compact message={dbError} onDismiss={clearDbError} className="mb-4" />
           )}
           {!isSandboxMode && dbLoading && (
             <p className="mb-4 text-xs text-[var(--muted)]" role="status">Syncing records from Firestore...</p>
@@ -1377,7 +1376,7 @@ export const UserDashboard: React.FC = () => {
       </div>
 
       {/* Mobile Bottom Nav (Compact, <=15% combined sticky height) */}
-      <nav className="fixed bottom-0 left-0 right-0 z-30 grid grid-cols-4 border-t border-[var(--line)] bg-[var(--surface)]/95 backdrop-blur-md lg:hidden">
+      <nav aria-label="Mobile customer navigation" className="fixed bottom-0 left-0 right-0 z-30 grid grid-cols-4 border-t border-[var(--line)] bg-[var(--surface)]/95 backdrop-blur-md lg:hidden">
         {[
           { id: 'discover' as UserTab, label: 'Discover', icon: Home },
           { id: 'categories' as UserTab, label: 'Services', icon: Search },
@@ -1390,8 +1389,9 @@ export const UserDashboard: React.FC = () => {
             <button
               key={item.id}
               type="button"
+              aria-current={active ? 'page' : undefined}
               onClick={() => setTab(item.id)}
-              className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+              className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 text-[11px] font-medium cursor-pointer ${
                 active ? 'text-[var(--brand)]' : 'text-[var(--muted)]'
               }`}
             >
@@ -1402,25 +1402,25 @@ export const UserDashboard: React.FC = () => {
         })}
       </nav>
 
-      {/* Professional Detailed Profile Modal (Excludes sensitive verification docs!) */}
-      {detailPro && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm" role="dialog" aria-modal="true">
-          <div className="max-h-[88vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-6">
-            <div className="flex items-start justify-between gap-4">
-              <div className="flex items-center gap-3.5">
-                <SafeImage src={detailPro.photoUrl} alt={detailPro.displayName} className="h-16 w-16 rounded-xl object-cover border border-[var(--line)]" />
-                <div>
-                  <h2 className="font-display text-xl font-bold text-[var(--ink)]">{detailPro.displayName}</h2>
-                  <p className="text-xs text-[var(--muted)]">{getCategoryName(detailPro.primaryCategory, lang)} · {detailPro.locality}</p>
-                </div>
+      <Dialog
+        open={Boolean(detailPro)}
+        onClose={() => setDetailPro(null)}
+        title={detailPro?.displayName || 'Professional profile'}
+        description={
+          detailPro
+            ? `${getCategoryName(detailPro.primaryCategory, lang)} · ${detailPro.locality}`
+            : undefined
+        }
+        closeLabel="Close profile"
+      >
+        {detailPro && (
+          <div>
+            <div className="flex items-start gap-3.5">
+              <SafeImage src={detailPro.photoUrl} alt={detailPro.displayName} className="h-16 w-16 shrink-0 rounded-xl object-cover border border-[var(--line)]" />
+              <div className="flex min-w-0 flex-1 items-start gap-2 rounded-xl bg-[var(--surface-subtle)] p-3 text-xs text-[var(--ink)]">
+                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--brand)]" aria-hidden="true" />
+                <span className="break-words">{detailPro.verificationSnapshotLabel} — Sensitive identity documents are never shown publicly.</span>
               </div>
-              <button type="button" onClick={() => setDetailPro(null)} className="p-2 text-[var(--muted)] cursor-pointer" aria-label="Close profile">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <div className="mt-4 flex items-start gap-2 rounded-xl bg-[var(--surface-subtle)] p-3 text-xs text-[var(--ink)]">
-              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--brand)]" aria-hidden="true" />
-              <span>{detailPro.verificationSnapshotLabel} — Sensitive identity documents are never shown publicly.</span>
             </div>
             <p className="mt-4 text-sm leading-relaxed text-[var(--muted)]">{detailPro.description}</p>
             <dl className="mt-4 grid grid-cols-2 gap-3 border-t border-[var(--line)] pt-4 text-xs">
@@ -1445,19 +1445,21 @@ export const UserDashboard: React.FC = () => {
               <p className="text-xs font-semibold text-[var(--ink)]">Verified service subcategories</p>
               <p className="mt-1 text-xs text-[var(--muted)]">{detailPro.subcategories.join(' · ')}</p>
             </div>
-            <button
-              type="button"
+            <Button
+              variant="primary"
+              size="lg"
+              fullWidth
+              className="mt-6"
               onClick={() => {
                 if (!selectedProIds.includes(detailPro.uid)) setSelectedProIds((prev) => [...prev, detailPro.uid]);
                 setDetailPro(null);
               }}
-              className="mt-6 min-h-[44px] w-full rounded-xl bg-[var(--brand)] text-sm font-semibold text-[var(--brand-ink)] cursor-pointer"
             >
               Select {detailPro.displayName}
-            </button>
+            </Button>
           </div>
-        </div>
-      )}
+        )}
+      </Dialog>
     </div>
   );
 };

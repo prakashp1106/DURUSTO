@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { User } from 'lucide-react';
 
 interface SafeImageProps {
@@ -22,6 +22,9 @@ function isSafeImageSrc(raw: string): boolean {
 
 export const SafeImage: React.FC<SafeImageProps> = ({ src, alt, className = '' }) => {
   const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
   const safe = isSafeImageSrc(src);
 
   if (failed || !safe) {
