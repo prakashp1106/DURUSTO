@@ -16,8 +16,9 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      // Keep the hyphen last in the RE2 character class; this avoids ambiguous range parsing.
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('[A-Za-z0-9_]+(-[A-Za-z0-9_]+)*');
+      // Firestore document IDs cannot contain '/', so path traversal is not possible.
+      // Bound length and require a non-empty string without regex evaluation in rules.
+      return id is string && id.size() >= 1 && id.size() <= 128;
     }
 
     function incoming() {
