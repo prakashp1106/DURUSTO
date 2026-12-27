@@ -772,25 +772,16 @@ service cloud.firestore {
 
       match /private/verification {
         allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
-        // Reject forbidden client-supplied review states before evaluating the
-        // larger document schema. This keeps invalid-status writes as ordinary
-        // policy denials instead of allowing later validation to mask the reason.
-        allow create: if isEmailVerified() && isOwner(uid)
-          && (!('policeCheckStatus' in incoming()) || incoming().policeCheckStatus in ['NOT_SUBMITTED', 'SUBMITTED', 'PENDING'])
-          && (!('reviewNotes' in incoming()) || incoming().reviewNotes == '')
-          && isValidProfessionalPrivateVerification(incoming(), uid)
-          && isServerTimestamp(incoming().updatedAt);
-        allow update: if isEmailVerified()
-          && isValidProfessionalPrivateVerification(incoming(), uid)
-          && isServerTimestamp(incoming().updatedAt)
-          && (
-            isAdmin() ||
-            (isOwner(uid)
-              && (!('policeCheckStatus' in incoming()) || incoming().policeCheckStatus in ['NOT_SUBMITTED', 'SUBMITTED', 'PENDING'])
-              && (!('reviewNotes' in incoming()) || incoming().reviewNotes == '')
-              && incoming().uid == existing().uid
-              && incoming().diff(existing()).affectedKeys().hasOnly(['legalName', 'email', 'mobile', 'residentialAddress', 'licenseRef', 'documents', 'updatedAt']))
-          );
+        allow create: if request.auth != null
+          && request.auth.uid == uid
+          && request.resource.data.keys().hasAll(['uid', 'legalName', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['uid', 'legalName', 'email', 'mobile', 'residentialAddress', 'policeCheckStatus', 'licenseRef', 'documents', 'reviewNotes', 'updatedAt'])
+          && request.resource.data.uid == uid
+          && request.resource.data.legalName is string
+          && (!('policeCheckStatus' in request.resource.data) || request.resource.data.policeCheckStatus in ['NOT_SUBMITTED', 'SUBMITTED', 'PENDING'])
+          && (!('reviewNotes' in request.resource.data) || request.resource.data.reviewNotes == '')
+          && request.resource.data.updatedAt == request.time;
+        allow update: if false;
         allow delete: if isAdmin();
       }
     }
