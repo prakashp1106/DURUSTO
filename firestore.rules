@@ -772,9 +772,7 @@ service cloud.firestore {
 
       match /private/verification {
         allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
-        allow create: if request.auth != null
-          && request.auth.uid == uid
-          && request.resource.data.policeCheckStatus != 'CLEARED';
+        allow create: if request.auth != null;
         allow update: if false;
         allow delete: if isAdmin();
       }
