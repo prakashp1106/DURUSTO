@@ -1,3 +1,8 @@
+import heroEntryImg from '../assets/images/durusto_hero_entry_1798021946712.jpg';
+import userAvatarSampleImg from '../assets/images/user_avatar_sample_1798021948545.jpg';
+import proAvatarPlumberImg from '../assets/images/pro_avatar_plumber_1798021946113.jpg';
+import proAvatarElectricianImg from '../assets/images/pro_avatar_electrician_1798021946192.jpg';
+import proAvatarAcImg from '../assets/images/pro_avatar_ac_1798021947950.jpg';
 import { SERVICE_CATEGORIES } from './categories';
 import type {
   AiClassificationResult,
@@ -7,15 +12,15 @@ import type {
   RepairCardRecord,
 } from '../types';
 
-export const HERO_ENTRY_IMAGE = '/src/assets/images/durusto_hero_entry_1798021946712.jpg';
-export const USER_AVATAR_IMAGE = '/src/assets/images/user_avatar_sample_1798021948545.jpg';
+export const HERO_ENTRY_IMAGE = heroEntryImg;
+export const USER_AVATAR_IMAGE = userAvatarSampleImg;
 
 export const SAMPLE_PROFESSIONALS: ProfessionalProfile[] = [
   {
     uid: 'demo_pro_ramesh',
     displayName: 'Ramesh Kulkarni',
     legalName: 'Ramesh Shrikant Kulkarni',
-    photoUrl: '/src/assets/images/pro_avatar_plumber_1798021946113.jpg',
+    photoUrl: proAvatarPlumberImg,
     primaryCategory: 'plumbing',
     secondaryCategories: ['installation-handyman'],
     subcategories: ['Water leakage', 'Tap and pipe repair', 'Drain blockage', 'Bathroom fittings', 'Flush and shower repair'],
@@ -50,7 +55,7 @@ export const SAMPLE_PROFESSIONALS: ProfessionalProfile[] = [
     uid: 'demo_pro_arjun',
     displayName: 'Arjun Nair',
     legalName: 'Arjun Menon Nair',
-    photoUrl: '/src/assets/images/pro_avatar_electrician_1798021946192.jpg',
+    photoUrl: proAvatarElectricianImg,
     primaryCategory: 'electrical',
     secondaryCategories: ['electronics-tech'],
     subcategories: ['Switch and socket repair', 'Short circuits', 'MCB and electrical panel issues', 'Fan and light installation', 'Earthing problems'],
@@ -85,7 +90,7 @@ export const SAMPLE_PROFESSIONALS: ProfessionalProfile[] = [
     uid: 'demo_pro_meera',
     displayName: 'Meera Deshmukh',
     legalName: 'Meera Vijay Deshmukh',
-    photoUrl: '/src/assets/images/pro_avatar_ac_1798021947950.jpg',
+    photoUrl: proAvatarAcImg,
     primaryCategory: 'ac-cooling',
     secondaryCategories: ['home-appliances'],
     subcategories: ['AC servicing', 'Cooling problems', 'Water leakage', 'Gas leakage diagnosis', 'Washing machine repair', 'RO and water purifier repair'],
@@ -120,7 +125,7 @@ export const SAMPLE_PROFESSIONALS: ProfessionalProfile[] = [
     uid: 'demo_pro_karthik',
     displayName: 'Karthik Reddy',
     legalName: 'Karthik Prasad Reddy',
-    photoUrl: '/src/assets/images/pro_avatar_plumber_1798021946113.jpg',
+    photoUrl: proAvatarPlumberImg,
     primaryCategory: 'plumbing',
     secondaryCategories: ['civil'],
     subcategories: ['Water leakage', 'Tap and pipe repair', 'Kitchen fittings', 'Water tank and motor repair'],
@@ -155,7 +160,7 @@ export const SAMPLE_PROFESSIONALS: ProfessionalProfile[] = [
     uid: 'demo_pro_pending',
     displayName: 'Siddharth Verma',
     legalName: 'Siddharth Anand Verma',
-    photoUrl: '/src/assets/images/pro_avatar_electrician_1798021946192.jpg',
+    photoUrl: proAvatarElectricianImg,
     primaryCategory: 'electrical',
     secondaryCategories: ['locksmith'],
     subcategories: ['Switch and socket repair', 'CCTV installation'],
