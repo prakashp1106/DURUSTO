@@ -57,6 +57,9 @@ jobs:
       - name: Type-check TypeScript
         run: npm run lint
 
+      - name: Run UI foundation verification
+        run: npm run test:ui
+
       - name: Run core logic and rules-parity tests
         run: npm run test:core
 
