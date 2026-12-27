@@ -215,8 +215,8 @@ service cloud.firestore {
         && (!('email' in data) || (data.email is string && data.email.size() <= 200))
         && (!('mobile' in data) || (data.mobile is string && data.mobile.size() <= 24))
         && (!('residentialAddress' in data) || (data.residentialAddress is string && data.residentialAddress.size() <= 400))
-        && (!('policeCheckStatus' in data) || (data.policeCheckStatus is string && data.policeCheckStatus.size() <= 64 && (data.policeCheckStatus in ['NOT_SUBMITTED', 'SUBMITTED', 'PENDING'] || isAdmin())))
-        && (!('reviewNotes' in data) || (data.reviewNotes is string && data.reviewNotes.size() <= 1000 && (data.reviewNotes == '' || isAdmin())))
+        && (!('policeCheckStatus' in data) || (data.policeCheckStatus is string && data.policeCheckStatus.size() <= 64))
+        && (!('reviewNotes' in data) || (data.reviewNotes is string && data.reviewNotes.size() <= 1000))
         && (!('licenseRef' in data) || (data.licenseRef is string && data.licenseRef.size() <= 120))
         && (!('documents' in data) || (data.documents is list && data.documents.size() <= 15));
     }
@@ -776,6 +776,8 @@ service cloud.firestore {
         // larger document schema. This keeps invalid-status writes as ordinary
         // policy denials instead of allowing later validation to mask the reason.
         allow create: if isEmailVerified() && isOwner(uid)
+          && (!('policeCheckStatus' in incoming()) || incoming().policeCheckStatus in ['NOT_SUBMITTED', 'SUBMITTED', 'PENDING'])
+          && (!('reviewNotes' in incoming()) || incoming().reviewNotes == '')
           && isValidProfessionalPrivateVerification(incoming(), uid)
           && isServerTimestamp(incoming().updatedAt);
         allow update: if isEmailVerified()
@@ -784,6 +786,8 @@ service cloud.firestore {
           && (
             isAdmin() ||
             (isOwner(uid)
+              && (!('policeCheckStatus' in incoming()) || incoming().policeCheckStatus in ['NOT_SUBMITTED', 'SUBMITTED', 'PENDING'])
+              && (!('reviewNotes' in incoming()) || incoming().reviewNotes == '')
               && incoming().uid == existing().uid
               && incoming().diff(existing()).affectedKeys().hasOnly(['legalName', 'email', 'mobile', 'residentialAddress', 'licenseRef', 'documents', 'updatedAt']))
           );
