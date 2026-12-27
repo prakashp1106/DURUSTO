@@ -163,6 +163,8 @@ async function main() {
       uid: 'pro_unverified', legalName: 'Spoof', policeCheckStatus: 'CLEARED', updatedAt: new Date(),
     }));
 
+    await assertSucceeds(getDoc(doc(pro1, 'serviceRequests', 'req_1')));
+
     // 3. Exact customer address isolation (hidden pre-CONFIRMED, visible post-CONFIRMED to assigned pro only)
     await assertFails(getDoc(doc(pro1, 'serviceRequests', 'req_1', 'private', 'address')));
     await assertFails(getDoc(doc(pro2, 'serviceRequests', 'req_1', 'private', 'address')));
