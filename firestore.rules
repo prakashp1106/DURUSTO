@@ -12,8 +12,7 @@ service cloud.firestore {
     }
 
     function isEmailVerified() {
-      return request.auth != null
-        && request.auth.token.get('email_verified', false) == true;
+      return isSignedIn() && request.auth.token.email_verified == true;
     }
 
     function isValidId(id) {
@@ -40,8 +39,10 @@ service cloud.firestore {
     // Admin access is granted only by the verified owner email or a server-issued
     // Firebase custom claim. Never trust a client-writable admins/{uid} document.
     function isAdmin() {
-      return isEmailVerified()
-        && request.auth.token.email == 'rinapathak470@gmail.com';
+      return isEmailVerified() && (
+        request.auth.token.email == 'rinapathak470@gmail.com' ||
+        request.auth.token.get('admin', false) == true
+      );
     }
 
     function isAdminVerified() {
@@ -216,8 +217,8 @@ service cloud.firestore {
         && (!('mobile' in data) || (data.mobile is string && data.mobile.size() <= 24))
         && (!('residentialAddress' in data) || (data.residentialAddress is string && data.residentialAddress.size() <= 400))
         && (!('policeCheckStatus' in data) || (data.policeCheckStatus is string && data.policeCheckStatus.size() <= 64))
-        && (!('reviewNotes' in data) || (data.reviewNotes is string && data.reviewNotes.size() <= 1000))
         && (!('licenseRef' in data) || (data.licenseRef is string && data.licenseRef.size() <= 120))
+        && (!('reviewNotes' in data) || (data.reviewNotes is string && data.reviewNotes.size() <= 1000))
         && (!('documents' in data) || (data.documents is list && data.documents.size() <= 15));
     }
 
@@ -772,8 +773,25 @@ service cloud.firestore {
 
       match /private/verification {
         allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
-        allow create: if request.auth != null && request.auth.uid == uid && request.resource.data.policeCheckStatus != 'CLEARED';
-        allow update: if false;
+        // Reject forbidden client-supplied review states before evaluating the
+        // larger document schema. This keeps invalid-status writes as ordinary
+        // policy denials instead of allowing later validation to mask the reason.
+        allow create: if isValidId(uid) && isEmailVerified() && isOwner(uid)
+          && (!('policeCheckStatus' in incoming()) || incoming().policeCheckStatus in ['NOT_SUBMITTED', 'SUBMITTED', 'PENDING'])
+          && (!('reviewNotes' in incoming()) || incoming().reviewNotes == '')
+          && isValidProfessionalPrivateVerification(incoming(), uid)
+          && isServerTimestamp(incoming().updatedAt);
+        allow update: if isValidId(uid) && isEmailVerified()
+          && (!('policeCheckStatus' in incoming()) || incoming().policeCheckStatus in ['NOT_SUBMITTED', 'SUBMITTED', 'PENDING'])
+          && (!('reviewNotes' in incoming()) || incoming().reviewNotes == '' || isAdmin())
+          && isValidProfessionalPrivateVerification(incoming(), uid)
+          && isServerTimestamp(incoming().updatedAt)
+          && (
+            isAdmin() ||
+            (isOwner(uid)
+              && incoming().uid == existing().uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['legalName', 'email', 'mobile', 'residentialAddress', 'licenseRef', 'documents', 'updatedAt']))
+          );
         allow delete: if isAdmin();
       }
     }
