@@ -9,7 +9,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
   initializeTestEnvironment,
-  assertFails,
   assertSucceeds,
 } from '@firebase/rules-unit-testing';
 import {
@@ -21,9 +20,60 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
+import { deleteApp, initializeApp as initializeAdminApp } from 'firebase-admin/app';
+import { getFirestore as getAdminFirestoreSdk } from 'firebase-admin/firestore';
+import {
+  acceptRequestProvisionally,
+  cancelScheduledBooking,
+  confirmScheduledBooking,
+  createFirestoreSchedulingStore,
+  createSlotProposal,
+  respondToSlotProposal,
+  setTestSchedulingStore,
+} from './server/scheduling';
+import { addDaysToDateString, getLocalDateString } from './src/lib/scheduling';
 
 const PROJECT_ID = 'durusto-rules-test';
 const ADMIN_EMAIL = 'rinapathak470@gmail.com';
+
+const RULES_EVAL_ERROR_RE =
+  /evaluation error|expression limit|maximum evaluation|too many expressions|evaluation limit|null value error|undefined on object|function not found|index out of bounds|type mismatch|cannot parse|unable to evaluate|runtime error|invalid argument/i;
+
+function getAssertionLocation(): string {
+  const stack = new Error().stack?.split('\n') ?? [];
+  const frame = stack.find(
+    (line) =>
+      line.includes('firestore.rules.test.ts') &&
+      !line.includes('getAssertionLocation') &&
+      !line.includes('assertFails')
+  );
+  return frame ? frame.trim() : 'unknown location';
+}
+
+/**
+ * Strict replacement for `@firebase/rules-unit-testing`'s `assertFails`.
+ * Fails loudly if Firestore returns a rules evaluation or 1,000-expression-limit
+ * error instead of a genuine `permission-denied` policy rejection.
+ */
+async function assertFails<T>(promise: Promise<T>, label?: string): Promise<void> {
+  const loc = label || getAssertionLocation();
+  try {
+    await promise;
+  } catch (err: unknown) {
+    const code = String((err as { code?: unknown })?.code ?? '');
+    const msg = err instanceof Error ? err.message : String(err);
+    if (RULES_EVAL_ERROR_RE.test(msg)) {
+      assert.fail(`[${loc}] Expected clean permission-denied, got rules evaluation/expression error (${code}): ${msg}`);
+    }
+    assert.equal(
+      code,
+      'permission-denied',
+      `[${loc}] Expected error code 'permission-denied', got '${code}': ${msg}`
+    );
+    return;
+  }
+  assert.fail(`[${loc}] Expected operation to fail with 'permission-denied', but it succeeded.`);
+}
 
 async function main() {
   const rules = fs.readFileSync('./firestore.rules', 'utf8');
@@ -98,20 +148,27 @@ async function main() {
     const pro2 = testEnv.authenticatedContext('pro_2', { email: 'p2@example.com', email_verified: true }).firestore();
     const proUnv = testEnv.authenticatedContext('pro_unverified', { email: 'p3@example.com', email_verified: true }).firestore();
     const admin = testEnv.authenticatedContext('admin_uid', { email: ADMIN_EMAIL, email_verified: true }).firestore();
+    const adminClaim = testEnv.authenticatedContext('admin_claim_uid', {
+      admin: true, email: 'claim-admin@example.com', email_verified: false,
+    }).firestore();
 
     // 1. User-to-user & private info isolation
     await assertFails(getDoc(doc(userB, 'users', 'user_a')));
     await assertFails(getDoc(doc(userB, 'users', 'user_a', 'private', 'info')));
     await assertSucceeds(getDoc(doc(userA, 'users', 'user_a', 'private', 'info')));
-    console.log('PASS [1] User-to-user & private info isolation');
+    await assertSucceeds(getDoc(doc(adminClaim, 'users', 'user_a')));
+    await assertSucceeds(getDoc(doc(adminClaim, 'professionals', 'pro_1', 'private', 'verification')));
+    console.log('PASS [1] User-to-user isolation & server-issued admin custom-claim access');
 
     // 2. Pro-to-pro verification document isolation + spoof protection
     await assertFails(getDoc(doc(pro2, 'professionals', 'pro_1', 'private', 'verification')));
     await assertSucceeds(getDoc(doc(pro1, 'professionals', 'pro_1', 'private', 'verification')));
     await assertSucceeds(getDoc(doc(admin, 'professionals', 'pro_1', 'private', 'verification')));
     await assertFails(setDoc(doc(proUnv, 'professionals', 'pro_unverified', 'private', 'verification'), {
-      uid: 'pro_unverified', legalName: 'Spoof', policeCheckStatus: 'CLEARED', updatedAt: serverTimestamp(),
+      uid: 'pro_unverified', legalName: 'Spoof', policeCheckStatus: 'CLEARED', updatedAt: new Date(),
     }));
+
+    await assertSucceeds(getDoc(doc(pro1, 'serviceRequests', 'req_1')));
 
     // 3. Exact customer address isolation (hidden pre-CONFIRMED, visible post-CONFIRMED to assigned pro only)
     await assertFails(getDoc(doc(pro1, 'serviceRequests', 'req_1', 'private', 'address')));
@@ -126,15 +183,15 @@ async function main() {
     await assertSucceeds(getDoc(doc(pro1, 'serviceRequests', 'req_1', 'messages', 'msg_1')));
     await assertFails(setDoc(doc(pro1, 'serviceRequests', 'req_1', 'messages', 'msg_spoof'), {
       id: 'msg_spoof', senderId: 'user_a', senderName: 'User A', senderRole: 'USER',
-      body: 'Spoofed message', createdAt: serverTimestamp(),
+      body: 'Spoofed message', createdAt: new Date(),
     }));
     await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_1', 'messages', 'msg_sys_user'), {
       id: 'msg_sys_user', senderId: 'system', senderName: 'DURUSTO', senderRole: 'SYSTEM',
-      body: 'Spoofed refund approval', createdAt: serverTimestamp(),
+      body: 'Spoofed refund approval', createdAt: new Date(),
     }));
     await assertFails(setDoc(doc(pro1, 'serviceRequests', 'req_1', 'messages', 'msg_sys_pro'), {
       id: 'msg_sys_pro', senderId: 'system', senderName: 'DURUSTO', senderRole: 'SYSTEM',
-      body: 'Spoofed OTP bypass', createdAt: serverTimestamp(),
+      body: 'Spoofed OTP bypass', createdAt: new Date(),
     }));
     await assertSucceeds(setDoc(doc(userA, 'serviceRequests', 'req_1', 'messages', 'msg_user_ok'), {
       id: 'msg_user_ok', senderId: 'user_a', senderName: 'User A', senderRole: 'USER',
@@ -151,9 +208,9 @@ async function main() {
     console.log('PASS [4] Private chat isolation, SYSTEM message spoofing blocked & legitimate/admin messages allowed');
 
     // 5. Role escalation, self-eligibility, notification scoping & Admin-only protections
-    await assertFails(updateDoc(doc(userA, 'users', 'user_a'), { role: 'ADMIN', updatedAt: serverTimestamp() }));
+    await assertFails(updateDoc(doc(userA, 'users', 'user_a'), { role: 'ADMIN', updatedAt: new Date() }));
     await assertFails(updateDoc(doc(proUnv, 'professionals', 'pro_unverified'), {
-      isEligible: true, verificationStatus: 'Fully Eligible', updatedAt: serverTimestamp(),
+      isEligible: true, verificationStatus: 'Fully Eligible', updatedAt: new Date(),
     }));
     await assertSucceeds(updateDoc(doc(proUnv, 'professionals', 'pro_unverified'), {
       verificationStatus: 'Documents Submitted', updatedAt: serverTimestamp(),
@@ -161,24 +218,24 @@ async function main() {
     await assertFails(getDoc(doc(userA, 'auditLogs', 'log_1')));
     await assertFails(setDoc(doc(userA, 'auditLogs', 'log_fake_admin'), {
       id: 'log_fake_admin', actorId: 'user_a', actorRole: 'ADMIN', action: 'FAKE',
-      targetType: 'USER', targetId: 'user_a', summary: 'Spoof', createdAt: serverTimestamp(),
+      targetType: 'USER', targetId: 'user_a', summary: 'Spoof', createdAt: new Date(),
     }));
     // Notification spoofing checks: arbitrary recipients, ADMIN target, standalone pro spam, unverified target
     await assertFails(setDoc(doc(userA, 'notifications', 'ntf_fake'), {
       id: 'ntf_fake', recipientId: 'admin_uid', recipientRole: 'ADMIN', title: 'Spam',
-      body: 'Fake', read: false, createdAt: serverTimestamp(),
+      body: 'Fake', read: false, createdAt: new Date(),
     }));
     await assertFails(setDoc(doc(userA, 'notifications', 'ntf_to_user_b'), {
       id: 'ntf_to_user_b', recipientId: 'user_b', recipientRole: 'USER', title: 'Spam',
-      body: 'Arbitrary user notification', read: false, createdAt: serverTimestamp(),
+      body: 'Arbitrary user notification', read: false, createdAt: new Date(),
     }));
     await assertFails(setDoc(doc(userA, 'notifications', 'ntf_to_pro_standalone'), {
       id: 'ntf_to_pro_standalone', recipientId: 'pro_1', recipientRole: 'SERVICE_PROFESSIONAL', title: 'Spam',
-      body: 'No pending invite batch', read: false, createdAt: serverTimestamp(),
+      body: 'No pending invite batch', read: false, createdAt: new Date(),
     }));
     await assertFails(setDoc(doc(userA, 'notifications', 'ntf_dispatch_req_1_pro_unverified'), {
       id: 'ntf_dispatch_req_1_pro_unverified', recipientId: 'pro_unverified', recipientRole: 'SERVICE_PROFESSIONAL',
-      refId: 'req_1', title: 'Spam', body: 'Unverified recipient', read: false, createdAt: serverTimestamp(),
+      refId: 'req_1', title: 'Spam', body: 'Unverified recipient', read: false, createdAt: new Date(),
     }));
     await assertSucceeds(setDoc(doc(admin, 'notifications', 'ntf_admin_verify_pro1'), {
       id: 'ntf_admin_verify_pro1', recipientId: 'pro_1', recipientRole: 'SERVICE_PROFESSIONAL',
@@ -188,18 +245,18 @@ async function main() {
 
     // 6. Invalid booking transitions & unauthorized agreement forgery
     await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_1'), {
-      status: 'CONFIRMED', updatedAt: serverTimestamp(), // missing mutual agreement
+      status: 'CONFIRMED', updatedAt: new Date(), // missing mutual agreement
     }));
     await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_1'), {
-      status: 'IN_PROGRESS', updatedAt: serverTimestamp(),
+      status: 'IN_PROGRESS', updatedAt: new Date(),
     }));
     await assertFails(setDoc(doc(pro1, 'serviceRequests', 'req_1', 'agreements', 'v2'), {
       version: 2, proposedBy: 'pro_1', proposedByRole: 'SERVICE_PROFESSIONAL',
       visitCharge: 200, inspectionTerms: 'Terms', initialEstimate: 0, expectedArrival: '30m',
-      userConfirmed: true, proConfirmed: true, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      userConfirmed: true, proConfirmed: true, createdAt: new Date(), updatedAt: new Date(),
     }));
     await assertFails(updateDoc(doc(pro2, 'serviceRequests', 'req_1', 'agreements', 'v1'), {
-      proConfirmed: true, updatedAt: serverTimestamp(),
+      proConfirmed: true, updatedAt: new Date(),
     }));
 
     // 7. Mutual agreement versioning: edit invalidates prior confirmation -> historical version locks
@@ -217,7 +274,7 @@ async function main() {
     await assertSucceeds(proposeV2.commit());
     // Historical v1 must now be immutable to non-admin
     await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_1', 'agreements', 'v1'), {
-      userConfirmed: true, updatedAt: serverTimestamp(),
+      userConfirmed: true, updatedAt: new Date(),
     }));
     // Pro records agreement v2 confirmation WITHOUT directly setting status: CONFIRMED (server-only)
     const confirmV2 = writeBatch(pro1);
@@ -230,19 +287,19 @@ async function main() {
     await assertSucceeds(confirmV2.commit());
     // Direct client CONFIRMED & MUTUAL_SLOT_ACCEPTED bypasses MUST fail for customer, pro, and admin web client
     await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_1'), {
-      status: 'CONFIRMED', updatedAt: serverTimestamp(),
+      status: 'CONFIRMED', updatedAt: new Date(),
     }));
     await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_1'), {
-      status: 'CONFIRMED', updatedAt: serverTimestamp(),
+      status: 'CONFIRMED', updatedAt: new Date(),
     }));
     await assertFails(updateDoc(doc(admin, 'serviceRequests', 'req_1'), {
-      status: 'CONFIRMED', updatedAt: serverTimestamp(),
+      status: 'CONFIRMED', updatedAt: new Date(),
     }));
     await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_1'), {
-      status: 'MUTUAL_SLOT_ACCEPTED', updatedAt: serverTimestamp(),
+      status: 'MUTUAL_SLOT_ACCEPTED', updatedAt: new Date(),
     }));
     await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_1'), {
-      status: 'MUTUAL_SLOT_ACCEPTED', updatedAt: serverTimestamp(),
+      status: 'MUTUAL_SLOT_ACCEPTED', updatedAt: new Date(),
     }));
     // Address MUST remain locked while status is still pre-CONFIRMED
     await assertFails(getDoc(doc(pro1, 'serviceRequests', 'req_1', 'private', 'address')));
@@ -256,7 +313,7 @@ async function main() {
     await assertFails(getDoc(doc(pro2, 'serviceRequests', 'req_1', 'private', 'address')));
     // Cannot flip confirmed back to false
     await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_1', 'agreements', 'v2'), {
-      proConfirmed: false, updatedAt: serverTimestamp(),
+      proConfirmed: false, updatedAt: new Date(),
     }));
     // Assigned pro must be able to advance a CONFIRMED booking through the state machine
     await assertSucceeds(updateDoc(doc(pro1, 'serviceRequests', 'req_1'), {
@@ -297,7 +354,7 @@ async function main() {
     await assertFails(setDoc(doc(userA, 'notifications', 'ntf_spam_dup_pro1'), {
       id: 'ntf_spam_dup_pro1', recipientId: 'pro_1', recipientRole: 'SERVICE_PROFESSIONAL',
       refId: 'req_race', title: 'Spam duplicate', body: 'Arbitrary ID',
-      read: false, createdAt: serverTimestamp(),
+      read: false, createdAt: new Date(),
     }));
 
     const raceAccept = (client: ReturnType<typeof testEnv.authenticatedContext>['firestore'], pid: string, name: string, charge: number) =>
@@ -326,6 +383,15 @@ async function main() {
     ]);
     const wins = results.filter((r) => r.status === 'fulfilled');
     const losses = results.filter((r) => r.status === 'rejected');
+    if (wins.length !== 1 || losses.length !== 1) {
+      console.error('RACE_ACCEPT_DIAGNOSTICS', results.map((result, index) => ({
+        proId: index === 0 ? 'pro_1' : 'pro_2',
+        status: result.status,
+        reason: result.status === 'rejected'
+          ? (result.reason instanceof Error ? { name: result.reason.name, message: result.reason.message, code: (result.reason as { code?: string }).code } : String(result.reason))
+          : null,
+      })));
+    }
     assert.equal(wins.length, 1, 'Exactly one eligible pro must win the race');
     assert.equal(losses.length, 1, 'Exactly one eligible pro must be rejected');
     console.log('PASS [8] Batched dispatch notifications succeeded, duplicate notification ID blocked & atomic first-pro acceptance race passed');
@@ -333,34 +399,34 @@ async function main() {
     // 9. Repair Card ownership & relational validation
     await assertFails(setDoc(doc(userB, 'repairCards', 'card_cross_user'), {
       id: 'card_cross_user', requestId: 'req_1', userId: 'user_b', proId: 'pro_1',
-      categoryId: 'plumbing', resolutionStatus: 'RESOLVED', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      categoryId: 'plumbing', resolutionStatus: 'RESOLVED', createdAt: new Date(), updatedAt: new Date(),
     }));
     await assertFails(setDoc(doc(userB, 'repairCards', 'card_forged_owner'), {
       id: 'card_forged_owner', requestId: 'req_1', userId: 'user_a', proId: 'pro_1',
-      categoryId: 'plumbing', resolutionStatus: 'RESOLVED', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      categoryId: 'plumbing', resolutionStatus: 'RESOLVED', createdAt: new Date(), updatedAt: new Date(),
     }));
     await assertFails(setDoc(doc(userA, 'repairCards', 'card_missing_req'), {
       id: 'card_missing_req', requestId: 'req_does_not_exist', userId: 'user_a', proId: 'pro_1',
-      categoryId: 'plumbing', resolutionStatus: 'RESOLVED', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      categoryId: 'plumbing', resolutionStatus: 'RESOLVED', createdAt: new Date(), updatedAt: new Date(),
     }));
     await assertFails(setDoc(doc(userA, 'repairCards', 'card_wrong_pro'), {
       id: 'card_wrong_pro', requestId: 'req_1', userId: 'user_a', proId: 'pro_2',
-      categoryId: 'plumbing', resolutionStatus: 'RESOLVED', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      categoryId: 'plumbing', resolutionStatus: 'RESOLVED', createdAt: new Date(), updatedAt: new Date(),
     }));
     await assertFails(setDoc(doc(userA, 'repairCards', 'card_wrong_cat'), {
       id: 'card_wrong_cat', requestId: 'req_1', userId: 'user_a', proId: 'pro_1',
-      categoryId: 'electrical', resolutionStatus: 'RESOLVED', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      categoryId: 'electrical', resolutionStatus: 'RESOLVED', createdAt: new Date(), updatedAt: new Date(),
     }));
     await assertFails(setDoc(doc(pro1, 'repairCards', 'card_by_pro'), {
       id: 'card_by_pro', requestId: 'req_1', userId: 'user_a', proId: 'pro_1',
-      categoryId: 'plumbing', resolutionStatus: 'RESOLVED', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      categoryId: 'plumbing', resolutionStatus: 'RESOLVED', createdAt: new Date(), updatedAt: new Date(),
     }));
     await assertSucceeds(setDoc(doc(userA, 'repairCards', 'card_valid_1'), {
       id: 'card_valid_1', requestId: 'req_1', userId: 'user_a', proId: 'pro_1',
       categoryId: 'plumbing', resolutionStatus: 'RESOLVED', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
     }));
     await assertFails(updateDoc(doc(userA, 'repairCards', 'card_valid_1'), {
-      requestId: 'req_race', updatedAt: serverTimestamp(),
+      requestId: 'req_race', updatedAt: new Date(),
     }));
     console.log('PASS [9] Repair Card ownership/relational checks (cross-user, forged owner, missing req, wrong pro, wrong cat, pro create, immutable link blocked; valid create allowed)');
 
@@ -372,16 +438,16 @@ async function main() {
 
     // 11. Mappls location validation & private coordinate isolation
     await assertFails(updateDoc(doc(pro1, 'professionals', 'pro_1'), {
-      lat: 99, lng: 77.64, updatedAt: serverTimestamp(),
+      lat: 99, lng: 77.64, updatedAt: new Date(),
     }));
     await assertFails(updateDoc(doc(pro1, 'professionals', 'pro_1'), {
-      lat: 12.97, lng: 200, updatedAt: serverTimestamp(),
+      lat: 12.97, lng: 200, updatedAt: new Date(),
     }));
     await assertFails(updateDoc(doc(pro1, 'professionals', 'pro_1'), {
-      serviceRadiusKm: 0, updatedAt: serverTimestamp(),
+      serviceRadiusKm: 0, updatedAt: new Date(),
     }));
     await assertFails(updateDoc(doc(pro1, 'professionals', 'pro_1'), {
-      serviceRadiusKm: 150, updatedAt: serverTimestamp(),
+      serviceRadiusKm: 150, updatedAt: new Date(),
     }));
     await assertSucceeds(updateDoc(doc(pro1, 'professionals', 'pro_1'), {
       lat: 12.9716, lng: 77.6412, city: 'Bengaluru', state: 'Karnataka',
@@ -391,7 +457,7 @@ async function main() {
     }));
     // Customer can save structured coordinates + eLoc inside private/address, while invalid coords fail
     await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_race', 'private', 'address'), {
-      fullAddress: 'Flat 401, Indiranagar', latitude: -95, longitude: 77.64, updatedAt: serverTimestamp(),
+      fullAddress: 'Flat 401, Indiranagar', latitude: -95, longitude: 77.64, updatedAt: new Date(),
     }));
     await assertSucceeds(setDoc(doc(userA, 'serviceRequests', 'req_race', 'private', 'address'), {
       fullAddress: 'Flat 401, 100 Feet Rd, Indiranagar',
@@ -415,7 +481,7 @@ async function main() {
     // 12. Evidence authorization/immutability & complaint/appeal isolation
     await assertFails(setDoc(doc(pro2, 'serviceRequests', 'req_1', 'evidence', 'ev_unauth'), {
       id: 'ev_unauth', repairId: 'REP-1001', stage: 'BEFORE', uploaderId: 'pro_2',
-      mediaType: 'video', storageProvider: 'LOCAL_PREVIEW_ONLY', createdAt: serverTimestamp(),
+      mediaType: 'video', storageProvider: 'LOCAL_PREVIEW_ONLY', createdAt: new Date(),
     }));
     await assertSucceeds(setDoc(doc(pro1, 'serviceRequests', 'req_1', 'evidence', 'ev_before_1'), {
       id: 'ev_before_1', repairId: 'REP-1001', stage: 'BEFORE', uploaderId: 'pro_1',
@@ -432,7 +498,7 @@ async function main() {
     await assertFails(setDoc(doc(userA, 'complaints', 'cmp_spoof'), {
       id: 'cmp_spoof', requestId: 'req_1', raisedBy: 'user_a', againstProId: 'pro_1',
       status: 'OPEN', reason: 'Billing issue', adminNotes: 'Fake admin verdict',
-      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      createdAt: new Date(), updatedAt: new Date(),
     }));
     await assertSucceeds(setDoc(doc(userA, 'complaints', 'cmp_ok'), {
       id: 'cmp_ok', requestId: 'req_1', raisedBy: 'user_a', againstProId: 'pro_1',
@@ -456,7 +522,7 @@ async function main() {
     await assertFails(updateDoc(doc(userA, 'consentRecords', 'cns_1'), { granted: false }));
     await assertFails(setDoc(doc(userB, 'consentRecords', 'cns_spoof'), {
       id: 'cns_spoof', userId: 'user_a', purposeId: 'MARKETING_COMMUNICATIONS',
-      granted: true, noticeVersion: '2026-12-v1', source: 'PRIVACY_CENTER', recordedAt: serverTimestamp(),
+      granted: true, noticeVersion: '2026-12-v1', source: 'PRIVACY_CENTER', recordedAt: new Date(),
     }));
     await assertSucceeds(getDoc(doc(admin, 'consentRecords', 'cns_1')));
 
@@ -465,7 +531,7 @@ async function main() {
       id: 'prv_spoof', userId: 'user_a', userRole: 'USER', requestType: 'ERASURE', status: 'COMPLETED',
       subject: 'Fake completion', details: 'Testing spoof', responseNote: 'Forged',
       acknowledgementDueAt: '2026-12-25T00:00:00Z', resolutionDueAt: '2027-01-22T00:00:00Z',
-      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      createdAt: new Date(), updatedAt: new Date(),
     }));
     await assertSucceeds(setDoc(doc(userA, 'privacyRequests', 'prv_1'), {
       id: 'prv_1', userId: 'user_a', userRole: 'USER', requestType: 'DATA_EXPORT', status: 'RECEIVED',
@@ -475,7 +541,7 @@ async function main() {
     }));
     await assertFails(getDoc(doc(userB, 'privacyRequests', 'prv_1')));
     await assertFails(updateDoc(doc(userA, 'privacyRequests', 'prv_1'), {
-      status: 'COMPLETED', responseNote: 'Self-completed', updatedAt: serverTimestamp(),
+      status: 'COMPLETED', responseNote: 'Self-completed', updatedAt: new Date(),
     }));
     await assertSucceeds(updateDoc(doc(admin, 'privacyRequests', 'prv_1'), {
       status: 'ACKNOWLEDGED', responseNote: 'Acknowledged within 48h SLA.', updatedAt: serverTimestamp(),
@@ -486,7 +552,7 @@ async function main() {
       id: 'inc_spoof', title: 'Unauthorized incident', framework: 'CERT_IN_CYBER', severity: 'HIGH',
       category: 'Test', status: 'OPEN', detectedAt: '2026-12-23T06:00:00Z',
       certInRequired: true, dpdpBreachRequired: false, containmentSummary: 'x', evidencePreserved: true,
-      createdBy: 'user_a', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      createdBy: 'user_a', createdAt: new Date(), updatedAt: new Date(),
     }));
     await assertSucceeds(setDoc(doc(admin, 'incidentRegisters', 'inc_1'), {
       id: 'inc_1', title: 'Drill CERT-In + DPDP test', framework: 'DUAL_TRACK', severity: 'MEDIUM',
@@ -511,7 +577,7 @@ async function main() {
     // On req_race (agreementVersion: 1, proAgreedVersion: 1, userAgreedVersion: 0):
     // Pro cannot spoof userAgreedVersion to 1 without customer consent
     await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_race'), {
-      userAgreedVersion: 1, updatedAt: serverTimestamp(),
+      userAgreedVersion: 1, updatedAt: new Date(),
     }));
     // Customer proposes v2 (resets proAgreedVersion to 0)
     const spoofBaseV2 = writeBatch(userA);
@@ -527,7 +593,7 @@ async function main() {
     await assertSucceeds(spoofBaseV2.commit());
     // Customer cannot spoof proAgreedVersion to 2 while agreementVersion stays 2
     await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_race'), {
-      proAgreedVersion: 2, updatedAt: serverTimestamp(),
+      proAgreedVersion: 2, updatedAt: new Date(),
     }));
     // Customer cannot forge proposedByRole: SERVICE_PROFESSIONAL on agreement create
     const roleForge = writeBatch(userA);
@@ -555,12 +621,12 @@ async function main() {
     await assertFails(setDoc(doc(pro1, 'serviceRequests', 'req_1', 'evidence', 'ev_xss'), {
       id: 'ev_xss', repairId: 'REP-1001', stage: 'BEFORE', uploaderId: 'pro_1',
       mediaType: 'photo', storageProvider: 'CLOUDINARY', url: 'javascript:alert(1)',
-      createdAt: serverTimestamp(),
+      createdAt: new Date(),
     }));
     await assertFails(setDoc(doc(pro1, 'serviceRequests', 'req_1', 'evidence', 'ev_http'), {
       id: 'ev_http', repairId: 'REP-1001', stage: 'BEFORE', uploaderId: 'pro_1',
       mediaType: 'photo', storageProvider: 'CLOUDINARY', url: 'http://insecure.example.com/a.jpg',
-      createdAt: serverTimestamp(),
+      createdAt: new Date(),
     }));
     console.log('PASS [14] Counterparty agreement spoofing, role forgery, path/version mismatch & unsafe evidence URLs blocked');
 
@@ -568,29 +634,29 @@ async function main() {
     // Complaint against uninvolved pro or nonexistent request must fail
     await assertFails(setDoc(doc(userA, 'complaints', 'cmp_wrong_pro'), {
       id: 'cmp_wrong_pro', requestId: 'req_1', raisedBy: 'user_a', againstProId: 'pro_2',
-      status: 'OPEN', reason: 'Wrong pro spoof', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      status: 'OPEN', reason: 'Wrong pro spoof', createdAt: new Date(), updatedAt: new Date(),
     }));
     await assertFails(setDoc(doc(userB, 'complaints', 'cmp_outsider'), {
       id: 'cmp_outsider', requestId: 'req_1', raisedBy: 'user_b', againstProId: 'pro_1',
-      status: 'OPEN', reason: 'Outsider complaint', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      status: 'OPEN', reason: 'Outsider complaint', createdAt: new Date(), updatedAt: new Date(),
     }));
     await assertFails(setDoc(doc(userA, 'complaints', 'cmp_missing_req'), {
       id: 'cmp_missing_req', requestId: 'req_does_not_exist', raisedBy: 'user_a', againstProId: 'pro_1',
-      status: 'OPEN', reason: 'Nonexistent booking', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      status: 'OPEN', reason: 'Nonexistent booking', createdAt: new Date(), updatedAt: new Date(),
     }));
     // Pre-populating OTP or payment/price fields on serviceRequest create must fail
     await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_prefill_otp'), {
       id: 'req_prefill_otp', repairId: 'REP-PRE-1', userId: 'user_a', userName: 'User A',
       assignedProId: null, categoryId: 'plumbing', problemText: 'Leaky valve',
       status: 'SUBMITTED', agreementVersion: 0, startOtp: '1234',
-      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      createdAt: new Date(), updatedAt: new Date(),
     }));
     // Non-demo live booking: neither customer nor assigned pro may write startOtp/completionOtp
     await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_1'), {
-      startOtp: '9999', updatedAt: serverTimestamp(),
+      startOtp: '9999', updatedAt: new Date(),
     }));
     await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_1'), {
-      completionOtp: '9999', updatedAt: serverTimestamp(),
+      completionOtp: '9999', updatedAt: new Date(),
     }));
     // Customer cannot mark pro execution statuses (test actual transitions, not a no-op write on already PROVIDER_ARRIVED req_1)
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
@@ -604,14 +670,14 @@ async function main() {
     });
     // Unauthorized customer transition CONFIRMED -> PROVIDER_ARRIVED MUST fail
     await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_confirmed_guard'), {
-      status: 'PROVIDER_ARRIVED', updatedAt: serverTimestamp(),
+      status: 'PROVIDER_ARRIVED', updatedAt: new Date(),
     }));
     // Unauthorized customer transitions from PROVIDER_ARRIVED (req_1) -> START_OTP_VERIFIED / BEFORE_EVIDENCE_PENDING MUST fail
     await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_1'), {
-      status: 'START_OTP_VERIFIED', updatedAt: serverTimestamp(),
+      status: 'START_OTP_VERIFIED', updatedAt: new Date(),
     }));
     await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_1'), {
-      status: 'BEFORE_EVIDENCE_PENDING', updatedAt: serverTimestamp(),
+      status: 'BEFORE_EVIDENCE_PENDING', updatedAt: new Date(),
     }));
     // Legitimate counterpart: assigned pro CAN transition CONFIRMED -> PROVIDER_ARRIVED
     await assertSucceeds(updateDoc(doc(pro1, 'serviceRequests', 'req_confirmed_guard'), {
@@ -621,7 +687,7 @@ async function main() {
     const unauth = testEnv.unauthenticatedContext().firestore();
     await assertFails(getDoc(doc(unauth, 'serviceRequests', 'req_1')));
     await assertFails(updateDoc(doc(unauth, 'serviceRequests', 'req_1'), {
-      status: 'CANCELLED', updatedAt: serverTimestamp(),
+      status: 'CANCELLED', updatedAt: new Date(),
     }));
     // Assigned pro cannot self-approve ESTIMATE_APPROVED
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
@@ -634,7 +700,7 @@ async function main() {
       });
     });
     await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_est'), {
-      status: 'ESTIMATE_APPROVED', updatedAt: serverTimestamp(),
+      status: 'ESTIMATE_APPROVED', updatedAt: new Date(),
     }));
     await assertSucceeds(updateDoc(doc(userA, 'serviceRequests', 'req_est'), {
       status: 'ESTIMATE_APPROVED', updatedAt: serverTimestamp(),
@@ -646,32 +712,32 @@ async function main() {
       id: 'req_demo_spoof', repairId: 'REP-SPOOF-1', userId: 'user_a', userName: 'User A',
       assignedProId: null, categoryId: 'plumbing', problemText: 'Spoofed demo flag',
       status: 'SUBMITTED', agreementVersion: 0, isDemo: true,
-      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      createdAt: new Date(), updatedAt: new Date(),
     }));
     await assertFails(setDoc(doc(pro1, 'serviceRequests', 'req_1', 'evidence', 'ev_bad_type'), {
       id: 'ev_bad_type', repairId: 'REP-1001', stage: 'BEFORE', uploaderId: 'pro_1',
       mediaType: 'executable', storageProvider: 'CLOUDINARY',
-      createdAt: serverTimestamp(),
+      createdAt: new Date(),
     }));
     await assertFails(setDoc(doc(pro1, 'serviceRequests', 'req_1', 'evidence', 'ev_bad_provider'), {
       id: 'ev_bad_provider', repairId: 'REP-1001', stage: 'BEFORE', uploaderId: 'pro_1',
       mediaType: 'video', storageProvider: 'UNKNOWN_BUCKET',
-      createdAt: serverTimestamp(),
+      createdAt: new Date(),
     }));
     // Assigned booking complaint with againstProId: null must fail
     await assertFails(setDoc(doc(userA, 'complaints', 'cmp_null_pro'), {
       id: 'cmp_null_pro', requestId: 'req_1', raisedBy: 'user_a', againstProId: null,
-      status: 'OPEN', reason: 'Bypass assigned pro check', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      status: 'OPEN', reason: 'Bypass assigned pro check', createdAt: new Date(), updatedAt: new Date(),
     }));
     // Unsafe photoUrl scheme on user profile must fail
     await assertFails(updateDoc(doc(userA, 'users', 'user_a'), {
-      photoUrl: 'javascript:alert(1)', updatedAt: serverTimestamp(),
+      photoUrl: 'javascript:alert(1)', updatedAt: new Date(),
     }));
     // Oversized repairCard text field must fail
     await assertFails(setDoc(doc(userA, 'repairCards', 'REP-BIG-1'), {
       id: 'REP-BIG-1', requestId: 'req_1', userId: 'user_a', proId: 'pro_1', categoryId: 'plumbing',
       resolutionStatus: 'RESOLVED', problemText: 'x'.repeat(2500),
-      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      createdAt: new Date(), updatedAt: new Date(),
     }));
     // Writes to messages, agreements, and evidence on terminal CLOSED booking must fail
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
@@ -685,11 +751,11 @@ async function main() {
     });
     await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_closed', 'messages', 'msg_after_close'), {
       id: 'msg_after_close', senderId: 'user_a', senderName: 'User A', senderRole: 'USER',
-      body: 'Should be rejected on closed booking', createdAt: serverTimestamp(),
+      body: 'Should be rejected on closed booking', createdAt: new Date(),
     }));
     await assertFails(setDoc(doc(pro1, 'serviceRequests', 'req_closed', 'evidence', 'ev_after_close'), {
       id: 'ev_after_close', repairId: 'REP-CLOSED-1', stage: 'AFTER', uploaderId: 'pro_1',
-      mediaType: 'video', storageProvider: 'CLOUDINARY', createdAt: serverTimestamp(),
+      mediaType: 'video', storageProvider: 'CLOUDINARY', createdAt: new Date(),
     }));
     console.log('PASS [16] isDemo spoof, evidence enum bounds, terminal-status write locks, complaint null bypass, photoUrl & repairCard bounds blocked');
 
@@ -767,7 +833,7 @@ async function main() {
     await assertFails(getDoc(doc(userA, 'complaints', 'cmp_srv', 'messages', 'cm_srv_priv')));
     await assertFails(getDoc(doc(pro1, 'complaints', 'cmp_srv', 'messages', 'cm_srv_priv')));
     await assertFails(updateDoc(doc(pro1, 'complaints', 'cmp_no_pro'), {
-      status: 'PRO_RESPONDED', proResponse: 'Should fail cleanly', updatedAt: serverTimestamp(),
+      status: 'PRO_RESPONDED', proResponse: 'Should fail cleanly', updatedAt: new Date(),
     }));
     // booking evidence allows mediaType 'image'
     await assertSucceeds(setDoc(doc(pro1, 'serviceRequests', 'req_1', 'evidence', 'ev_image_ok'), {
@@ -824,15 +890,15 @@ async function main() {
     await assertSucceeds(getDoc(doc(userA, 'providerAvailability', 'pro_1')));
     await assertFails(setDoc(doc(pro1, 'providerAvailability', 'pro_1'), {
       proId: 'pro_1', timezone: 'Asia/Kolkata', workingDays: ['Mon', 'Tue', 'Wed'],
-      startHour: 9, endHour: 18, blockedDates: [], blockedPeriods: [], updatedAt: serverTimestamp(),
+      startHour: 9, endHour: 18, blockedDates: [], blockedPeriods: [], updatedAt: new Date(),
     }));
     await assertFails(setDoc(doc(pro2, 'providerAvailability', 'pro_1'), {
       proId: 'pro_1', timezone: 'Asia/Kolkata', workingDays: ['Mon'],
-      startHour: 9, endHour: 18, blockedDates: [], blockedPeriods: [], updatedAt: serverTimestamp(),
+      startHour: 9, endHour: 18, blockedDates: [], blockedPeriods: [], updatedAt: new Date(),
     }));
     await assertFails(setDoc(doc(admin, 'providerAvailability', 'pro_1'), {
       proId: 'pro_1', timezone: 'Asia/Kolkata', workingDays: ['Mon'],
-      startHour: 9, endHour: 18, blockedDates: [], blockedPeriods: [], updatedAt: serverTimestamp(),
+      startHour: 9, endHour: 18, blockedDates: [], blockedPeriods: [], updatedAt: new Date(),
     }));
     console.log('PASS [18] Phase 2 Milestone 1 scheduling rules, slotLocks deny-all, slotProposals & providerAvailability server-write-only & address privacy verified');
 
@@ -847,14 +913,14 @@ async function main() {
         startUtc: '2026-12-28T04:30:00.000Z', endUtc: '2026-12-28T05:30:00.000Z',
         version: 1, proposalId: 'sp_fake', status: 'CONFIRMED', userConfirmedVersion: 1, proConfirmedVersion: 1,
       },
-      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      createdAt: new Date(), updatedAt: new Date(),
     }));
     // Non-zero slotProposalVersion on create MUST fail
     await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_forged_ver'), {
       id: 'req_forged_ver', repairId: 'REP-FV-1', userId: 'user_a', userName: 'User A',
       assignedProId: null, categoryId: 'plumbing', problemText: 'Forged version',
       status: 'SENT_TO_PROVIDERS', agreementVersion: 0, slotProposalVersion: 5,
-      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      createdAt: new Date(), updatedAt: new Date(),
     }));
     // Malformed requestedSlot (out-of-hours) on create MUST fail; valid requestedSlot succeeds
     await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_bad_slot'), {
@@ -865,7 +931,7 @@ async function main() {
         date: '2026-12-28', startTime: '03:00', endTime: '04:00', timezone: 'Asia/Kolkata',
         startUtc: '2026-12-27T21:30:00.000Z', endUtc: '2026-12-27T22:30:00.000Z',
       },
-      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      createdAt: new Date(), updatedAt: new Date(),
     }));
     await assertSucceeds(setDoc(doc(userA, 'serviceRequests', 'req_good_slot'), {
       id: 'req_good_slot', repairId: 'REP-GS-1', userId: 'user_a', userName: 'User A',
@@ -906,28 +972,28 @@ async function main() {
     // Non-pro customer CANNOT write providerAvailability; invalid workingDays/blockedDates/blockedPeriods denied
     await assertFails(setDoc(doc(userA, 'providerAvailability', 'user_a'), {
       proId: 'user_a', timezone: 'Asia/Kolkata', workingDays: ['Mon'],
-      startHour: 9, endHour: 18, blockedDates: [], blockedPeriods: [], updatedAt: serverTimestamp(),
+      startHour: 9, endHour: 18, blockedDates: [], blockedPeriods: [], updatedAt: new Date(),
     }));
     await assertFails(setDoc(doc(pro1, 'providerAvailability', 'pro_1'), {
       proId: 'pro_1', timezone: 'Asia/Kolkata', workingDays: ['Funday'],
-      startHour: 9, endHour: 18, blockedDates: [], blockedPeriods: [], updatedAt: serverTimestamp(),
+      startHour: 9, endHour: 18, blockedDates: [], blockedPeriods: [], updatedAt: new Date(),
     }));
     await assertFails(setDoc(doc(pro1, 'providerAvailability', 'pro_1'), {
       proId: 'pro_1', timezone: 'Asia/Kolkata', workingDays: ['Mon'],
-      startHour: 9, endHour: 18, blockedDates: ['not-a-date'], blockedPeriods: [], updatedAt: serverTimestamp(),
+      startHour: 9, endHour: 18, blockedDates: ['not-a-date'], blockedPeriods: [], updatedAt: new Date(),
     }));
     await assertFails(setDoc(doc(pro1, 'providerAvailability', 'pro_1'), {
       proId: 'pro_1', timezone: 'Asia/Kolkata', workingDays: ['Mon'],
       startHour: 9, endHour: 18, blockedDates: [],
       blockedPeriods: [{ id: 'b1', date: '2026-12-28', startTime: '14:00', endTime: '13:00' }],
-      updatedAt: serverTimestamp(),
+      updatedAt: new Date(),
     }));
     // Client writes to providerAvailability are strictly forbidden even for valid schemas
     await assertFails(setDoc(doc(pro1, 'providerAvailability', 'pro_1'), {
       proId: 'pro_1', timezone: 'Asia/Kolkata', workingDays: ['Mon', 'Tue'],
       startHour: 9, endHour: 18, blockedDates: ['2026-12-30'],
       blockedPeriods: [{ id: 'b1', date: '2026-12-28', startTime: '13:00', endTime: '14:00', reason: 'Lunch' }],
-      updatedAt: serverTimestamp(),
+      updatedAt: new Date(),
     }));
     console.log('PASS [19] Forged scheduledSlot/version create, SLOT_PROPOSAL message forgery & providerAvailability client-write deny verified');
 
@@ -951,11 +1017,11 @@ async function main() {
       }
     });
     // Customer, assigned pro, and admin web client CANNOT directly cancel CONFIRMED / PROVIDER_ARRIVED / IN_PROGRESS
-    await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_lock_conf'), { status: 'CANCELLED', updatedAt: serverTimestamp() }));
-    await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_lock_conf'), { status: 'CANCELLED', updatedAt: serverTimestamp() }));
-    await assertFails(updateDoc(doc(admin, 'serviceRequests', 'req_lock_conf'), { status: 'CANCELLED', updatedAt: serverTimestamp() }));
-    await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_lock_arr'), { status: 'CANCELLED', updatedAt: serverTimestamp() }));
-    await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_lock_prog'), { status: 'CANCELLED', updatedAt: serverTimestamp() }));
+    await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_lock_conf'), { status: 'CANCELLED', updatedAt: new Date() }));
+    await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_lock_conf'), { status: 'CANCELLED', updatedAt: new Date() }));
+    await assertFails(updateDoc(doc(admin, 'serviceRequests', 'req_lock_conf'), { status: 'CANCELLED', updatedAt: new Date() }));
+    await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_lock_arr'), { status: 'CANCELLED', updatedAt: new Date() }));
+    await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_lock_prog'), { status: 'CANCELLED', updatedAt: new Date() }));
     // Pre-confirmation cancellation still succeeds
     await assertSucceeds(updateDoc(doc(userA, 'serviceRequests', 'req_pre_conf'), { status: 'CANCELLED', updatedAt: serverTimestamp() }));
 
@@ -968,7 +1034,7 @@ async function main() {
         date: '2026-02-30', startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata',
         startUtc: '2026-02-30T04:30:00.000Z', endUtc: '2026-02-30T05:30:00.000Z',
       },
-      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      createdAt: new Date(), updatedAt: new Date(),
     }));
     await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_apr31'), {
       id: 'req_apr31', repairId: 'REP-A31', userId: 'user_a', userName: 'User A',
@@ -978,7 +1044,7 @@ async function main() {
         date: '2026-04-31', startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata',
         startUtc: '2026-04-30T04:30:00.000Z', endUtc: '2026-04-30T05:30:00.000Z',
       },
-      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      createdAt: new Date(), updatedAt: new Date(),
     }));
     await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_2hr_slot'), {
       id: 'req_2hr_slot', repairId: 'REP-2H', userId: 'user_a', userName: 'User A',
@@ -988,11 +1054,291 @@ async function main() {
         date: '2026-12-28', startTime: '10:00', endTime: '12:00', timezone: 'Asia/Kolkata',
         startUtc: '2026-12-28T04:30:00.000Z', endUtc: '2026-12-28T06:30:00.000Z',
       },
-      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      createdAt: new Date(), updatedAt: new Date(),
     }));
     console.log('PASS [20] P0 #2 & P1 B: Direct client CANCELLED on lock-holding states, Feb 30 / Apr 31 dates & multi-hour requestedSlot blocked');
 
-    console.log('ALL FIRESTORE EMULATOR SECURITY, CONCURRENCY & AGREEMENT TESTS PASSED.');
+    // 21. Critical Issue B: Strict Gregorian calendar-date validation (leap years, 30/31-day boundaries, year/month/day bounds, UTC ISO) + admin MUTUAL_SLOT_ACCEPTED block
+    const validUtcPair = { startUtc: '2025-03-01T04:30:00.000Z', endUtc: '2025-03-01T05:30:00.000Z' };
+    const makeDateReq = (id: string, date: string, utcPair = validUtcPair) => ({
+      id, repairId: `REP-${id}`, userId: 'user_a', userName: 'User A',
+      assignedProId: null, categoryId: 'plumbing', problemText: `Date rule check ${date}`,
+      status: 'SENT_TO_PROVIDERS', agreementVersion: 0, slotProposalVersion: 0,
+      requestedSlot: { date, startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata', ...utcPair },
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    });
+    // Invalid dates with VALID startUtc/endUtc prove isValidDateString(slot.date) itself rejects them
+    const invalidDates = [
+      '2025-02-29', // non-leap year
+      '2026-02-29', // non-leap year
+      '1900-02-29', // century non-leap year
+      '2100-02-29', // century non-leap year
+      '2025-02-30',
+      '2024-02-30', // even in leap year
+      '2025-02-31',
+      '2025-04-31',
+      '2025-06-31',
+      '2025-09-31',
+      '2025-11-31',
+      '2025-00-15', // invalid month 00
+      '2025-13-01', // invalid month 13
+      '2025-01-00', // invalid day 00
+      '2025-01-32', // invalid day 32
+      '0000-01-01', // invalid year 0000
+    ];
+    for (let i = 0; i < invalidDates.length; i += 1) {
+      const d = invalidDates[i];
+      await assertFails(setDoc(doc(userA, 'serviceRequests', `req_inv_dt_${i}`), makeDateReq(`req_inv_dt_${i}`, d)));
+    }
+    // Valid leap-year, 30-day, 31-day, and year boundary dates MUST succeed
+    const validDates: Array<[string, { startUtc: string; endUtc: string }]> = [
+      ['2000-02-29', { startUtc: '2000-02-29T04:30:00.000Z', endUtc: '2000-02-29T05:30:00.000Z' }],
+      ['2024-02-29', { startUtc: '2024-02-29T04:30:00.000Z', endUtc: '2024-02-29T05:30:00.000Z' }],
+      ['2028-02-29', { startUtc: '2028-02-29T04:30:00.000Z', endUtc: '2028-02-29T05:30:00.000Z' }],
+      ['2025-04-30', { startUtc: '2025-04-30T04:30:00.000Z', endUtc: '2025-04-30T05:30:00.000Z' }],
+      ['2025-11-30', { startUtc: '2025-11-30T04:30:00.000Z', endUtc: '2025-11-30T05:30:00.000Z' }],
+      ['2025-01-31', { startUtc: '2025-01-31T04:30:00.000Z', endUtc: '2025-01-31T05:30:00.000Z' }],
+      ['2025-03-31', { startUtc: '2025-03-31T04:30:00.000Z', endUtc: '2025-03-31T05:30:00.000Z' }],
+      ['2025-05-31', { startUtc: '2025-05-31T04:30:00.000Z', endUtc: '2025-05-31T05:30:00.000Z' }],
+      ['2025-07-31', { startUtc: '2025-07-31T04:30:00.000Z', endUtc: '2025-07-31T05:30:00.000Z' }],
+      ['2025-08-31', { startUtc: '2025-08-31T04:30:00.000Z', endUtc: '2025-08-31T05:30:00.000Z' }],
+      ['2025-10-31', { startUtc: '2025-10-31T04:30:00.000Z', endUtc: '2025-10-31T05:30:00.000Z' }],
+      ['2025-12-31', { startUtc: '2025-12-31T04:30:00.000Z', endUtc: '2025-12-31T05:30:00.000Z' }],
+      ['0001-01-01', { startUtc: '0001-01-01T04:30:00.000Z', endUtc: '0001-01-01T05:30:00.000Z' }],
+      ['9999-12-31', { startUtc: '9999-12-31T04:30:00.000Z', endUtc: '9999-12-31T05:30:00.000Z' }],
+    ];
+    for (let i = 0; i < validDates.length; i += 1) {
+      const [d, utcPair] = validDates[i];
+      await assertSucceeds(setDoc(doc(userA, 'serviceRequests', `req_val_dt_${i}`), makeDateReq(`req_val_dt_${i}`, d, utcPair)));
+    }
+    // Invalid date inside startUtc MUST also fail even when slot.date is valid
+    await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_bad_utc_date'), makeDateReq('req_bad_utc_date', '2025-03-01', {
+      startUtc: '2025-02-29T04:30:00.000Z',
+      endUtc: '2025-03-01T05:30:00.000Z',
+    })));
+    await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_bad_utc_time'), makeDateReq('req_bad_utc_time', '2025-03-01', {
+      startUtc: '2025-03-01T25:00:00.000Z',
+      endUtc: '2025-03-01T26:00:00.000Z',
+    })));
+    // Admin web client cannot directly transition booking to MUTUAL_SLOT_ACCEPTED either
+    await assertFails(updateDoc(doc(admin, 'serviceRequests', 'req_sched'), {
+      status: 'MUTUAL_SLOT_ACCEPTED', updatedAt: new Date(),
+    }));
+    console.log('PASS [21] Strict leap-year/calendar-date/UTC-ISO validation & admin MUTUAL_SLOT_ACCEPTED block verified on Emulator');
+
+    // 22. Critical Issue A: REAL Firestore Emulator Admin SDK transaction regression tests
+    // Exercises actual server/scheduling.ts transactions via db.runTransaction() against the Firestore Emulator
+    // (NOT a mock!), verifying zero read-after-write errors across accept, slot-change lock release, and cancel.
+    const adminApp = initializeAdminApp({ projectId: PROJECT_ID }, 'durusto-rules-admin-test');
+    const adminDb = getAdminFirestoreSdk(adminApp);
+    try {
+      setTestSchedulingStore(createFirestoreSchedulingStore(() => adminDb));
+
+      const futureDay = addDaysToDateString(getLocalDateString(new Date(), 'Asia/Kolkata'), 3);
+      const futureDay2 = addDaysToDateString(futureDay, 1);
+
+      await adminDb.collection('professionals').doc('pro_tx_1').set({
+        uid: 'pro_tx_1', displayName: 'Tx Pro One', isEligible: true,
+        verificationStatus: 'Fully Eligible', availability: 'AVAILABLE',
+        workingDays: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+        workingHours: '06:00 – 21:00', visitCharge: 200, expectedArrivalMin: 30,
+      });
+      await adminDb.collection('professionals').doc('pro_tx_2').set({
+        uid: 'pro_tx_2', displayName: 'Tx Pro Two', isEligible: true,
+        verificationStatus: 'Fully Eligible', availability: 'AVAILABLE',
+        workingDays: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+        workingHours: '06:00 – 21:00', visitCharge: 220, expectedArrivalMin: 35,
+      });
+      // Request with agreementVersion: 0 and NO agreements/v1 document yet (exact repro of read-after-write bug)
+      await adminDb.collection('serviceRequests').doc('req_tx_first').set({
+        id: 'req_tx_first', repairId: 'REP-TX-1', userId: 'user_a', userName: 'User A',
+        assignedProId: null, assignedProName: null, categoryId: 'plumbing',
+        status: 'SENT_TO_PROVIDERS', visitCharge: 200, initialEstimate: 400,
+        agreementVersion: 0, userAgreedVersion: 0, proAgreedVersion: 0, slotProposalVersion: 0,
+        invitedProIds: ['pro_tx_1', 'pro_tx_2'],
+        requestedSlot: {
+          date: futureDay, startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata',
+          startUtc: `${futureDay}T04:30:00.000Z`, endUtc: `${futureDay}T05:30:00.000Z`,
+        },
+        timeline: [], createdAt: new Date(), updatedAt: new Date(),
+      });
+      await adminDb.collection('serviceRequests').doc('req_tx_first').collection('invitations').doc('pro_tx_1').set({
+        proId: 'pro_tx_1', requestId: 'req_tx_first', userId: 'user_a', status: 'PENDING',
+      });
+      await adminDb.collection('serviceRequests').doc('req_tx_first').collection('invitations').doc('pro_tx_2').set({
+        proId: 'pro_tx_2', requestId: 'req_tx_first', userId: 'user_a', status: 'PENDING',
+      });
+      // Unrelated active lock belonging to another booking (must never be released by req_tx_first cancel)
+      await adminDb.collection('providerSlotLocks').doc('lock_unrelated').set({
+        id: 'lock_unrelated', proId: 'pro_tx_1', requestId: 'req_other', repairId: 'REP-OTHER',
+        date: futureDay, startUtc: `${futureDay}T08:30:00.000Z`, endUtc: `${futureDay}T09:30:00.000Z`,
+        timezone: 'Asia/Kolkata', status: 'LOCKED', createdAt: new Date(), updatedAt: new Date(),
+      });
+
+      // First provisional acceptance when agreements/v1 does NOT exist — MUST commit cleanly on real Firestore!
+      const accept1 = await acceptRequestProvisionally({ actorUid: 'pro_tx_1', requestId: 'req_tx_first' });
+      assert.equal(accept1.ok, true, `First provisional accept failed: ${JSON.stringify(accept1)}`);
+      assert.equal(accept1.code, 'PROVISIONALLY_ACCEPTED');
+      assert.ok(accept1.data?.proposal, 'Expected requestedSlot proposal v1 to be created');
+
+      const bookingAfterAccept = (await adminDb.collection('serviceRequests').doc('req_tx_first').get()).data()!;
+      assert.equal(bookingAfterAccept.assignedProId, 'pro_tx_1');
+      assert.equal(bookingAfterAccept.status, 'SLOT_NEGOTIATION');
+      assert.equal(bookingAfterAccept.agreementVersion, 1);
+      assert.equal(bookingAfterAccept.userAgreedVersion, 0);
+      assert.equal(bookingAfterAccept.proAgreedVersion, 0);
+      const agrV1 = (await adminDb.collection('serviceRequests').doc('req_tx_first').collection('agreements').doc('v1').get()).data()!;
+      assert.equal(agrV1.userConfirmed, false, 'Must not introduce implicit customer consent');
+      assert.equal(agrV1.proConfirmed, false, 'Must not introduce implicit provider consent');
+      const inv1 = (await adminDb.collection('serviceRequests').doc('req_tx_first').collection('invitations').doc('pro_tx_1').get()).data()!;
+      const inv2 = (await adminDb.collection('serviceRequests').doc('req_tx_first').collection('invitations').doc('pro_tx_2').get()).data()!;
+      assert.equal(inv1.status, 'ACCEPTED');
+      assert.equal(inv2.status, 'CLOSED_OTHER_ACCEPTED');
+
+      // Duplicate / second provider acceptance MUST fail with 409 and never alter agreements/v1
+      const accept2 = await acceptRequestProvisionally({ actorUid: 'pro_tx_2', requestId: 'req_tx_first' });
+      assert.equal(accept2.statusCode, 409);
+      assert.equal(accept2.code, 'ALREADY_ASSIGNED');
+
+      // Pro accepts requestedSlot v1 -> record mutual agreement v1 -> confirm booking (creates real slot lock)
+      const propV1Id = accept1.data!.proposal!.id;
+      const respV1 = await respondToSlotProposal({
+        actorUid: 'pro_tx_1', actorName: 'Tx Pro One', actorRole: 'SERVICE_PROFESSIONAL',
+        isAdmin: false, requestId: 'req_tx_first', proposalId: propV1Id, decision: 'ACCEPT', expectedVersion: 1,
+      });
+      assert.equal(respV1.ok, true, `respondToSlotProposal failed: ${JSON.stringify(respV1)}`);
+      await adminDb.collection('serviceRequests').doc('req_tx_first').update({
+        agreementVersion: 1, userAgreedVersion: 1, proAgreedVersion: 1,
+      });
+      const conf1 = await confirmScheduledBooking({
+        actorUid: 'user_a', actorName: 'User A', actorRole: 'USER',
+        isAdmin: false, requestId: 'req_tx_first', expectedSlotVersion: 1, expectedAgreementVersion: 1,
+      });
+      assert.equal(conf1.ok, true, `confirmScheduledBooking failed: ${JSON.stringify(conf1)}`);
+      const lock1Id = conf1.data!.lockId;
+      assert.equal((await adminDb.collection('providerSlotLocks').doc(lock1Id).get()).data()!.status, 'LOCKED');
+
+      // Changing slot after CONFIRMED (createSlotProposal) MUST read locks before writes & release old lock cleanly
+      const propV2 = await createSlotProposal({
+        actorUid: 'user_a', actorName: 'User A', actorRole: 'USER', isAdmin: false,
+        requestId: 'req_tx_first', date: futureDay2, startTime: '11:00', endTime: '12:00', timezone: 'Asia/Kolkata',
+      });
+      assert.equal(propV2.ok, true, `Post-CONFIRMED createSlotProposal failed: ${JSON.stringify(propV2)}`);
+      assert.equal((await adminDb.collection('providerSlotLocks').doc(lock1Id).get()).data()!.status, 'RELEASED');
+      assert.equal((await adminDb.collection('serviceRequests').doc('req_tx_first').get()).data()!.userAgreedVersion, 0);
+
+      // Re-accept & re-confirm v2, then cancelScheduledBooking MUST commit cleanly & release only owned lock
+      const respV2 = await respondToSlotProposal({
+        actorUid: 'pro_tx_1', actorName: 'Tx Pro One', actorRole: 'SERVICE_PROFESSIONAL',
+        isAdmin: false, requestId: 'req_tx_first', proposalId: propV2.data!.proposal.id, decision: 'ACCEPT', expectedVersion: 2,
+      });
+      assert.equal(respV2.ok, true);
+      await adminDb.collection('serviceRequests').doc('req_tx_first').update({
+        agreementVersion: 1, userAgreedVersion: 1, proAgreedVersion: 1,
+      });
+      const conf2 = await confirmScheduledBooking({
+        actorUid: 'pro_tx_1', actorName: 'Tx Pro One', actorRole: 'SERVICE_PROFESSIONAL',
+        isAdmin: false, requestId: 'req_tx_first', expectedSlotVersion: 2, expectedAgreementVersion: 1,
+      });
+      assert.equal(conf2.ok, true);
+      const lock2Id = conf2.data!.lockId;
+      // Add a residual PENDING invitation to exercise invitation-update + lock-release in the same tx
+      await adminDb.collection('serviceRequests').doc('req_tx_first').collection('invitations').doc('pro_tx_residual').set({
+        proId: 'pro_tx_residual', requestId: 'req_tx_first', userId: 'user_a', status: 'PENDING',
+      });
+      const cancelRes = await cancelScheduledBooking({
+        actorUid: 'user_a', actorName: 'User A', actorRole: 'USER',
+        requestId: 'req_tx_first', reason: 'Schedule change',
+      });
+      assert.equal(cancelRes.ok, true, `cancelScheduledBooking failed: ${JSON.stringify(cancelRes)}`);
+      assert.deepEqual(cancelRes.data?.releasedLockIds, [lock2Id]);
+      assert.equal((await adminDb.collection('providerSlotLocks').doc(lock2Id).get()).data()!.status, 'RELEASED');
+      assert.equal((await adminDb.collection('providerSlotLocks').doc('lock_unrelated').get()).data()!.status, 'LOCKED', 'Unrelated lock MUST remain LOCKED');
+      assert.equal((await adminDb.collection('serviceRequests').doc('req_tx_first').collection('invitations').doc('pro_tx_residual').get()).data()!.status, 'CANCELLED');
+      assert.equal((await adminDb.collection('serviceRequests').doc('req_tx_first').collection('slotProposals').doc(propV2.data!.proposal.id).get()).data()!.status, 'EXPIRED');
+      console.log('PASS [22] Real Firestore Emulator transaction regression tests passed (accept v1, retry guard, post-CONFIRMED slot change, cancel & lock isolation)');
+
+      // 23. Phase 2 M2: schedulingIdempotency deny-all rules & real Firestore Emulator atomic idempotency tests
+      await adminDb.collection('schedulingIdempotency').doc('schidem_seed_1').set({
+        id: 'schidem_seed_1', actorUid: 'user_a', action: 'CREATE_PROPOSAL', requestId: 'req_tx_first',
+        statusCode: 201, responseCode: 'SLOT_PROPOSED', responseOk: true,
+        createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      });
+      await assertFails(getDoc(doc(userA, 'schedulingIdempotency', 'schidem_seed_1')), 'schedulingIdempotency customer read');
+      await assertFails(getDoc(doc(pro1, 'schedulingIdempotency', 'schidem_seed_1')), 'schedulingIdempotency pro read');
+      await assertFails(getDoc(doc(admin, 'schedulingIdempotency', 'schidem_seed_1')), 'schedulingIdempotency admin read');
+      await assertFails(setDoc(doc(userA, 'schedulingIdempotency', 'schidem_spoof'), {
+        id: 'schidem_spoof', actorUid: 'user_a',
+      }), 'schedulingIdempotency client write');
+
+      const idemDay = addDaysToDateString(futureDay2, 2);
+      await adminDb.collection('serviceRequests').doc('req_tx_idem').set({
+        id: 'req_tx_idem', repairId: 'REP-TX-IDEM', userId: 'user_a', userName: 'User A',
+        assignedProId: 'pro_tx_1', assignedProName: 'Tx Pro One', categoryId: 'plumbing',
+        status: 'SLOT_NEGOTIATION', visitCharge: 200, initialEstimate: 400,
+        agreementVersion: 1, userAgreedVersion: 0, proAgreedVersion: 0, slotProposalVersion: 0,
+        invitedProIds: ['pro_tx_1'], timeline: [], createdAt: new Date(), updatedAt: new Date(),
+      });
+      const idemKey = 'emu-prop-key-0001';
+      const [r1, r2] = await Promise.all([
+        createSlotProposal({
+          actorUid: 'user_a', actorName: 'User A', actorRole: 'USER', isAdmin: false,
+          requestId: 'req_tx_idem', date: idemDay, startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata',
+          idempotencyKey: idemKey,
+        }),
+        createSlotProposal({
+          actorUid: 'user_a', actorName: 'User A', actorRole: 'USER', isAdmin: false,
+          requestId: 'req_tx_idem', date: idemDay, startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata',
+          idempotencyKey: idemKey,
+        }),
+      ]);
+      assert.equal(r1.ok, true, `Concurrent idempotent call 1 failed: ${JSON.stringify(r1)}`);
+      assert.equal(r2.ok, true, `Concurrent idempotent call 2 failed: ${JSON.stringify(r2)}`);
+      assert.equal(r1.data!.proposal.id, r2.data!.proposal.id, 'Concurrent retries must return identical proposal ID');
+      assert.equal(
+        Number(Boolean(r1.idempotentReplay)) + Number(Boolean(r2.idempotentReplay)),
+        1,
+        'Exactly one concurrent call executes and the other replays from receipt'
+      );
+      const proposalsSnap = await adminDb.collection('serviceRequests').doc('req_tx_idem').collection('slotProposals').get();
+      assert.equal(proposalsSnap.size, 1, 'Concurrent retries must create only ONE slot proposal');
+
+      const mismatchRes = await createSlotProposal({
+        actorUid: 'user_a', actorName: 'User A', actorRole: 'USER', isAdmin: false,
+        requestId: 'req_tx_idem', date: idemDay, startTime: '11:00', endTime: '12:00', timezone: 'Asia/Kolkata',
+        idempotencyKey: idemKey,
+      });
+      assert.equal(mismatchRes.statusCode, 409);
+      assert.equal(mismatchRes.code, 'IDEMPOTENCY_KEY_PAYLOAD_MISMATCH');
+
+      // Simulate restart by creating a fresh store instance backed by the same Firestore Emulator DB
+      setTestSchedulingStore(createFirestoreSchedulingStore(() => adminDb));
+      const postRestartReplay = await createSlotProposal({
+        actorUid: 'user_a', actorName: 'User A', actorRole: 'USER', isAdmin: false,
+        requestId: 'req_tx_idem', date: idemDay, startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata',
+        idempotencyKey: idemKey,
+      });
+      assert.equal(postRestartReplay.ok, true);
+      assert.equal(postRestartReplay.idempotentReplay, true);
+      assert.equal(postRestartReplay.data!.proposal.id, r1.data!.proposal.id);
+
+      // Expiry enforcement MUST NOT rely on TTL deletion
+      const futureAfterExpiry = new Date(Date.now() + 25 * 3_600_000);
+      const expiredRes = await createSlotProposal({
+        actorUid: 'user_a', actorName: 'User A', actorRole: 'USER', isAdmin: false,
+        requestId: 'req_tx_idem', date: idemDay, startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata',
+        idempotencyKey: idemKey, now: futureAfterExpiry,
+      });
+      assert.equal(expiredRes.statusCode, 409);
+      assert.equal(expiredRes.code, 'IDEMPOTENCY_KEY_EXPIRED');
+      console.log('PASS [23] M2 schedulingIdempotency deny-all rules & Emulator atomic replay/concurrency/mismatch/restart/expiry verified');
+    } finally {
+      setTestSchedulingStore(null);
+      await adminDb.terminate();
+      await deleteApp(adminApp);
+    }
+
+    console.log('ALL FIRESTORE EMULATOR SECURITY, CONCURRENCY, AGREEMENT & IDEMPOTENCY TESTS PASSED.');
   } finally {
     await testEnv.cleanup();
   }

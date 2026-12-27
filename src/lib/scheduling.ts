@@ -142,8 +142,9 @@ export function isValidTimeZone(tz: string): boolean {
 export function isValidCalendarDate(dateStr: string): boolean {
   if (typeof dateStr !== 'string' || !DATE_REGEX.test(dateStr)) return false;
   const [y, m, d] = dateStr.split('-').map(Number);
-  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
-  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (y < 1 || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(0);
+  dt.setUTCFullYear(y, m - 1, d);
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
 
@@ -672,3 +673,137 @@ export function canAcceptSlotProposal(params: {
   }
   return { ok: true };
 }
+
+/**
+ * Pure, zero-dependency client-side idempotency key manager for scheduling mutations.
+ *
+ * Ensures that:
+ * - Concurrent duplicate calls (e.g., double-clicks) share the same `Idempotency-Key`.
+ * - Retries after network errors, timeouts, 408, 429, or 5xx responses reuse the same key.
+ * - Committed successes (`ok: true`) and terminal 4xx rejections clear the pending entry
+ *   so subsequent deliberate user actions generate a fresh key.
+ * - Stale responses from an earlier key never overwrite or clear a newer key for the same action.
+ * - Keys are scoped to `actorUid + action + targetId + canonicalPayload` and cleared on sign-out.
+ */
+export const SCHEDULING_IDEMPOTENCY_CLIENT_TTL_MS = 23 * 60 * 60 * 1000;
+
+export interface SchedulingIdempotencyLease {
+  readonly cacheKey: string;
+  readonly key: string;
+  readonly reused: boolean;
+}
+
+export type SchedulingIdempotencySettlement = 'clear' | 'retain';
+
+export function stableSerializeForIdempotency(value: unknown): string {
+  if (value === null) return 'null';
+  const t = typeof value;
+  if (t === 'number') return Number.isFinite(value) ? JSON.stringify(value) : 'null';
+  if (t === 'boolean' || t === 'string') return JSON.stringify(value);
+  if (t !== 'object') return 'null';
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => (item === undefined ? 'null' : stableSerializeForIdempotency(item))).join(',')}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const entries = Object.keys(obj)
+    .filter((k) => obj[k] !== undefined)
+    .sort()
+    .map((k) => `${JSON.stringify(k)}:${stableSerializeForIdempotency(obj[k])}`);
+  return `{${entries.join(',')}}`;
+}
+
+function generateClientSchedulingKey(prefix: string): string {
+  const safePrefix = prefix.replace(/[^a-zA-Z0-9-]/g, '').slice(0, 16) || 'sch';
+  const rand =
+    typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID().replace(/[^a-zA-Z0-9-]/g, '')
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}-${Math.random().toString(36).slice(2, 12)}`;
+  return `${safePrefix}-${rand}`.slice(0, 64);
+}
+
+export function classifySchedulingResponseForIdempotency(
+  status: number,
+  ok: boolean,
+  code?: string
+): SchedulingIdempotencySettlement {
+  if (ok) return 'clear';
+  if (status === 408 || status === 429 || status >= 500) return 'retain';
+  if (status === 409 && (code === 'IDEMPOTENCY_KEY_EXPIRED' || code === 'IDEMPOTENCY_KEY_PAYLOAD_MISMATCH')) {
+    return 'clear';
+  }
+  return 'clear';
+}
+
+export class SchedulingIdempotencyKeyManager {
+  private readonly pending = new Map<string, { key: string; actorUid: string; expiresAt: number }>();
+  private readonly ttlMs: number;
+  private readonly nowFn: () => number;
+  private readonly keyGenFn: (prefix: string) => string;
+
+  constructor(options?: { ttlMs?: number; nowFn?: () => number; keyGenFn?: (prefix: string) => string }) {
+    this.ttlMs = options?.ttlMs ?? SCHEDULING_IDEMPOTENCY_CLIENT_TTL_MS;
+    this.nowFn = options?.nowFn ?? (() => Date.now());
+    this.keyGenFn = options?.keyGenFn ?? generateClientSchedulingKey;
+  }
+
+  private pruneExpired(nowMs: number): void {
+    for (const [cacheKey, entry] of this.pending.entries()) {
+      if (nowMs >= entry.expiresAt) {
+        this.pending.delete(cacheKey);
+      }
+    }
+  }
+
+  acquire(params: {
+    actorUid: string;
+    action: string;
+    targetId: string;
+    payload: unknown;
+    prefix: string;
+  }): SchedulingIdempotencyLease {
+    const nowMs = this.nowFn();
+    this.pruneExpired(nowMs);
+    const actor = params.actorUid || '__anon__';
+    const cacheKey = `${actor}|${params.action}|${params.targetId}|${stableSerializeForIdempotency(params.payload)}`;
+    const existing = this.pending.get(cacheKey);
+    if (existing && nowMs < existing.expiresAt) {
+      return { cacheKey, key: existing.key, reused: true };
+    }
+    const key = this.keyGenFn(params.prefix);
+    this.pending.set(cacheKey, {
+      key,
+      actorUid: actor,
+      expiresAt: nowMs + this.ttlMs,
+    });
+    return { cacheKey, key, reused: false };
+  }
+
+  settle(lease: SchedulingIdempotencyLease, outcome: SchedulingIdempotencySettlement): void {
+    const existing = this.pending.get(lease.cacheKey);
+    if (!existing || existing.key !== lease.key) return;
+    if (outcome === 'clear') {
+      this.pending.delete(lease.cacheKey);
+    } else if (this.nowFn() >= existing.expiresAt) {
+      this.pending.delete(lease.cacheKey);
+    }
+  }
+
+  clearForActor(actorUid: string): void {
+    const actor = actorUid || '__anon__';
+    for (const [cacheKey, entry] of this.pending.entries()) {
+      if (entry.actorUid === actor) {
+        this.pending.delete(cacheKey);
+      }
+    }
+  }
+
+  clearAll(): void {
+    this.pending.clear();
+  }
+
+  size(): number {
+    this.pruneExpired(this.nowFn());
+    return this.pending.size;
+  }
+}
+

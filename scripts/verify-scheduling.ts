@@ -13,14 +13,18 @@ import {
   addDaysToDateString,
   buildDefaultAvailabilitySchedule,
   buildSlotLockKey,
+  classifySchedulingResponseForIdempotency,
   getLocalDateString,
+  isValidCalendarDate,
   localDateTimeToUtcIso,
   resolveLocalDateTimeToUtc,
+  SchedulingIdempotencyKeyManager,
   validateBlockedPeriod,
   validateOneHourSlot,
 } from '../src/lib/scheduling';
 import {
   acceptRequestProvisionally,
+  buildSchedulingIdempotencyReceiptId,
   cancelScheduledBooking,
   confirmScheduledBooking,
   createSlotProposal,
@@ -32,6 +36,7 @@ import {
   type ProviderSlotLock,
   type SchedulingAuditEvent,
   type SchedulingBookingDoc,
+  type SchedulingIdempotencyReceipt,
   type SchedulingInvitationDoc,
   type SchedulingProDoc,
   type SchedulingStore,
@@ -49,27 +54,54 @@ function createInMemorySchedulingStore() {
   const agreements = new Map<string, Record<string, unknown>>();
   const chatMessages = new Map<string, Array<Record<string, unknown>>>();
   const auditEvents: SchedulingAuditEvent[] = [];
+  const idempotencyReceipts = new Map<string, SchedulingIdempotencyReceipt>();
+  let failNextTxOnce = false;
 
   // Serialize async transactions to model Firestore atomic transaction semantics deterministically
   let txChain = Promise.resolve();
 
-  const store: SchedulingStore = {
+  const buildStore = (): SchedulingStore => ({
     mode: 'INJECTED_MOCK',
     runAtomic<T>(fn: (tx: SchedulingTxContext) => Promise<T>): Promise<T> {
       const next = txChain.then(async () => {
+        if (failNextTxOnce) {
+          failNextTxOnce = false;
+          throw new SchedulingStoreUnavailableError('SIMULATED_TRANSIENT_TX_FAILURE');
+        }
+        // Snapshot mutable maps so thrown transactions roll back atomically (matching Firestore).
+        const snapAvail = structuredClone(avail);
+        const snapBookings = structuredClone(bookings);
+        const snapInvs = structuredClone(invitations);
+        const snapProposals = structuredClone(proposals);
+        const snapLocks = structuredClone(locks);
+        const snapAgreements = structuredClone(agreements);
+        const snapMessages = structuredClone(chatMessages);
+        const snapAuditLen = auditEvents.length;
+        const snapReceipts = structuredClone(idempotencyReceipts);
+        // Strictly enforce Firestore's invariant: ALL reads must occur before ANY write.
+        let hasWritten = false;
+        const assertReadBeforeWrite = (op: string) => {
+          if (hasWritten) {
+            throw new Error(`Firestore transactions require all reads to be executed before all writes. (attempted ${op} after write)`);
+          }
+        };
         const tx: SchedulingTxContext = {
           async getProfessional(proId) {
+            assertReadBeforeWrite('getProfessional');
             const p = pros.get(proId);
             return p ? structuredClone(p) : null;
           },
           async getAvailability(proId) {
+            assertReadBeforeWrite('getAvailability');
             const a = avail.get(proId);
             return a ? structuredClone(a) : null;
           },
           async saveAvailability(schedule) {
+            hasWritten = true;
             avail.set(schedule.proId, structuredClone(schedule));
           },
           async getBooking(idOrRepairId) {
+            assertReadBeforeWrite('getBooking');
             const direct = bookings.get(idOrRepairId);
             if (direct) return structuredClone(direct);
             for (const b of bookings.values()) {
@@ -78,14 +110,17 @@ function createInMemorySchedulingStore() {
             return null;
           },
           async updateBooking(requestId, patch) {
+            hasWritten = true;
             const cur = bookings.get(requestId);
             if (cur) bookings.set(requestId, { ...cur, ...structuredClone(patch) });
           },
           async getInvitation(requestId, proId) {
+            assertReadBeforeWrite('getInvitation');
             const inv = invitations.get(`${requestId}:${proId}`);
             return inv ? structuredClone(inv) : null;
           },
           async listInvitations(requestId) {
+            assertReadBeforeWrite('listInvitations');
             const out: SchedulingInvitationDoc[] = [];
             for (const inv of invitations.values()) {
               if (inv.requestId === requestId) out.push(structuredClone(inv));
@@ -93,18 +128,22 @@ function createInMemorySchedulingStore() {
             return out;
           },
           async updateInvitation(requestId, proId, patch) {
+            hasWritten = true;
             const key = `${requestId}:${proId}`;
             const cur = invitations.get(key);
             if (cur) invitations.set(key, { ...cur, ...patch });
           },
           async listProposals(requestId) {
+            assertReadBeforeWrite('listProposals');
             return structuredClone(proposals.get(requestId) || []).sort((a, b) => b.version - a.version);
           },
           async getProposal(requestId, proposalId) {
+            assertReadBeforeWrite('getProposal');
             const found = (proposals.get(requestId) || []).find((p) => p.id === proposalId);
             return found ? structuredClone(found) : null;
           },
           async saveProposal(proposal) {
+            hasWritten = true;
             const list = proposals.get(proposal.requestId) || [];
             const idx = list.findIndex((p) => p.id === proposal.id);
             if (idx >= 0) list[idx] = structuredClone(proposal);
@@ -112,6 +151,7 @@ function createInMemorySchedulingStore() {
             proposals.set(proposal.requestId, list);
           },
           async listProviderLocks(proId, dateHint) {
+            assertReadBeforeWrite('listProviderLocks');
             const window =
               dateHint
                 ? new Set([
@@ -125,14 +165,17 @@ function createInMemorySchedulingStore() {
               .map((l) => structuredClone(l));
           },
           async saveProviderLock(lock) {
+            hasWritten = true;
             locks.set(lock.id, structuredClone(lock));
           },
-          async listBookingLocks(requestId: string, proId: string) {
+          async listBookingLocks(requestId, proId) {
+            assertReadBeforeWrite('listBookingLocks');
             return Array.from(locks.values())
-              .filter((lock) => lock.requestId === requestId && lock.proId === proId)
-              .map((lock) => structuredClone(lock));
+              .filter((l) => l.requestId === requestId && l.proId === proId && l.status === 'LOCKED')
+              .map((l) => structuredClone(l));
           },
-          async releaseLocksByIds(lockIds: string[]) {
+          async releaseLocksByIds(lockIds) {
+            hasWritten = true;
             for (const id of lockIds) {
               const lock = locks.get(id);
               if (lock && lock.status === 'LOCKED') {
@@ -140,23 +183,49 @@ function createInMemorySchedulingStore() {
               }
             }
           },
-          async agreementExists(requestId: string, version: number) {
+          async agreementExists(requestId, version) {
+            assertReadBeforeWrite('agreementExists');
             return agreements.has(`${requestId}:v${version}`);
           },
           async createAgreement(requestId, agreement) {
+            hasWritten = true;
             const key = `${requestId}:v${agreement.version}`;
             agreements.set(key, structuredClone(agreement) as unknown as Record<string, unknown>);
           },
           async appendStructuredChatMessage(requestId, msg) {
+            hasWritten = true;
             const list = chatMessages.get(requestId) || [];
             list.push(structuredClone(msg));
             chatMessages.set(requestId, list);
           },
           async appendAuditEvent(event) {
+            hasWritten = true;
             auditEvents.push(structuredClone(event));
           },
+          async getIdempotencyReceipt(receiptId) {
+            assertReadBeforeWrite('getIdempotencyReceipt');
+            const r = idempotencyReceipts.get(receiptId);
+            return r ? structuredClone(r) : null;
+          },
+          async saveIdempotencyReceipt(receipt) {
+            hasWritten = true;
+            idempotencyReceipts.set(receipt.id, structuredClone(receipt));
+          },
         };
-        return fn(tx);
+        try {
+          return await fn(tx);
+        } catch (err) {
+          avail.clear(); snapAvail.forEach((v, k) => avail.set(k, v));
+          bookings.clear(); snapBookings.forEach((v, k) => bookings.set(k, v));
+          invitations.clear(); snapInvs.forEach((v, k) => invitations.set(k, v));
+          proposals.clear(); snapProposals.forEach((v, k) => proposals.set(k, v));
+          locks.clear(); snapLocks.forEach((v, k) => locks.set(k, v));
+          agreements.clear(); snapAgreements.forEach((v, k) => agreements.set(k, v));
+          chatMessages.clear(); snapMessages.forEach((v, k) => chatMessages.set(k, v));
+          auditEvents.length = snapAuditLen;
+          idempotencyReceipts.clear(); snapReceipts.forEach((v, k) => idempotencyReceipts.set(k, v));
+          throw err;
+        }
       });
       txChain = next.then(
         () => undefined,
@@ -164,9 +233,27 @@ function createInMemorySchedulingStore() {
       );
       return next;
     },
-  };
+  });
 
-  return { store, pros, avail, bookings, invitations, proposals, locks, agreements, chatMessages, auditEvents };
+  const store = buildStore();
+
+  return {
+    store,
+    buildFreshStoreAfterRestart: buildStore,
+    triggerFailNextTxOnce: () => {
+      failNextTxOnce = true;
+    },
+    pros,
+    avail,
+    bookings,
+    invitations,
+    proposals,
+    locks,
+    agreements,
+    chatMessages,
+    auditEvents,
+    idempotencyReceipts,
+  };
 }
 
 function seedBaseFixture(mem: ReturnType<typeof createInMemorySchedulingStore>, dayA: string, dayB: string) {
@@ -818,8 +905,358 @@ async function run() {
   assert.equal(dstAmbBlock.valid, false, 'Fall-back ambiguous blocked period must be rejected');
   console.log('PASS [24] P1 F: validateBlockedPeriod rejects nonexistent & ambiguous DST times in America/New_York');
 
+  // [25] Critical A & B: strict read-before-write tx verified across all flows + existing agreements/v1 never overwritten + calendar-date parity
+  mem.bookings.set('req_existing_agr', {
+    id: 'req_existing_agr', repairId: 'REP-AGR-1', userId: 'user_a', userName: 'Anita Rao',
+    assignedProId: null, assignedProName: null, categoryId: 'plumbing',
+    status: 'SENT_TO_PROVIDERS', visitCharge: 200, initialEstimate: 300,
+    agreementVersion: 0, userAgreedVersion: 0, proAgreedVersion: 0,
+    invitedProIds: ['pro_1'], slotProposalVersion: 0, timeline: [],
+  });
+  mem.invitations.set('req_existing_agr:pro_1', { proId: 'pro_1', requestId: 'req_existing_agr', userId: 'user_a', status: 'PENDING' });
+  const preExistingV1 = {
+    version: 1, proposedBy: 'seed', proposedByRole: 'SYSTEM', visitCharge: 99,
+    inspectionTerms: 'Existing agreement must not be overwritten', initialEstimate: 99,
+    expectedArrival: '15m', userConfirmed: false, proConfirmed: false,
+    createdAt: fixedNow.toISOString(), updatedAt: fixedNow.toISOString(),
+  };
+  mem.agreements.set('req_existing_agr:v1', preExistingV1);
+  const existingAgrRes = await acceptRequestProvisionally({ actorUid: 'pro_1', requestId: 'req_existing_agr', now: fixedNow });
+  assert.equal(existingAgrRes.ok, true);
+  assert.equal((mem.agreements.get('req_existing_agr:v1') as { visitCharge: number }).visitCharge, 99, 'Existing agreements/v1 must not be overwritten');
+  const dupAcceptRes = await acceptRequestProvisionally({ actorUid: 'pro_1', requestId: 'req_existing_agr', now: fixedNow });
+  assert.equal(dupAcceptRes.statusCode, 409);
+  assert.equal(dupAcceptRes.code, 'ALREADY_ASSIGNED');
+
+  // Strict Gregorian calendar-date checks matching firestore.rules
+  for (const okDate of ['0001-01-01', '2000-02-29', '2024-02-29', '2028-02-29', '2025-01-31', '2025-03-31', '2025-04-30', '2025-05-31', '2025-06-30', '2025-07-31', '2025-08-31', '2025-09-30', '2025-10-31', '2025-11-30', '2025-12-31', '9999-12-31']) {
+    assert.equal(isValidCalendarDate(okDate), true, `Expected valid date: ${okDate}`);
+  }
+  for (const badDate of ['0000-01-01', '1900-02-29', '2025-02-29', '2026-02-29', '2100-02-29', '2024-02-30', '2025-02-30', '2025-02-31', '2025-04-31', '2025-06-31', '2025-09-31', '2025-11-31', '2025-00-15', '2025-13-01', '2025-01-00', '2025-01-32']) {
+    assert.equal(isValidCalendarDate(badDate), false, `Expected invalid date: ${badDate}`);
+  }
+  console.log('PASS [25] Read-before-write tx invariant enforced across all scheduling flows, agreements/v1 never overwritten & strict calendar dates verified');
+
+  // [26] M2 Idempotency: replay across all 6 scheduling mutations with zero duplicate side effects
+  const idemDay = addDaysToDateString(dayA, 15);
+  mem.bookings.set('req_idem_1', {
+    id: 'req_idem_1', repairId: 'REP-IDEM-1', userId: 'user_a', userName: 'Anita Rao',
+    assignedProId: null, assignedProName: null, categoryId: 'plumbing',
+    status: 'SENT_TO_PROVIDERS', visitCharge: 200, initialEstimate: 350,
+    agreementVersion: 0, userAgreedVersion: 0, proAgreedVersion: 0,
+    invitedProIds: ['pro_1', 'pro_2'], slotProposalVersion: 0, timeline: [],
+  });
+  mem.invitations.set('req_idem_1:pro_1', { proId: 'pro_1', requestId: 'req_idem_1', userId: 'user_a', status: 'PENDING' });
+  mem.invitations.set('req_idem_1:pro_2', { proId: 'pro_2', requestId: 'req_idem_1', userId: 'user_a', status: 'PENDING' });
+
+  const availKey = 'idem-avail-0001';
+  const availAuditBefore = mem.auditEvents.length;
+  const av1 = await updateProviderAvailability({
+    actorUid: 'pro_1', actorRole: 'SERVICE_PROFESSIONAL', proId: 'pro_1',
+    timezone: 'Asia/Kolkata', workingDays: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+    startHour: 6, endHour: 21, blockedDates: [dayBlocked], blockedPeriods: [], idempotencyKey: availKey, now: fixedNow,
+  });
+  const av2 = await updateProviderAvailability({
+    actorUid: 'pro_1', actorRole: 'SERVICE_PROFESSIONAL', proId: 'pro_1',
+    timezone: 'Asia/Kolkata', workingDays: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+    startHour: 6, endHour: 21, blockedDates: [dayBlocked], blockedPeriods: [], idempotencyKey: availKey, now: fixedNow,
+  });
+  assert.equal(av1.ok, true);
+  assert.equal(av2.ok, true);
+  assert.equal(av2.idempotentReplay, true);
+  assert.equal(mem.auditEvents.length, availAuditBefore + 1, 'Availability replay must not emit duplicate audit log');
+
+  const acceptKey = 'idem-accept-0001';
+  const accAuditBefore = mem.auditEvents.length;
+  const ac1 = await acceptRequestProvisionally({ actorUid: 'pro_1', requestId: 'req_idem_1', idempotencyKey: acceptKey, now: fixedNow });
+  const ac2 = await acceptRequestProvisionally({ actorUid: 'pro_1', requestId: 'req_idem_1', idempotencyKey: acceptKey, now: fixedNow });
+  assert.equal(ac1.ok, true);
+  assert.equal(ac2.ok, true);
+  assert.equal(ac2.idempotentReplay, true);
+  assert.equal(mem.auditEvents.length, accAuditBefore + 1, 'Accept replay must not emit duplicate audit log');
+
+  // [29] Concurrent duplicate retries (3 parallel calls) -> exactly 1 execution & 2 replays, 1 proposal, 1 audit entry
+  const propKey = 'idem-prop-concurrent-0001';
+  const propAuditBefore = mem.auditEvents.length;
+  const [cp1, cp2, cp3] = await Promise.all([
+    createSlotProposal({
+      actorUid: 'user_a', actorName: 'Anita Rao', actorRole: 'USER', isAdmin: false,
+      requestId: 'req_idem_1', date: idemDay, startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata', note: 'Morning visit',
+      idempotencyKey: propKey, now: fixedNow,
+    }),
+    createSlotProposal({
+      actorUid: 'user_a', actorName: 'Anita Rao', actorRole: 'USER', isAdmin: false,
+      requestId: 'req_idem_1', date: idemDay, startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata', note: 'Morning visit',
+      idempotencyKey: propKey, now: fixedNow,
+    }),
+    createSlotProposal({
+      actorUid: 'user_a', actorName: 'Anita Rao', actorRole: 'USER', isAdmin: false,
+      requestId: 'req_idem_1', date: idemDay, startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata', note: 'Morning visit',
+      idempotencyKey: propKey, now: fixedNow,
+    }),
+  ]);
+  assert.equal(cp1.ok && cp2.ok && cp3.ok, true);
+  assert.equal(cp1.data!.proposal.id, cp2.data!.proposal.id);
+  assert.equal(cp2.data!.proposal.id, cp3.data!.proposal.id);
+  assert.equal([cp1, cp2, cp3].filter((r) => r.idempotentReplay).length, 2, 'Exactly 2 of 3 concurrent calls must replay');
+  assert.equal((mem.proposals.get('req_idem_1') || []).length, 1, 'Exactly 1 proposal must exist');
+  assert.equal(mem.auditEvents.length, propAuditBefore + 1, 'Exactly 1 proposal audit event must exist');
+
+  // Respond replay
+  const respKey = 'idem-resp-0001';
+  const rp1 = await respondToSlotProposal({
+    actorUid: 'pro_1', actorName: 'Ravi Kumar', actorRole: 'SERVICE_PROFESSIONAL', isAdmin: false,
+    requestId: 'req_idem_1', proposalId: cp1.data!.proposal.id, decision: 'ACCEPT', expectedVersion: 1,
+    idempotencyKey: respKey, now: fixedNow,
+  });
+  const rp2 = await respondToSlotProposal({
+    actorUid: 'pro_1', actorName: 'Ravi Kumar', actorRole: 'SERVICE_PROFESSIONAL', isAdmin: false,
+    requestId: 'req_idem_1', proposalId: cp1.data!.proposal.id, decision: 'ACCEPT', expectedVersion: 1,
+    idempotencyKey: respKey, now: fixedNow,
+  });
+  assert.equal(rp1.ok && rp2.ok, true);
+  assert.equal(rp2.idempotentReplay, true);
+
+  // Confirm replay
+  const bIdem = mem.bookings.get('req_idem_1')!;
+  bIdem.agreementVersion = 1; bIdem.userAgreedVersion = 1; bIdem.proAgreedVersion = 1;
+  const confKey = 'idem-conf-0001';
+  const cfAuditBefore = mem.auditEvents.length;
+  const cf1 = await confirmScheduledBooking({
+    actorUid: 'user_a', actorName: 'Anita Rao', actorRole: 'USER', isAdmin: false,
+    requestId: 'req_idem_1', expectedSlotVersion: 1, expectedAgreementVersion: 1,
+    idempotencyKey: confKey, now: fixedNow,
+  });
+  const cf2 = await confirmScheduledBooking({
+    actorUid: 'user_a', actorName: 'Anita Rao', actorRole: 'USER', isAdmin: false,
+    requestId: 'req_idem_1', expectedSlotVersion: 1, expectedAgreementVersion: 1,
+    idempotencyKey: confKey, now: fixedNow,
+  });
+  assert.equal(cf1.ok && cf2.ok, true);
+  assert.equal(cf2.idempotentReplay, true);
+  assert.equal(cf1.data!.lockId, cf2.data!.lockId);
+  assert.equal(mem.auditEvents.length, cfAuditBefore + 1, 'Confirm replay must not emit duplicate audit log');
+
+  // Cancel replay
+  const cancelKey = 'idem-cancel-0001';
+  const cnAuditBefore = mem.auditEvents.length;
+  const cn1 = await cancelScheduledBooking({
+    actorUid: 'user_a', actorName: 'Anita Rao', actorRole: 'USER',
+    requestId: 'req_idem_1', reason: 'Changed mind', idempotencyKey: cancelKey, now: fixedNow,
+  });
+  const cn2 = await cancelScheduledBooking({
+    actorUid: 'user_a', actorName: 'Anita Rao', actorRole: 'USER',
+    requestId: 'req_idem_1', reason: 'Changed mind', idempotencyKey: cancelKey, now: fixedNow,
+  });
+  assert.equal(cn1.ok && cn2.ok, true);
+  assert.equal(cn2.idempotentReplay, true);
+  assert.deepEqual(cn2.data!.releasedLockIds, cn1.data!.releasedLockIds);
+  assert.equal(cn2.code, 'CANCELLED');
+  assert.equal(mem.auditEvents.length, cnAuditBefore + 2, 'Cancel replay must not emit duplicate audit events (1 lock release + 1 cancel)');
+  console.log('PASS [26] M2 Idempotency replay across all 6 scheduling mutations verified with zero duplicate locks/proposals/audit entries');
+
+  // [27] Payload mismatch -> 409 IDEMPOTENCY_KEY_PAYLOAD_MISMATCH
+  const mismatchProp = await createSlotProposal({
+    actorUid: 'user_a', actorName: 'Anita Rao', actorRole: 'USER', isAdmin: false,
+    requestId: 'req_idem_1', date: idemDay, startTime: '11:00', endTime: '12:00', timezone: 'Asia/Kolkata', note: 'Different time',
+    idempotencyKey: propKey, now: fixedNow,
+  });
+  assert.equal(mismatchProp.statusCode, 409);
+  assert.equal(mismatchProp.code, 'IDEMPOTENCY_KEY_PAYLOAD_MISMATCH');
+  const mismatchCancel = await cancelScheduledBooking({
+    actorUid: 'user_a', actorName: 'Anita Rao', actorRole: 'USER',
+    requestId: 'req_idem_1', reason: 'Different reason', idempotencyKey: cancelKey, now: fixedNow,
+  });
+  assert.equal(mismatchCancel.statusCode, 409);
+  assert.equal(mismatchCancel.code, 'IDEMPOTENCY_KEY_PAYLOAD_MISMATCH');
+  console.log('PASS [27] M2 Idempotency payload mismatch strictly rejected (409 IDEMPOTENCY_KEY_PAYLOAD_MISMATCH)');
+
+  // [28] Cross-user & cross-route isolation (and explicit scope-mismatch guard)
+  const crossUser = await createSlotProposal({
+    actorUid: 'user_b', actorName: 'Other User', actorRole: 'USER', isAdmin: false,
+    requestId: 'req_idem_1', date: idemDay, startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata', note: 'Morning visit',
+    idempotencyKey: propKey, now: fixedNow,
+  });
+  assert.equal(crossUser.statusCode, 403);
+  assert.equal(crossUser.code, 'ACCESS_DENIED');
+
+  // Tampered receipt scope at user_b's derived ID must fail closed with 403 IDEMPOTENCY_SCOPE_MISMATCH
+  const tamperedId = buildSchedulingIdempotencyReceiptId({
+    actorUid: 'user_b', action: 'CREATE_PROPOSAL', requestId: 'req_idem_1', idempotencyKey: propKey,
+  });
+  mem.idempotencyReceipts.set(tamperedId, {
+    ...mem.idempotencyReceipts.get(
+      buildSchedulingIdempotencyReceiptId({
+        actorUid: 'user_a', action: 'CREATE_PROPOSAL', requestId: 'req_idem_1', idempotencyKey: propKey,
+      })
+    )!,
+    id: tamperedId,
+  });
+  const scopeMismatch = await createSlotProposal({
+    actorUid: 'user_b', actorName: 'Other User', actorRole: 'USER', isAdmin: false,
+    requestId: 'req_idem_1', date: idemDay, startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata', note: 'Morning visit',
+    idempotencyKey: propKey, now: fixedNow,
+  });
+  assert.equal(scopeMismatch.statusCode, 403);
+  assert.equal(scopeMismatch.code, 'IDEMPOTENCY_SCOPE_MISMATCH');
+  console.log('PASS [28] M2 Idempotency cross-user & scope-mismatch isolation strictly enforced (403)');
+  console.log('PASS [29] M2 Concurrent duplicate retries (3 parallel calls) produced 1 proposal, 1 audit entry & 2 replays');
+
+  // [30] Expiry enforcement MUST NOT rely on TTL deletion
+  const expiredAt = new Date(fixedNow.getTime() + 25 * 3_600_000);
+  const expiredRetry = await createSlotProposal({
+    actorUid: 'user_a', actorName: 'Anita Rao', actorRole: 'USER', isAdmin: false,
+    requestId: 'req_idem_1', date: idemDay, startTime: '10:00', endTime: '11:00', timezone: 'Asia/Kolkata', note: 'Morning visit',
+    idempotencyKey: propKey, now: expiredAt,
+  });
+  assert.equal(expiredRetry.statusCode, 409);
+  assert.equal(expiredRetry.code, 'IDEMPOTENCY_KEY_EXPIRED');
+  console.log('PASS [30] M2 Idempotency expiry enforced in-transaction without relying on TTL deletion (409)');
+
+  // [31] Failure recovery (tx abort persists NO receipt -> retry succeeds) + server-restart durability
+  const recKey = 'idem-recover-0001';
+  mem.bookings.set('req_idem_rec', {
+    id: 'req_idem_rec', repairId: 'REP-IDEM-REC', userId: 'user_a', userName: 'Anita Rao',
+    assignedProId: 'pro_1', assignedProName: 'Ravi Kumar', categoryId: 'plumbing',
+    status: 'SLOT_NEGOTIATION', visitCharge: 200, initialEstimate: 350,
+    agreementVersion: 1, userAgreedVersion: 0, proAgreedVersion: 0,
+    invitedProIds: ['pro_1'], slotProposalVersion: 0, timeline: [],
+  });
+  mem.triggerFailNextTxOnce();
+  const failedAttempt = await createSlotProposal({
+    actorUid: 'user_a', actorName: 'Anita Rao', actorRole: 'USER', isAdmin: false,
+    requestId: 'req_idem_rec', date: idemDay, startTime: '15:00', endTime: '16:00', timezone: 'Asia/Kolkata',
+    idempotencyKey: recKey, now: fixedNow,
+  });
+  assert.equal(failedAttempt.statusCode, 503);
+  const recId = buildSchedulingIdempotencyReceiptId({
+    actorUid: 'user_a', action: 'CREATE_PROPOSAL', requestId: 'req_idem_rec', idempotencyKey: recKey,
+  });
+  assert.equal(mem.idempotencyReceipts.has(recId), false, 'Aborted transaction must NOT persist an idempotency receipt');
+  const recoveredAttempt = await createSlotProposal({
+    actorUid: 'user_a', actorName: 'Anita Rao', actorRole: 'USER', isAdmin: false,
+    requestId: 'req_idem_rec', date: idemDay, startTime: '15:00', endTime: '16:00', timezone: 'Asia/Kolkata',
+    idempotencyKey: recKey, now: fixedNow,
+  });
+  assert.equal(recoveredAttempt.ok, true);
+  assert.equal(recoveredAttempt.idempotentReplay, undefined);
+
+  // Simulate process restart by injecting a brand-new store instance sharing only the persisted backing maps
+  setTestSchedulingStore(mem.buildFreshStoreAfterRestart());
+  const afterRestart = await createSlotProposal({
+    actorUid: 'user_a', actorName: 'Anita Rao', actorRole: 'USER', isAdmin: false,
+    requestId: 'req_idem_rec', date: idemDay, startTime: '15:00', endTime: '16:00', timezone: 'Asia/Kolkata',
+    idempotencyKey: recKey, now: fixedNow,
+  });
+  assert.equal(afterRestart.ok, true);
+  assert.equal(afterRestart.idempotentReplay, true);
+  assert.equal(afterRestart.data!.proposal.id, recoveredAttempt.data!.proposal.id);
+  console.log('PASS [31] M2 Failure recovery (no orphaned receipt on abort) & post-restart replay durability verified');
+
+  // [32] Malformed Idempotency-Key rejected (400) & omitted key remains backward-compatible
+  const badKeyRes = await createSlotProposal({
+    actorUid: 'user_a', actorName: 'Anita Rao', actorRole: 'USER', isAdmin: false,
+    requestId: 'req_idem_rec', date: idemDay, startTime: '16:00', endTime: '17:00', timezone: 'Asia/Kolkata',
+    idempotencyKey: 'bad key!', now: fixedNow,
+  });
+  assert.equal(badKeyRes.statusCode, 400);
+  assert.equal(badKeyRes.code, 'INVALID_IDEMPOTENCY_KEY');
+  const noKeyRes = await createSlotProposal({
+    actorUid: 'user_a', actorName: 'Anita Rao', actorRole: 'USER', isAdmin: false,
+    requestId: 'req_idem_rec', date: idemDay, startTime: '16:00', endTime: '17:00', timezone: 'Asia/Kolkata',
+    now: fixedNow,
+  });
+  assert.equal(noKeyRes.ok, true);
+  console.log('PASS [32] M2 Malformed Idempotency-Key rejected (400) & omitted key remains backward-compatible');
+
+  // [33] Client-side idempotency key manager: double-click reuse, transient retry retention, clear on terminal, stale-lease safety, cross-user isolation & TTL expiry
+  let clientClock = 1_700_000_000_000;
+  let seq = 0;
+  const mgr = new SchedulingIdempotencyKeyManager({
+    ttlMs: 60_000,
+    nowFn: () => clientClock,
+    keyGenFn: (prefix) => `${prefix}-testkey-${++seq}`,
+  });
+
+  // Double-click / concurrent identical calls share the same key
+  const c1 = mgr.acquire({
+    actorUid: 'user_a', action: 'CREATE_PROPOSAL', targetId: 'req_1', prefix: 'prop',
+    payload: { date: idemDay, startTime: '10:00', endTime: '11:00', note: 'hello' },
+  });
+  const c2 = mgr.acquire({
+    actorUid: 'user_a', action: 'CREATE_PROPOSAL', targetId: 'req_1', prefix: 'prop',
+    payload: { note: 'hello', endTime: '11:00', startTime: '10:00', date: idemDay },
+  });
+  assert.equal(c1.reused, false);
+  assert.equal(c2.reused, true);
+  assert.equal(c2.key, c1.key, 'Canonical payload equality must reuse pending key for double-clicks');
+  assert.match(c1.key, /^[a-zA-Z0-9._:-]{8,128}$/, 'Generated key must match server format constraint');
+
+  // Different payload or different actor gets a distinct key
+  const diffPayload = mgr.acquire({
+    actorUid: 'user_a', action: 'CREATE_PROPOSAL', targetId: 'req_1', prefix: 'prop',
+    payload: { date: idemDay, startTime: '11:00', endTime: '12:00', note: 'hello' },
+  });
+  const diffActor = mgr.acquire({
+    actorUid: 'user_b', action: 'CREATE_PROPOSAL', targetId: 'req_1', prefix: 'prop',
+    payload: { date: idemDay, startTime: '10:00', endTime: '11:00', note: 'hello' },
+  });
+  assert.notEqual(diffPayload.key, c1.key);
+  assert.notEqual(diffActor.key, c1.key);
+
+  // Transient failures (503/502/504/429/408/network retain) keep the same key for retry
+  assert.equal(classifySchedulingResponseForIdempotency(503, false, 'SCHEDULING_STORE_UNAVAILABLE'), 'retain');
+  assert.equal(classifySchedulingResponseForIdempotency(502, false), 'retain');
+  assert.equal(classifySchedulingResponseForIdempotency(429, false), 'retain');
+  assert.equal(classifySchedulingResponseForIdempotency(408, false), 'retain');
+  mgr.settle(c1, 'retain');
+  const retryAfter503 = mgr.acquire({
+    actorUid: 'user_a', action: 'CREATE_PROPOSAL', targetId: 'req_1', prefix: 'prop',
+    payload: { date: idemDay, startTime: '10:00', endTime: '11:00', note: 'hello' },
+  });
+  assert.equal(retryAfter503.reused, true);
+  assert.equal(retryAfter503.key, c1.key, 'Retained pending key must be reused after transient error');
+
+  // Terminal success clears pending entry so a later deliberate action gets a fresh key
+  assert.equal(classifySchedulingResponseForIdempotency(200, true, 'OK'), 'clear');
+  mgr.settle(retryAfter503, 'clear');
+  const nextDeliberate = mgr.acquire({
+    actorUid: 'user_a', action: 'CREATE_PROPOSAL', targetId: 'req_1', prefix: 'prop',
+    payload: { date: idemDay, startTime: '10:00', endTime: '11:00', note: 'hello' },
+  });
+  assert.equal(nextDeliberate.reused, false);
+  assert.notEqual(nextDeliberate.key, c1.key, 'Success must clear pending key so future action mints a fresh one');
+
+  // Stale lease settling 'retain' or 'clear' must not disturb newer key
+  mgr.settle(c1, 'clear');
+  const stillNew = mgr.acquire({
+    actorUid: 'user_a', action: 'CREATE_PROPOSAL', targetId: 'req_1', prefix: 'prop',
+    payload: { date: idemDay, startTime: '10:00', endTime: '11:00', note: 'hello' },
+  });
+  assert.equal(stillNew.key, nextDeliberate.key);
+
+  // Terminal 4xx responses (400, 403, 409 expired/mismatch) classify as 'clear'
+  assert.equal(classifySchedulingResponseForIdempotency(400, false, 'INVALID_SLOT'), 'clear');
+  assert.equal(classifySchedulingResponseForIdempotency(403, false, 'FORBIDDEN'), 'clear');
+  assert.equal(classifySchedulingResponseForIdempotency(409, false, 'IDEMPOTENCY_KEY_EXPIRED'), 'clear');
+  assert.equal(classifySchedulingResponseForIdempotency(409, false, 'IDEMPOTENCY_KEY_PAYLOAD_MISMATCH'), 'clear');
+
+  // TTL expiry drops stale retained key
+  clientClock += 61_000;
+  const afterTtl = mgr.acquire({
+    actorUid: 'user_a', action: 'CREATE_PROPOSAL', targetId: 'req_1', prefix: 'prop',
+    payload: { date: idemDay, startTime: '10:00', endTime: '11:00', note: 'hello' },
+  });
+  assert.equal(afterTtl.reused, false);
+  assert.notEqual(afterTtl.key, nextDeliberate.key);
+
+  // Sign-out clear removes all pending keys
+  mgr.clearAll();
+  assert.equal(mgr.size(), 0);
+  console.log('PASS [33] M2 Client-side idempotency key reuse, retry retention, terminal clear, stale-lease safety & cross-user isolation verified');
+
   setTestSchedulingStore(null);
-  console.log('\nALL PHASE 2 MILESTONE 1 SCHEDULING & REMEDIATION VERIFICATION CHECKS PASSED.');
+  console.log('\nALL PHASE 2 M1 REMEDIATION & M2 SCHEDULING HARDENING VERIFICATION CHECKS PASSED.');
 }
 
 run().catch((err) => {

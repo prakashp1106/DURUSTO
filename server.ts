@@ -90,6 +90,8 @@ import {
   getPublicProviderAvailability,
   listBookingSlotProposals,
   respondToSlotProposal,
+  SCHEDULING_IDEMPOTENCY_KEY_RE,
+  type SchedulingResult,
   updateProviderAvailability,
 } from './server/scheduling';
 
@@ -1772,6 +1774,25 @@ const CancelScheduledBookingSchema = z
   })
   .strict();
 
+function parseSchedulingIdempotencyKey(
+  req: express.Request
+): { ok: true; key?: string } | { ok: false } {
+  const raw = req.headers['idempotency-key'];
+  if (raw === undefined) return { ok: true };
+  if (typeof raw !== 'string') return { ok: false };
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true };
+  if (!SCHEDULING_IDEMPOTENCY_KEY_RE.test(trimmed)) return { ok: false };
+  return { ok: true, key: trimmed };
+}
+
+function sendSchedulingResult<T>(res: express.Response, result: SchedulingResult<T>) {
+  if (result.idempotentReplay) {
+    res.setHeader('X-Idempotency-Replay', 'true');
+  }
+  return res.status(result.statusCode).json(result);
+}
+
 app.get(
   '/api/scheduling/availability/:proId',
   requireRateLimitStoreIfRequired,
@@ -1789,7 +1810,7 @@ app.get(
       return res.status(400).json({ code: 'INVALID_DATE', error: 'Date must use YYYY-MM-DD format.' });
     }
     const result = await getPublicProviderAvailability(proId, dateParam);
-    return res.status(result.statusCode).json(result);
+    return sendSchedulingResult(res, result);
   }
 );
 
@@ -1801,6 +1822,10 @@ app.put(
   apiLimiter,
   requireActiveAccount(),
   async (req: AuthedRequest, res) => {
+    const idem = parseSchedulingIdempotencyKey(req);
+    if (!idem.ok) {
+      return res.status(400).json({ ok: false, code: 'INVALID_IDEMPOTENCY_KEY', error: 'Invalid Idempotency-Key header.' });
+    }
     const parsed = UpdateAvailabilitySchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ code: 'INVALID_AVAILABILITY', error: 'Please provide valid availability hours, days, and blocked dates.' });
@@ -1817,8 +1842,9 @@ app.put(
       endHour: parsed.data.endHour,
       blockedDates: parsed.data.blockedDates,
       blockedPeriods: parsed.data.blockedPeriods,
+      idempotencyKey: idem.key,
     });
-    return res.status(result.statusCode).json(result);
+    return sendSchedulingResult(res, result);
   }
 );
 
@@ -1830,6 +1856,10 @@ app.post(
   apiLimiter,
   requireActiveAccount(),
   async (req: AuthedRequest, res) => {
+    const idem = parseSchedulingIdempotencyKey(req);
+    if (!idem.ok) {
+      return res.status(400).json({ ok: false, code: 'INVALID_IDEMPOTENCY_KEY', error: 'Invalid Idempotency-Key header.' });
+    }
     if (!SCHED_ID_RE.test(req.params.requestId)) {
       return res.status(400).json({ code: 'INVALID_REQUEST_ID', error: 'Invalid booking request identifier.' });
     }
@@ -1844,8 +1874,9 @@ app.post(
     const result = await acceptRequestProvisionally({
       actorUid: req.auth!.uid,
       requestId: req.params.requestId,
+      idempotencyKey: idem.key,
     });
-    return res.status(result.statusCode).json(result);
+    return sendSchedulingResult(res, result);
   }
 );
 
@@ -1866,7 +1897,7 @@ app.get(
       isAdmin: actorRole === 'ADMIN',
       requestId: req.params.requestId,
     });
-    return res.status(result.statusCode).json(result);
+    return sendSchedulingResult(res, result);
   }
 );
 
@@ -1878,6 +1909,10 @@ app.post(
   apiLimiter,
   requireActiveAccount(),
   async (req: AuthedRequest, res) => {
+    const idem = parseSchedulingIdempotencyKey(req);
+    if (!idem.ok) {
+      return res.status(400).json({ ok: false, code: 'INVALID_IDEMPOTENCY_KEY', error: 'Invalid Idempotency-Key header.' });
+    }
     if (!SCHED_ID_RE.test(req.params.requestId)) {
       return res.status(400).json({ code: 'INVALID_REQUEST_ID', error: 'Invalid booking request identifier.' });
     }
@@ -1893,8 +1928,9 @@ app.post(
       isAdmin: actorRole === 'ADMIN',
       requestId: req.params.requestId,
       ...parsed.data,
+      idempotencyKey: idem.key,
     });
-    return res.status(result.statusCode).json(result);
+    return sendSchedulingResult(res, result);
   }
 );
 
@@ -1906,6 +1942,10 @@ app.post(
   apiLimiter,
   requireActiveAccount(),
   async (req: AuthedRequest, res) => {
+    const idem = parseSchedulingIdempotencyKey(req);
+    if (!idem.ok) {
+      return res.status(400).json({ ok: false, code: 'INVALID_IDEMPOTENCY_KEY', error: 'Invalid Idempotency-Key header.' });
+    }
     if (!SCHED_ID_RE.test(req.params.requestId) || !SCHED_ID_RE.test(req.params.proposalId)) {
       return res.status(400).json({ code: 'INVALID_IDENTIFIER', error: 'Invalid booking or proposal identifier.' });
     }
@@ -1922,8 +1962,9 @@ app.post(
       requestId: req.params.requestId,
       proposalId: req.params.proposalId,
       ...parsed.data,
+      idempotencyKey: idem.key,
     });
-    return res.status(result.statusCode).json(result);
+    return sendSchedulingResult(res, result);
   }
 );
 
@@ -1935,6 +1976,10 @@ app.post(
   apiLimiter,
   requireActiveAccount(),
   async (req: AuthedRequest, res) => {
+    const idem = parseSchedulingIdempotencyKey(req);
+    if (!idem.ok) {
+      return res.status(400).json({ ok: false, code: 'INVALID_IDEMPOTENCY_KEY', error: 'Invalid Idempotency-Key header.' });
+    }
     if (!SCHED_ID_RE.test(req.params.requestId)) {
       return res.status(400).json({ code: 'INVALID_REQUEST_ID', error: 'Invalid booking request identifier.' });
     }
@@ -1950,8 +1995,9 @@ app.post(
       isAdmin: actorRole === 'ADMIN',
       requestId: req.params.requestId,
       ...parsed.data,
+      idempotencyKey: idem.key,
     });
-    return res.status(result.statusCode).json(result);
+    return sendSchedulingResult(res, result);
   }
 );
 
@@ -1963,6 +2009,10 @@ app.post(
   apiLimiter,
   requireActiveAccount(),
   async (req: AuthedRequest, res) => {
+    const idem = parseSchedulingIdempotencyKey(req);
+    if (!idem.ok) {
+      return res.status(400).json({ ok: false, code: 'INVALID_IDEMPOTENCY_KEY', error: 'Invalid Idempotency-Key header.' });
+    }
     if (!SCHED_ID_RE.test(req.params.requestId)) {
       return res.status(400).json({ code: 'INVALID_REQUEST_ID', error: 'Invalid booking request identifier.' });
     }
@@ -1977,8 +2027,9 @@ app.post(
       actorRole,
       requestId: req.params.requestId,
       reason: parsed.data.reason,
+      idempotencyKey: idem.key,
     });
-    return res.status(result.statusCode).json(result);
+    return sendSchedulingResult(res, result);
   }
 );
 

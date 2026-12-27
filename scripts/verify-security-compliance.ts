@@ -1415,7 +1415,7 @@ async function testCloudinaryPrivateMediaAndBackupAutomation() {
 
   const ciYml = fs.readFileSync(path.resolve('.github/workflows/firestore-rules-ci.yml'), 'utf8');
   assert.ok(ciYml.includes('contents: read'), 'CI must declare minimal contents: read permission');
-  assert.ok(ciYml.includes('java-version: "21"'), 'CI must install JDK 21 for Firestore Emulator');
+  assert.ok(ciYml.includes('java-version: "25"'), 'CI must install JDK 25 for Firestore Emulator v1.23+');
   assert.ok(ciYml.includes('durusto-rules-test'), 'CI must run emulator against isolated test project');
   assert.ok(!ciYml.includes('firebase deploy'), 'CI must never deploy production rules');
 

@@ -15,6 +15,7 @@ import {
   adminUpdateProVerificationFs,
   appendAuditLogFs,
   cancelScheduledBookingApi,
+  clearClientSchedulingIdempotencyKeys,
   closeCompetingInvitationsFs,
   confirmAgreementTx,
   confirmScheduledBookingApi,
@@ -886,6 +887,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const signOut = async () => {
     setDbError(null);
+    clearClientSchedulingIdempotencyKeys();
     if (firebaseUser) {
       await fbSignOut(auth);
     }

@@ -133,6 +133,203 @@ export interface SchedulingAuditEvent {
   createdAt: string;
 }
 
+export type SchedulingMutationAction =
+  | 'UPDATE_AVAILABILITY'
+  | 'ACCEPT_REQUEST'
+  | 'CREATE_PROPOSAL'
+  | 'RESPOND_PROPOSAL'
+  | 'CONFIRM_BOOKING'
+  | 'CANCEL_BOOKING';
+
+export const SCHEDULING_IDEMPOTENCY_KEY_RE = /^[a-zA-Z0-9._-]{8,64}$/;
+export const SCHEDULING_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
+
+export interface SchedulingIdempotencyReceipt {
+  id: string;
+  actorUid: string;
+  actorRole: 'USER' | 'SERVICE_PROFESSIONAL' | 'ADMIN';
+  action: SchedulingMutationAction;
+  requestId: string;
+  proposalId: string | null;
+  keyHash: string;
+  payloadHash: string;
+  statusCode: SchedulingResult['statusCode'];
+  responseCode: string;
+  responseOk: boolean;
+  responseMessage: string | null;
+  responseData: Record<string, unknown> | null;
+  createdAt: string;
+  expiresAt: string;
+}
+
+interface IdempotencySpec {
+  id: string;
+  actorUid: string;
+  actorRole: 'USER' | 'SERVICE_PROFESSIONAL' | 'ADMIN';
+  action: SchedulingMutationAction;
+  requestId: string;
+  proposalId: string | null;
+  keyHash: string;
+  payloadHash: string;
+}
+
+function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+function canonicalizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeValue(item));
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const v = (value as Record<string, unknown>)[key];
+      if (v !== undefined) {
+        out[key] = canonicalizeValue(v);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+function stripUndefined<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+export function buildSchedulingIdempotencyReceiptId(params: {
+  actorUid: string;
+  action: SchedulingMutationAction;
+  requestId: string;
+  proposalId?: string | null;
+  idempotencyKey: string;
+}): string {
+  const scope = `${params.actorUid}|${params.action}|${params.requestId}|${params.proposalId || ''}|${params.idempotencyKey}`;
+  return `schidem_${sha256Hex(scope).slice(0, 48)}`;
+}
+
+function prepareIdempotencySpec(params: {
+  idempotencyKey?: string;
+  actorUid: string;
+  actorRole: 'USER' | 'SERVICE_PROFESSIONAL' | 'ADMIN';
+  action: SchedulingMutationAction;
+  requestId: string;
+  proposalId?: string | null;
+  payload: unknown;
+}): { ok: true; spec: IdempotencySpec | null } | { ok: false; result: SchedulingResult<never> } {
+  if (params.idempotencyKey === undefined) {
+    return { ok: true, spec: null };
+  }
+  const trimmed = typeof params.idempotencyKey === 'string' ? params.idempotencyKey.trim() : '';
+  if (!SCHEDULING_IDEMPOTENCY_KEY_RE.test(trimmed)) {
+    return {
+      ok: false,
+      result: {
+        ok: false,
+        statusCode: 400,
+        code: 'INVALID_IDEMPOTENCY_KEY',
+        message: 'Idempotency-Key must be 8-64 characters using letters, digits, dot, underscore, or hyphen.',
+      },
+    };
+  }
+  const proposalId = params.proposalId ?? null;
+  return {
+    ok: true,
+    spec: {
+      id: buildSchedulingIdempotencyReceiptId({
+        actorUid: params.actorUid,
+        action: params.action,
+        requestId: params.requestId,
+        proposalId,
+        idempotencyKey: trimmed,
+      }),
+      actorUid: params.actorUid,
+      actorRole: params.actorRole,
+      action: params.action,
+      requestId: params.requestId,
+      proposalId,
+      keyHash: sha256Hex(trimmed),
+      payloadHash: sha256Hex(JSON.stringify(canonicalizeValue(params.payload))),
+    },
+  };
+}
+
+function evaluateExistingReceipt<T>(
+  receipt: SchedulingIdempotencyReceipt,
+  spec: IdempotencySpec,
+  now: Date
+): SchedulingResult<T> {
+  if (
+    receipt.actorUid !== spec.actorUid ||
+    receipt.action !== spec.action ||
+    receipt.requestId !== spec.requestId ||
+    (receipt.proposalId ?? null) !== spec.proposalId ||
+    receipt.keyHash !== spec.keyHash
+  ) {
+    return {
+      ok: false,
+      statusCode: 403,
+      code: 'IDEMPOTENCY_SCOPE_MISMATCH',
+      message: 'Idempotency key cannot be reused across different users, routes, or booking requests.',
+    };
+  }
+  const expiresMs = Date.parse(receipt.expiresAt);
+  if (!Number.isFinite(expiresMs) || now.getTime() >= expiresMs) {
+    return {
+      ok: false,
+      statusCode: 409,
+      code: 'IDEMPOTENCY_KEY_EXPIRED',
+      message: 'This idempotency key has expired. Refresh booking state and retry with a new key.',
+    };
+  }
+  if (receipt.payloadHash !== spec.payloadHash) {
+    return {
+      ok: false,
+      statusCode: 409,
+      code: 'IDEMPOTENCY_KEY_PAYLOAD_MISMATCH',
+      message: 'This idempotency key was already used with a different request payload.',
+    };
+  }
+  return {
+    ok: receipt.responseOk,
+    statusCode: receipt.statusCode,
+    code: receipt.responseCode,
+    ...(receipt.responseMessage ? { message: receipt.responseMessage } : {}),
+    ...(receipt.responseData ? { data: structuredClone(receipt.responseData) as T } : {}),
+    idempotentReplay: true,
+  };
+}
+
+async function persistReceiptIfOk<T>(
+  tx: SchedulingTxContext,
+  spec: IdempotencySpec | null,
+  result: SchedulingResult<T>,
+  now: Date
+): Promise<SchedulingResult<T>> {
+  if (spec && result.ok) {
+    const receipt: SchedulingIdempotencyReceipt = {
+      id: spec.id,
+      actorUid: spec.actorUid,
+      actorRole: spec.actorRole,
+      action: spec.action,
+      requestId: spec.requestId,
+      proposalId: spec.proposalId,
+      keyHash: spec.keyHash,
+      payloadHash: spec.payloadHash,
+      statusCode: result.statusCode,
+      responseCode: result.code,
+      responseOk: result.ok,
+      responseMessage: result.message ?? null,
+      responseData: result.data !== undefined ? stripUndefined(result.data as Record<string, unknown>) : null,
+      createdAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + SCHEDULING_IDEMPOTENCY_TTL_MS).toISOString(),
+    };
+    await tx.saveIdempotencyReceipt(receipt);
+  }
+  return result;
+}
+
 export interface SchedulingTxContext {
   getProfessional(proId: string): Promise<SchedulingProDoc | null>;
   getAvailability(proId: string): Promise<ProviderAvailabilitySchedule | null>;
@@ -195,6 +392,8 @@ export interface SchedulingTxContext {
     }
   ): Promise<void>;
   appendAuditEvent(event: SchedulingAuditEvent): Promise<void>;
+  getIdempotencyReceipt(receiptId: string): Promise<SchedulingIdempotencyReceipt | null>;
+  saveIdempotencyReceipt(receipt: SchedulingIdempotencyReceipt): Promise<void>;
 }
 
 export interface SchedulingStore {
@@ -558,6 +757,34 @@ export function createFirestoreSchedulingStore(
                 },
               });
             },
+            async getIdempotencyReceipt(receiptId: string): Promise<SchedulingIdempotencyReceipt | null> {
+              const snap = await fTx.get(db.collection('schedulingIdempotency').doc(receiptId));
+              if (!snap.exists) return null;
+              const d = snap.data() || {};
+              return {
+                id: snap.id,
+                actorUid: String(d.actorUid || ''),
+                actorRole: (d.actorRole as SchedulingIdempotencyReceipt['actorRole']) || 'USER',
+                action: d.action as SchedulingMutationAction,
+                requestId: String(d.requestId || ''),
+                proposalId: typeof d.proposalId === 'string' && d.proposalId ? d.proposalId : null,
+                keyHash: String(d.keyHash || ''),
+                payloadHash: String(d.payloadHash || ''),
+                statusCode: Number(d.statusCode || 200) as SchedulingResult['statusCode'],
+                responseCode: String(d.responseCode || 'OK'),
+                responseOk: d.responseOk === true,
+                responseMessage: typeof d.responseMessage === 'string' ? d.responseMessage : null,
+                responseData:
+                  d.responseData && typeof d.responseData === 'object'
+                    ? (d.responseData as Record<string, unknown>)
+                    : null,
+                createdAt: toIso(d.createdAt),
+                expiresAt: toIso(d.expiresAt),
+              };
+            },
+            async saveIdempotencyReceipt(receipt: SchedulingIdempotencyReceipt): Promise<void> {
+              fTx.set(db.collection('schedulingIdempotency').doc(receipt.id), receipt);
+            },
           };
           return fn(ctx);
         });
@@ -584,6 +811,7 @@ export interface SchedulingResult<T = Record<string, unknown>> {
   code: string;
   message?: string;
   data?: T;
+  idempotentReplay?: boolean;
 }
 
 const RESTRICTED_PRO_STATUSES = new Set([
@@ -649,7 +877,10 @@ export async function updateProviderAvailability(input: {
   endHour: number;
   blockedDates: string[];
   blockedPeriods: BlockedTimePeriod[];
+  idempotencyKey?: string;
+  now?: Date;
 }): Promise<SchedulingResult<{ schedule: ProviderAvailabilitySchedule }>> {
+  const now = input.now ?? new Date();
   if (input.actorRole !== 'ADMIN' && input.actorUid !== input.proId) {
     return { ok: false, statusCode: 403, code: 'ACCESS_DENIED', message: 'You can only manage your own availability.' };
   }
@@ -689,14 +920,36 @@ export async function updateProviderAvailability(input: {
     });
   }
 
+  const idem = prepareIdempotencySpec({
+    idempotencyKey: input.idempotencyKey,
+    actorUid: input.actorUid,
+    actorRole: input.actorRole,
+    action: 'UPDATE_AVAILABILITY',
+    requestId: input.proId,
+    payload: {
+      proId: input.proId,
+      timezone: input.timezone,
+      workingDays: cleanDays,
+      startHour: input.startHour,
+      endHour: input.endHour,
+      blockedDates: cleanBlockedDates,
+      blockedPeriods: cleanPeriods,
+    },
+  });
+  if (!idem.ok) return idem.result;
+
   try {
     const store = getActiveSchedulingStore();
     return await store.runAtomic(async (tx) => {
+      if (idem.spec) {
+        const existingReceipt = await tx.getIdempotencyReceipt(idem.spec.id);
+        if (existingReceipt) return evaluateExistingReceipt(existingReceipt, idem.spec, now);
+      }
       const pro = await tx.getProfessional(input.proId);
       if (!pro) {
         return { ok: false, statusCode: 404, code: 'PRO_NOT_FOUND', message: 'Professional profile not found.' };
       }
-      const nowIso = new Date().toISOString();
+      const nowIso = now.toISOString();
       const schedule: ProviderAvailabilitySchedule = {
         proId: input.proId,
         timezone: input.timezone,
@@ -718,7 +971,12 @@ export async function updateProviderAvailability(input: {
         summary: `Updated availability (${input.timezone}, ${input.startHour}:00-${input.endHour}:00, ${cleanDays.length} days, ${cleanBlockedDates.length} blocked dates, ${cleanPeriods.length} blocked periods).`,
         createdAt: nowIso,
       });
-      return { ok: true, statusCode: 200, code: 'AVAILABILITY_UPDATED', data: { schedule } };
+      return persistReceiptIfOk(
+        tx,
+        idem.spec,
+        { ok: true, statusCode: 200, code: 'AVAILABILITY_UPDATED', data: { schedule } },
+        now
+      );
     });
   } catch (err) {
     if (err instanceof SchedulingStoreUnavailableError) {
@@ -740,19 +998,33 @@ export async function updateProviderAvailability(input: {
 export async function acceptRequestProvisionally(input: {
   actorUid: string;
   requestId: string;
+  idempotencyKey?: string;
   now?: Date;
 }): Promise<SchedulingResult<{ booking: SchedulingBookingDoc; proposal?: SlotProposalRecord }>> {
   const now = input.now ?? new Date();
   const nowIso = now.toISOString();
+  const idem = prepareIdempotencySpec({
+    idempotencyKey: input.idempotencyKey,
+    actorUid: input.actorUid,
+    actorRole: 'SERVICE_PROFESSIONAL',
+    action: 'ACCEPT_REQUEST',
+    requestId: input.requestId,
+    payload: { requestId: input.requestId },
+  });
+  if (!idem.ok) return idem.result;
 
   try {
     const store = getActiveSchedulingStore();
     return await store.runAtomic(async (tx) => {
-      const [booking, pro, inv] = await Promise.all([
+      const [existingReceipt, booking, pro, inv] = await Promise.all([
+        idem.spec ? tx.getIdempotencyReceipt(idem.spec.id) : Promise.resolve(null),
         tx.getBooking(input.requestId),
         tx.getProfessional(input.actorUid),
         tx.getInvitation(input.requestId, input.actorUid),
       ]);
+      if (idem.spec && existingReceipt) {
+        return evaluateExistingReceipt(existingReceipt, idem.spec, now);
+      }
       if (!booking) return { ok: false, statusCode: 404, code: 'BOOKING_NOT_FOUND', message: 'Booking not found.' };
       if (!pro || !pro.isEligible || RESTRICTED_PRO_STATUSES.has(pro.verificationStatus)) {
         return {
@@ -971,12 +1243,17 @@ export async function acceptRequestProvisionally(input: {
         createdAt: nowIso,
       });
 
-      return {
-        ok: true,
-        statusCode: 200,
-        code: 'PROVISIONALLY_ACCEPTED',
-        data: { booking: { ...booking, ...patch }, proposal: createdProposal },
-      };
+      return persistReceiptIfOk(
+        tx,
+        idem.spec,
+        {
+          ok: true,
+          statusCode: 200,
+          code: 'PROVISIONALLY_ACCEPTED',
+          data: { booking: { ...booking, ...patch }, proposal: createdProposal },
+        },
+        now
+      );
     });
   } catch (err) {
     if (err instanceof SchedulingStoreUnavailableError) {
@@ -1026,6 +1303,7 @@ export async function createSlotProposal(input: {
   endTime: string;
   timezone?: string;
   note?: string;
+  idempotencyKey?: string;
   now?: Date;
 }): Promise<SchedulingResult<{ proposal: SlotProposalRecord; booking: SchedulingBookingDoc }>> {
   if (input.actorRole === 'ADMIN') {
@@ -1037,6 +1315,23 @@ export async function createSlotProposal(input: {
     };
   }
   const now = input.now ?? new Date();
+  const cleanNote = input.note?.trim().slice(0, 300);
+  const idem = prepareIdempotencySpec({
+    idempotencyKey: input.idempotencyKey,
+    actorUid: input.actorUid,
+    actorRole: input.actorRole,
+    action: 'CREATE_PROPOSAL',
+    requestId: input.requestId,
+    payload: {
+      date: input.date,
+      startTime: input.startTime,
+      endTime: input.endTime,
+      timezone: input.timezone || DEFAULT_APP_TIMEZONE,
+      ...(cleanNote ? { note: cleanNote } : {}),
+    },
+  });
+  if (!idem.ok) return idem.result;
+
   const validation = validateOneHourSlot(
     { date: input.date, startTime: input.startTime, endTime: input.endTime, timezone: input.timezone },
     { now }
@@ -1050,7 +1345,13 @@ export async function createSlotProposal(input: {
   try {
     const store = getActiveSchedulingStore();
     return await store.runAtomic(async (tx) => {
-      const booking = await tx.getBooking(input.requestId);
+      const [existingReceipt, booking] = await Promise.all([
+        idem.spec ? tx.getIdempotencyReceipt(idem.spec.id) : Promise.resolve(null),
+        tx.getBooking(input.requestId),
+      ]);
+      if (idem.spec && existingReceipt) {
+        return evaluateExistingReceipt(existingReceipt, idem.spec, now);
+      }
       if (!booking) return { ok: false, statusCode: 404, code: 'BOOKING_NOT_FOUND', message: 'Booking not found.' };
       const participantRole =
         booking.userId === input.actorUid
@@ -1231,7 +1532,12 @@ export async function createSlotProposal(input: {
         createdAt: nowIso,
       });
 
-      return { ok: true, statusCode: 201, code: 'SLOT_PROPOSED', data: { proposal, booking: { ...booking, ...patch } } };
+      return persistReceiptIfOk(
+        tx,
+        idem.spec,
+        { ok: true, statusCode: 201, code: 'SLOT_PROPOSED', data: { proposal, booking: { ...booking, ...patch } } },
+        now
+      );
     });
   } catch (err) {
     if (err instanceof SchedulingStoreUnavailableError) {
@@ -1251,6 +1557,7 @@ export async function respondToSlotProposal(input: {
   decision: 'ACCEPT' | 'REJECT';
   expectedVersion: number;
   note?: string;
+  idempotencyKey?: string;
   now?: Date;
 }): Promise<SchedulingResult<{ proposal: SlotProposalRecord; booking: SchedulingBookingDoc }>> {
   if (input.actorRole === 'ADMIN') {
@@ -1263,14 +1570,33 @@ export async function respondToSlotProposal(input: {
   }
   const now = input.now ?? new Date();
   const nowIso = now.toISOString();
+  const idem = prepareIdempotencySpec({
+    idempotencyKey: input.idempotencyKey,
+    actorUid: input.actorUid,
+    actorRole: input.actorRole,
+    action: 'RESPOND_PROPOSAL',
+    requestId: input.requestId,
+    proposalId: input.proposalId,
+    payload: {
+      proposalId: input.proposalId,
+      decision: input.decision,
+      expectedVersion: input.expectedVersion,
+      ...(input.note?.trim() ? { note: input.note.trim().slice(0, 300) } : {}),
+    },
+  });
+  if (!idem.ok) return idem.result;
 
   try {
     const store = getActiveSchedulingStore();
     return await store.runAtomic(async (tx) => {
-      const [booking, proposal] = await Promise.all([
+      const [existingReceipt, booking, proposal] = await Promise.all([
+        idem.spec ? tx.getIdempotencyReceipt(idem.spec.id) : Promise.resolve(null),
         tx.getBooking(input.requestId),
         tx.getProposal(input.requestId, input.proposalId),
       ]);
+      if (idem.spec && existingReceipt) {
+        return evaluateExistingReceipt(existingReceipt, idem.spec, now);
+      }
       if (!booking) return { ok: false, statusCode: 404, code: 'BOOKING_NOT_FOUND', message: 'Booking not found.' };
       const participantRole =
         booking.userId === input.actorUid
@@ -1357,7 +1683,12 @@ export async function respondToSlotProposal(input: {
           summary: `Rejected slot proposal v${proposal.version} on ${booking.repairId}.`,
           createdAt: nowIso,
         });
-        return { ok: true, statusCode: 200, code: 'SLOT_REJECTED', data: { proposal: updatedProposal, booking: { ...booking, ...patch } } };
+        return persistReceiptIfOk(
+          tx,
+          idem.spec,
+          { ok: true, statusCode: 200, code: 'SLOT_REJECTED', data: { proposal: updatedProposal, booking: { ...booking, ...patch } } },
+          now
+        );
       }
 
       // ACCEPT — re-validate slot is not past and provider is still available with zero overlaps
@@ -1452,7 +1783,12 @@ export async function respondToSlotProposal(input: {
         createdAt: nowIso,
       });
 
-      return { ok: true, statusCode: 200, code: 'MUTUAL_SLOT_ACCEPTED', data: { proposal: updatedProposal, booking: { ...booking, ...patch } } };
+      return persistReceiptIfOk(
+        tx,
+        idem.spec,
+        { ok: true, statusCode: 200, code: 'MUTUAL_SLOT_ACCEPTED', data: { proposal: updatedProposal, booking: { ...booking, ...patch } } },
+        now
+      );
     });
   } catch (err) {
     if (err instanceof SchedulingStoreUnavailableError) {
@@ -1479,6 +1815,7 @@ export async function confirmScheduledBooking(input: {
   requestId: string;
   expectedSlotVersion: number;
   expectedAgreementVersion: number;
+  idempotencyKey?: string;
   now?: Date;
 }): Promise<SchedulingResult<{ booking: SchedulingBookingDoc; lockId: string }>> {
   if (input.actorRole === 'ADMIN') {
@@ -1491,11 +1828,29 @@ export async function confirmScheduledBooking(input: {
   }
   const now = input.now ?? new Date();
   const nowIso = now.toISOString();
+  const idem = prepareIdempotencySpec({
+    idempotencyKey: input.idempotencyKey,
+    actorUid: input.actorUid,
+    actorRole: input.actorRole,
+    action: 'CONFIRM_BOOKING',
+    requestId: input.requestId,
+    payload: {
+      expectedSlotVersion: input.expectedSlotVersion,
+      expectedAgreementVersion: input.expectedAgreementVersion,
+    },
+  });
+  if (!idem.ok) return idem.result;
 
   try {
     const store = getActiveSchedulingStore();
     return await store.runAtomic(async (tx) => {
-      const booking = await tx.getBooking(input.requestId);
+      const [existingReceipt, booking] = await Promise.all([
+        idem.spec ? tx.getIdempotencyReceipt(idem.spec.id) : Promise.resolve(null),
+        tx.getBooking(input.requestId),
+      ]);
+      if (idem.spec && existingReceipt) {
+        return evaluateExistingReceipt(existingReceipt, idem.spec, now);
+      }
       if (!booking) return { ok: false, statusCode: 404, code: 'BOOKING_NOT_FOUND', message: 'Booking not found.' };
       const participantRole =
         booking.userId === input.actorUid
@@ -1676,7 +2031,12 @@ export async function confirmScheduledBooking(input: {
         createdAt: nowIso,
       });
 
-      return { ok: true, statusCode: 200, code: 'CONFIRMED', data: { booking: { ...booking, ...patch }, lockId } };
+      return persistReceiptIfOk(
+        tx,
+        idem.spec,
+        { ok: true, statusCode: 200, code: 'CONFIRMED', data: { booking: { ...booking, ...patch }, lockId } },
+        now
+      );
     });
   } catch (err) {
     if (err instanceof SchedulingStoreUnavailableError) {
@@ -1699,6 +2059,7 @@ export async function cancelScheduledBooking(input: {
   actorRole: 'USER' | 'SERVICE_PROFESSIONAL' | 'ADMIN';
   requestId: string;
   reason?: string;
+  idempotencyKey?: string;
   now?: Date;
 }): Promise<
   SchedulingResult<{
@@ -1710,11 +2071,26 @@ export async function cancelScheduledBooking(input: {
   const now = input.now ?? new Date();
   const nowIso = now.toISOString();
   const cleanReason = input.reason?.trim().slice(0, 300) || '';
+  const idem = prepareIdempotencySpec({
+    idempotencyKey: input.idempotencyKey,
+    actorUid: input.actorUid,
+    actorRole: input.actorRole,
+    action: 'CANCEL_BOOKING',
+    requestId: input.requestId,
+    payload: { reason: cleanReason },
+  });
+  if (!idem.ok) return idem.result;
 
   try {
     const store = getActiveSchedulingStore();
     return await store.runAtomic(async (tx) => {
-      const booking = await tx.getBooking(input.requestId);
+      const [existingReceipt, booking] = await Promise.all([
+        idem.spec ? tx.getIdempotencyReceipt(idem.spec.id) : Promise.resolve(null),
+        tx.getBooking(input.requestId),
+      ]);
+      if (idem.spec && existingReceipt) {
+        return evaluateExistingReceipt(existingReceipt, idem.spec, now);
+      }
       if (!booking) return { ok: false, statusCode: 404, code: 'BOOKING_NOT_FOUND', message: 'Booking not found.' };
 
       const isAdminActor = input.actorRole === 'ADMIN';
@@ -1744,12 +2120,17 @@ export async function cancelScheduledBooking(input: {
             createdAt: nowIso,
           });
         }
-        return {
-          ok: true,
-          statusCode: 200,
-          code: 'ALREADY_CANCELLED',
-          data: { booking, releasedLockIds, idempotent: true },
-        };
+        return persistReceiptIfOk(
+          tx,
+          idem.spec,
+          {
+            ok: true,
+            statusCode: 200,
+            code: 'ALREADY_CANCELLED',
+            data: { booking, releasedLockIds, idempotent: true },
+          },
+          now
+        );
       }
 
       if (!canTransition(booking.status, 'CANCELLED')) {
@@ -1837,12 +2218,17 @@ export async function cancelScheduledBooking(input: {
         createdAt: nowIso,
       });
 
-      return {
-        ok: true,
-        statusCode: 200,
-        code: 'CANCELLED',
-        data: { booking: { ...booking, ...patch }, releasedLockIds, idempotent: false },
-      };
+      return persistReceiptIfOk(
+        tx,
+        idem.spec,
+        {
+          ok: true,
+          statusCode: 200,
+          code: 'CANCELLED',
+          data: { booking: { ...booking, ...patch }, releasedLockIds, idempotent: false },
+        },
+        now
+      );
     });
   } catch (err) {
     if (err instanceof SchedulingStoreUnavailableError) {

@@ -16,7 +16,9 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      // Firestore document IDs cannot contain '/', so path traversal is not possible.
+      // Bound length and require a non-empty string without regex evaluation in rules.
+      return id is string && id.size() >= 1 && id.size() <= 128;
     }
 
     function incoming() {
@@ -31,17 +33,16 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
+    // Match server/auth.ts: verified owner email OR server-issued admin custom claim.
+    // Never trust a client-writable admins/{uid} document for privilege elevation.
     function isAdmin() {
-      return isEmailVerified() && (
-        request.auth.token.email == 'rinapathak470@gmail.com' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+      return (isEmailVerified()
+          && request.auth.token.email == 'rinapathak470@gmail.com')
+        || (isSignedIn() && request.auth.token.get('admin', false) == true);
     }
 
-    // Use ONLY inside rules that have already verified isEmailVerified().
     function isAdminVerified() {
-      return request.auth.token.email == 'rinapathak470@gmail.com'
-        || exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+      return isAdmin();
     }
 
     function isServerTimestamp(val) {
@@ -250,38 +251,40 @@ service cloud.firestore {
         && (!('additionalWork' in data) || (data.additionalWork is list && data.additionalWork.size() <= 25))
         && (!('timeline' in data) || (data.timeline is list && data.timeline.size() <= 60))
         && (!('invitedProIds' in data) || (data.invitedProIds is list && data.invitedProIds.size() <= 15))
-        && (!('slotProposalVersion' in data) || (data.slotProposalVersion is int && data.slotProposalVersion >= 0 && data.slotProposalVersion <= 1000))
-        && (!('requestedSlot' in data) || isValidTimeSlotWindow(data.requestedSlot))
-        && (!('scheduledSlot' in data) || isValidScheduledSlot(data.scheduledSlot));
+        && (!('slotProposalVersion' in data) || (data.slotProposalVersion is int && data.slotProposalVersion >= 0 && data.slotProposalVersion <= 1000));
     }
 
+    // Validate Gregorian calendar dates with one compact regex.
+    // Keep this helper small because it is evaluated for local and UTC slot dates.
     function isValidDateString(val) {
       return val is string
-        && val.matches('^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$')
-        && !val.matches('^\\d{4}-(04|06|09|11)-31$')
-        && !val.matches('^\\d{4}-02-3[01]$');
+        && val.size() == 10
+        && val.split('-')[0] != '0000'
+        && val.matches('^(?:(?:[0-9]{2}(?:0[48]|[2468][048]|[13579][26])|(?:[02468][048]|[13579][26])00)-02-29|[0-9]{4}-(?:01|03|05|07|08|10|12)-(?:0[1-9]|[12][0-9]|3[01])|[0-9]{4}-(?:04|06|09|11)-(?:0[1-9]|[12][0-9]|30)|[0-9]{4}-02-(?:0[1-9]|1[0-9]|2[0-8]))$');
     }
 
     function isOneHourSlotPair(startTime, endTime) {
+      // Explicit pairs keep the 06:00–21:00 one-hour allowlist exact.
+      // Avoid nested list membership and unsupported string concatenation.
       return startTime is string
         && endTime is string
-        && [startTime, endTime] in [
-          ['06:00', '07:00'],
-          ['07:00', '08:00'],
-          ['08:00', '09:00'],
-          ['09:00', '10:00'],
-          ['10:00', '11:00'],
-          ['11:00', '12:00'],
-          ['12:00', '13:00'],
-          ['13:00', '14:00'],
-          ['14:00', '15:00'],
-          ['15:00', '16:00'],
-          ['16:00', '17:00'],
-          ['17:00', '18:00'],
-          ['18:00', '19:00'],
-          ['19:00', '20:00'],
-          ['20:00', '21:00']
-        ];
+        && (
+          (startTime == '06:00' && endTime == '07:00')
+          || (startTime == '07:00' && endTime == '08:00')
+          || (startTime == '08:00' && endTime == '09:00')
+          || (startTime == '09:00' && endTime == '10:00')
+          || (startTime == '10:00' && endTime == '11:00')
+          || (startTime == '11:00' && endTime == '12:00')
+          || (startTime == '12:00' && endTime == '13:00')
+          || (startTime == '13:00' && endTime == '14:00')
+          || (startTime == '14:00' && endTime == '15:00')
+          || (startTime == '15:00' && endTime == '16:00')
+          || (startTime == '16:00' && endTime == '17:00')
+          || (startTime == '17:00' && endTime == '18:00')
+          || (startTime == '18:00' && endTime == '19:00')
+          || (startTime == '19:00' && endTime == '20:00')
+          || (startTime == '20:00' && endTime == '21:00')
+        );
     }
 
     function isValidTimeZoneString(val) {
@@ -293,7 +296,8 @@ service cloud.firestore {
 
     function isValidUtcIsoString(val) {
       return val is string
-        && val.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{3})?Z$');
+        && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([.][0-9]{3})?Z$')
+        && isValidDateString(val.split('T')[0]);
     }
 
     function isValidTimeSlotWindow(slot) {
@@ -392,6 +396,7 @@ service cloud.firestore {
 
     function canProAcceptRequest(requestId, reqData, resData, changed) {
       return reqData.assignedProId == request.auth.uid
+        && request.auth.uid in reqData.invitedProIds
         && reqData.status in ['PROVISIONALLY_ACCEPTED', 'SLOT_NEGOTIATION', 'MUTUAL_AGREEMENT_PENDING']
         && reqData.agreementVersion in [0, 1]
         && (!('userAgreedVersion' in reqData) || reqData.userAgreedVersion == 0)
@@ -404,8 +409,7 @@ service cloud.firestore {
         ])
         && isEligibleProfessional(request.auth.uid)
         && exists(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid))
-        && get(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid)).data.status == 'PENDING'
-        && getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid)).data.status == 'ACCEPTED';
+        && get(/databases/$(database)/documents/serviceRequests/$(requestId)/invitations/$(request.auth.uid)).data.status == 'PENDING';
     }
 
     function canAssignedProUpdateRequest(reqData, resData, changed) {
@@ -655,25 +659,6 @@ service cloud.firestore {
         && data.executedBy == request.auth.uid;
     }
 
-    function isValidProviderAvailability(data, proId) {
-      return data.keys().hasAll(['proId', 'timezone', 'workingDays', 'startHour', 'endHour', 'blockedDates', 'blockedPeriods', 'updatedAt'])
-        && data.keys().hasOnly(['proId', 'timezone', 'workingDays', 'startHour', 'endHour', 'blockedDates', 'blockedPeriods', 'updatedAt'])
-        && data.proId == proId
-        && isValidTimeZoneString(data.timezone)
-        && data.workingDays is list
-        && data.workingDays.size() >= 1
-        && data.workingDays.size() <= 7
-        && data.workingDays.hasOnly(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'])
-        && data.startHour is int && data.startHour >= 6 && data.startHour <= 20
-        && data.endHour is int && data.endHour >= data.startHour + 1 && data.endHour <= 21
-        && data.blockedDates is list && data.blockedDates.size() <= 90
-        && (data.blockedDates.size() == 0 || isValidDateString(data.blockedDates[0]))
-        && (data.blockedDates.size() <= 1 || isValidDateString(data.blockedDates[data.blockedDates.size() - 1]))
-        && data.blockedPeriods is list && data.blockedPeriods.size() <= 60
-        && (data.blockedPeriods.size() == 0 || isValidBlockedPeriodItem(data.blockedPeriods[0]))
-        && (data.blockedPeriods.size() <= 1 || isValidBlockedPeriodItem(data.blockedPeriods[data.blockedPeriods.size() - 1]));
-    }
-
     // Null-safe complaint participant check supporting both client-created complaints
     // (raisedBy, againstProId) and server-created complaints (customerUid, assignedProId).
     function isComplaintParticipantData(data, uid) {
@@ -693,7 +678,8 @@ service cloud.firestore {
 
     // ---- Collection Rules ----
     match /admins/{uid} {
-      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      // isAdmin() checks this document with exists(); calling it here recurses.
+      allow get: if isValidId(uid) && (isOwner(uid) || (isEmailVerified() && request.auth.token.email == 'rinapathak470@gmail.com'));
       allow list: if isAdmin();
       allow create, update, delete: if false;
     }
@@ -721,7 +707,8 @@ service cloud.firestore {
 
       match /private/info {
         allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
-        allow create: if isValidId(uid) && isEmailVerified() && isOwner(uid)
+        // `uid` is already a single Firestore path segment; avoid re-validating it here.
+        allow create: if request.auth != null && request.auth.token.email_verified == true && isOwner(uid)
           && isValidUserPrivateInfo(incoming(), uid)
           && isServerTimestamp(incoming().updatedAt);
         allow update: if isValidId(uid) && isEmailVerified() && isValidUserPrivateInfo(incoming(), uid)
@@ -768,12 +755,18 @@ service cloud.firestore {
 
       match /private/verification {
         allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+        // Reject forbidden client-supplied review states before evaluating the
+        // larger document schema. This keeps invalid-status writes as ordinary
+        // policy denials instead of allowing later validation to mask the reason.
         allow create: if isValidId(uid) && isEmailVerified() && isOwner(uid)
-          && isValidProfessionalPrivateVerification(incoming(), uid)
-          && isServerTimestamp(incoming().updatedAt)
           && (!('policeCheckStatus' in incoming()) || incoming().policeCheckStatus in ['NOT_SUBMITTED', 'SUBMITTED', 'PENDING'])
-          && (!('reviewNotes' in incoming()) || incoming().reviewNotes == '');
-        allow update: if isValidId(uid) && isEmailVerified() && isValidProfessionalPrivateVerification(incoming(), uid)
+          && (!('reviewNotes' in incoming()) || incoming().reviewNotes == '')
+          && isValidProfessionalPrivateVerification(incoming(), uid)
+          && isServerTimestamp(incoming().updatedAt);
+        allow update: if isValidId(uid) && isEmailVerified()
+          && (!('policeCheckStatus' in incoming()) || incoming().policeCheckStatus in ['NOT_SUBMITTED', 'SUBMITTED', 'PENDING'])
+          && (!('reviewNotes' in incoming()) || incoming().reviewNotes == '' || isAdmin())
+          && isValidProfessionalPrivateVerification(incoming(), uid)
           && isServerTimestamp(incoming().updatedAt)
           && (
             isAdmin() ||
@@ -791,10 +784,25 @@ service cloud.firestore {
     }
 
     match /serviceRequests/{requestId} {
+      function canReadPrivateAddress() {
+        let parent = get(/databases/$(database)/documents/serviceRequests/$(requestId)).data;
+        return parent.userId == request.auth.uid
+          || (parent.assignedProId == request.auth.uid && parent.status == 'CONFIRMED');
+      }
+
+      function canReadServiceRequestMessages() {
+        let parent = get(/databases/$(database)/documents/serviceRequests/$(requestId)).data;
+        return parent.userId == request.auth.uid
+          || parent.assignedProId == request.auth.uid;
+      }
+      // Invited professionals must read the request to validate and accept their
+      // own invitation. Keep access limited to the customer, assigned provider,
+      // explicitly invited providers, and admins.
       allow get: if isValidId(requestId) && isSignedIn() && (
-        existing().userId == request.auth.uid ||
-        existing().assignedProId == request.auth.uid ||
-        (request.auth.uid in existing().invitedProIds) ||
+        resource.data.userId == request.auth.uid ||
+        resource.data.assignedProId == request.auth.uid ||
+        (resource.data.get('invitedProIds', []) is list
+          && request.auth.uid in resource.data.get('invitedProIds', [])) ||
         isAdmin()
       );
       allow list: if isSignedIn() && (
@@ -838,12 +846,17 @@ service cloud.firestore {
           (isAdminVerified()
             && (resource.data.status == request.resource.data.status || request.resource.data.status != 'CONFIRMED')
             && !(isConfirmedStatus(resource.data.status) && request.resource.data.status == 'CANCELLED')
+            && (!('requestedSlot' in request.resource.data) || isValidTimeSlotWindow(request.resource.data.requestedSlot))
+            && (!('scheduledSlot' in request.resource.data) || isValidScheduledSlot(request.resource.data.scheduledSlot))
             && isValidServiceRequest(request.resource.data, requestId))
         );
       allow delete: if isAdmin();
 
       // Exact customer address: strictly isolated & revealed only after CONFIRMED
       match /private/address {
+        // The customer always retains access. Admins may review for support.
+        // The assigned professional receives the exact address only after the
+        // server-authoritative booking state reaches CONFIRMED (or later).
         allow get: if isValidId(requestId) && isSignedIn() && (
           get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
           isAdmin() ||
@@ -902,7 +915,10 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'respondedAt', 'updatedAt'])
           && incoming().status in ['ACCEPTED', 'REJECTED', 'CLOSED_OTHER_ACCEPTED', 'CANCELLED']
           && (
-            (request.auth.uid == proId && incoming().status in ['ACCEPTED', 'REJECTED']) ||
+            (request.auth.uid == proId
+              && incoming().status in ['ACCEPTED', 'REJECTED']
+              && (incoming().status == 'REJECTED'
+                || getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid)) ||
             (existing().userId == request.auth.uid && incoming().status in ['CANCELLED', 'CLOSED_OTHER_ACCEPTED']) ||
             isAdmin() ||
             (getAfter(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid
@@ -912,11 +928,7 @@ service cloud.firestore {
       }
 
       match /messages/{messageId} {
-        allow list, get: if isSignedIn() && (
-          get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
-          get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid ||
-          isAdmin()
-        );
+        allow list, get: if isSignedIn() && canReadServiceRequestMessages();
         allow create: if isValidId(requestId) && isValidId(messageId) && isEmailVerified()
           && isServerTimestamp(incoming().createdAt)
           && incoming().keys().hasAll(['id', 'senderId', 'senderName', 'senderRole', 'body', 'createdAt'])
@@ -1233,6 +1245,10 @@ service cloud.firestore {
 
     // Strictly server-only atomic slot locks preventing double-booking (Admin SDK only)
     match /providerSlotLocks/{lockId} {
+      allow read, write: if false;
+    }
+    // Strictly server-only transactional scheduling idempotency receipts (Admin SDK only)
+    match /schedulingIdempotency/{receiptId} {
       allow read, write: if false;
     }
   }

@@ -16,16 +16,16 @@ concurrency:
 
 jobs:
   security-and-rules:
-    name: Build, Security Suite & Firestore Rules Emulator (JDK 21)
+    name: Build, Security Suite & Firestore Rules Emulator (JDK 25)
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: "22"
 
@@ -34,11 +34,11 @@ jobs:
         with:
           bun-version: "1.4.5"
 
-      - name: Set up Temurin JDK 21 (required for Firestore Emulator)
-        uses: actions/setup-java@v4
+      - name: Set up Temurin JDK 25 (required for Firestore Emulator v1.23+)
+        uses: actions/setup-java@v5
         with:
           distribution: "temurin"
-          java-version: "21"
+          java-version: "25"
 
       - name: Install dependencies (frozen bun.lock)
         run: bun install --frozen-lockfile
@@ -90,4 +90,9 @@ jobs:
         run: npm run test:scheduling
 
       - name: Run Firestore Emulator security, concurrency, agreement & Milestone 1 remediation tests (PASS [1]-[19])
-        run: npx --yes firebase-tools@15 emulators:exec --only firestore --project durusto-rules-test "npx tsx firestore.rules.test.ts"
+        run: npx --yes firebase-tools@16.0.1 emulators:exec --only firestore --project durusto-rules-test "npx tsx firestore.rules.test.ts"
+
+      - name: Dump Firestore Emulator diagnostics on failure
+        if: failure()
+        run: |
+          if [ -f firestore-debug.log ]; then cat firestore-debug.log; else echo "firestore-debug.log not found"; fi
