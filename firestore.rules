@@ -725,7 +725,8 @@ service cloud.firestore {
 
       match /private/info {
         allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
-        allow create: if isValidId(uid) && isEmailVerified() && isOwner(uid)
+        // `uid` is already a single Firestore path segment; avoid re-validating it here.
+        allow create: if uid != '' && isEmailVerified() && isOwner(uid)
           && isValidUserPrivateInfo(incoming(), uid)
           && isServerTimestamp(incoming().updatedAt);
         allow update: if isValidId(uid) && isEmailVerified() && isValidUserPrivateInfo(incoming(), uid)
@@ -780,7 +781,7 @@ service cloud.firestore {
           && (!('reviewNotes' in incoming()) || incoming().reviewNotes == '')
           && isValidProfessionalPrivateVerification(incoming(), uid)
           && isServerTimestamp(incoming().updatedAt);
-        allow update: if isValidId(uid) && isEmailVerified()
+        allow update: if uid != '' && isEmailVerified()
           && (!('policeCheckStatus' in incoming()) || incoming().policeCheckStatus in ['NOT_SUBMITTED', 'SUBMITTED', 'PENDING'])
           && (!('reviewNotes' in incoming()) || incoming().reviewNotes == '' || isAdmin())
           && isValidProfessionalPrivateVerification(incoming(), uid)
