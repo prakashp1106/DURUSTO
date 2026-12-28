@@ -7,17 +7,24 @@ import {
   Compass,
   FileText,
   Globe,
+  Heart,
   HelpCircle,
+  History,
   Home,
+  LayoutDashboard,
   LogOut,
   MapPin,
+  MessageSquare,
   Mic,
+  MicOff,
   Moon,
   Search,
   ShieldCheck,
   Sun,
   Trash2,
   User as UserIcon,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { useDurusto } from '../context/DurustoContext';
@@ -33,18 +40,53 @@ import { LocationPicker, type LocationPickerValue } from './LocationPicker';
 import { PrivacyRightsPanel } from './PrivacyRightsPanel';
 import { HelpSupportPanel } from './HelpSupportPanel';
 import { SlotPickerCard } from './SlotPickerCard';
+import { FindProfessionalsPanel } from './FindProfessionalsPanel';
+import { ServiceHistoryPanel } from './ServiceHistoryPanel';
 import { DEFAULT_APP_TIMEZONE, getDefaultAppointmentDate, validateOneHourSlot } from '../lib/scheduling';
 import { fetchProviderAvailabilityApi, MAX_DISPATCH_PROS } from '../lib/firestoreService';
 import { computeFairLocationMatchScore, formatDistanceKm, formatDurationMinutes, isValidLatLng } from '../lib/geo';
 import { mapplsApi, type MapplsDistanceEntry } from '../lib/mapplsClient';
-import { authorizedFetch, hasAiConsentOptInHint } from '../lib/apiClient';
-import { PRIVACY_NOTICE_VERSION } from '../data/complianceRegistry';
+import { authorizedFetch } from '../lib/apiClient';
+import { computeCustomerOverviewMetrics, formatStatusLabel } from '../lib/accountMetrics';
+import { mergeTranscriptWithExistingText, useVoiceAssistance } from '../lib/voiceAssist';
+import { AiConsentDialog } from './AiConsentDialog';
+import { GlobalMenuTrigger } from './GlobalMenuTrigger';
+import { DurustoLogo } from './DurustoLogo';
 import { Button, Card, Dialog, EmptyState, ErrorState, FormField, Input, SkeletonCard, StatusBadge, Textarea } from './ui';
 import { useRouteTab } from '../lib/routing';
 import type { AddressLabelType, GeoCoordinates, ProviderAvailabilitySchedule, TimeSlotWindow } from '../types';
 
-type UserTab = 'discover' | 'categories' | 'bookings' | 'cards' | 'addresses' | 'notifications' | 'profile' | 'privacy' | 'support';
-const USER_TABS: readonly UserTab[] = ['discover', 'categories', 'bookings', 'cards', 'addresses', 'notifications', 'profile', 'privacy', 'support'];
+type UserTab =
+  | 'overview'
+  | 'find-pros'
+  | 'discover'
+  | 'categories'
+  | 'bookings'
+  | 'history'
+  | 'saved'
+  | 'messages'
+  | 'cards'
+  | 'addresses'
+  | 'notifications'
+  | 'profile'
+  | 'privacy'
+  | 'support';
+const USER_TABS: readonly UserTab[] = [
+  'overview',
+  'find-pros',
+  'discover',
+  'categories',
+  'bookings',
+  'history',
+  'saved',
+  'messages',
+  'cards',
+  'addresses',
+  'notifications',
+  'profile',
+  'privacy',
+  'support',
+];
 
 export const UserDashboard: React.FC = () => {
   const {
@@ -65,27 +107,44 @@ export const UserDashboard: React.FC = () => {
     providerAvailabilityMap,
     signOut,
     updateUserProfile,
+    toggleSavedProfessional,
     addSavedAddress,
     removeSavedAddress,
     setDefaultSavedAddress,
     createAndDispatchRequest,
     markNotificationRead,
     resetSandboxData,
+    aiConsentStatus,
+    retryConsentSync,
   } = useDurusto();
 
-  const [tab, setTab] = useRouteTab<UserTab>('USER', USER_TABS, 'discover');
+  const [tab, setTab] = useRouteTab<UserTab>('USER', USER_TABS, 'overview');
   const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
 
   // Discovery flow state
   const [problemText, setProblemText] = useState('');
-  const [voiceNote, setVoiceNote] = useState('');
+  const voice = useVoiceAssistance({
+    lang,
+    onFinalTranscript: (transcript) => {
+      setProblemText((prev) => mergeTranscriptWithExistingText(prev, transcript));
+    },
+  });
   const [mediaPreview, setMediaPreview] = useState<{ name: string; url: string; type: 'image' | 'video'; base64?: string; mime?: string } | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [aiError, setAiError] = useState('');
   const [aiResult, setAiResult] = useState<AiClassificationResult | null>(null);
+  const [aiConsentDialogOpen, setAiConsentDialogOpen] = useState(false);
+  const [aiConsentJustEnabled, setAiConsentJustEnabled] = useState(false);
   const [followUpInput, setFollowUpInput] = useState('');
   const [confirmedCategory, setConfirmedCategory] = useState<string | null>(null);
   const [confirmedSubcategory, setConfirmedSubcategory] = useState<string>('');
+
+  // Clear the "consent enabled — retry" prompt immediately if permission is revoked or unavailable.
+  useEffect(() => {
+    if (aiConsentStatus !== 'GRANTED') {
+      setAiConsentJustEnabled(false);
+    }
+  }, [aiConsentStatus]);
   const [sortMode, setSortMode] = useState<'fair' | 'near' | 'rating'>('fair');
   const [selectedProIds, setSelectedProIds] = useState<string[]>([]);
   const [dispatching, setDispatching] = useState(false);
@@ -293,38 +352,16 @@ export const UserDashboard: React.FC = () => {
     }
   };
 
-  const handleVoiceInput = () => {
-    interface BrowserSpeechRecognition {
-      lang: string;
-      onstart: (() => void) | null;
-      onresult: ((ev: { results?: ArrayLike<ArrayLike<{ transcript?: string }>> }) => void) | null;
-      onerror: (() => void) | null;
-      start: () => void;
-    }
-    const win = window as unknown as {
-      SpeechRecognition?: new () => BrowserSpeechRecognition;
-      webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
-    };
-    const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
-
-    if (!SpeechRec) {
-      setVoiceNote('Voice recognition is not supported in this browser. You can type or use your keyboard microphone.');
-      return;
-    }
-    try {
-      const rec = new SpeechRec();
-      rec.lang = lang === 'en' ? 'en-IN' : `${lang}-IN`;
-      rec.onstart = () => setVoiceNote('Listening — speak your problem clearly...');
-      rec.onresult = (ev) => {
-        const transcript = ev.results?.[0]?.[0]?.transcript || '';
-        setProblemText((prev) => (prev ? `${prev} ${transcript}` : transcript));
-        setVoiceNote('Voice captured.');
-      };
-      rec.onerror = () => setVoiceNote('Could not capture voice. Please check microphone permissions or type.');
-      rec.start();
-    } catch {
-      setVoiceNote('Unable to start voice capture here.');
-    }
+  const handleDirectRequestPro = (pro: ProfessionalProfile) => {
+    setConfirmedCategory(pro.primaryCategory);
+    setConfirmedSubcategory(pro.subcategories[0] || 'General service');
+    setSelectedProIds([pro.uid]);
+    setProblemText((prev) =>
+      prev.trim()
+        ? prev
+        : `${getCategoryName(pro.primaryCategory, lang)} request for ${pro.displayName}`
+    );
+    setTab('discover');
   };
 
   const handleDiscoveryMedia = (file: File) => {
@@ -363,17 +400,38 @@ export const UserDashboard: React.FC = () => {
       return;
     }
 
-    // Strict opt-in UX pre-check (NEVER authoritative — backend verifies Firestore consentRecords independently!)
-    if (!hasAiConsentOptInHint(currentUserProfile?.uid, PRIVACY_NOTICE_VERSION)) {
-      setAiResult(null);
+    // In Demo Experience, immediately use the deterministic local classifier
+    // without triggering a signed-in-only API call or alarming error banner.
+    if (isSandboxMode) {
+      setAiConsentJustEnabled(false);
+      setAiError('');
       setConfirmedCategory(null);
       setSelectedProIds([]);
-      setAiError(
-        `Optional AI classification requires explicit consent under notice ${PRIVACY_NOTICE_VERSION}. No text or photo was sent to Gemini. Enable AI_PROBLEM_CLASSIFICATION in Privacy Rights or select a service category manually.`
-      );
+      const demoSuggestion = fallbackClassifyProblem(extraAnswer ? `${text}. ${extraAnswer}` : text);
+      setAiResult(demoSuggestion);
       return;
     }
 
+    // Check authoritative global consent state (backend verifies independently)
+    if (aiConsentStatus === 'LOADING') {
+      setAiError('Checking your saved privacy preferences. Please try again in a moment.');
+      return;
+    }
+    if (aiConsentStatus === 'ERROR') {
+      setAiError('Could not verify your automated assistance permission right now. Retry preference sync or choose a category manually.');
+      return;
+    }
+    if (aiConsentStatus !== 'GRANTED') {
+      // Preserve user's entered text & media preview and offer clear inline opt-in (NO auto-submit!)
+      setAiResult(null);
+      setConfirmedCategory(null);
+      setSelectedProIds([]);
+      setAiError('');
+      setAiConsentDialogOpen(true);
+      return;
+    }
+
+    setAiConsentJustEnabled(false);
     setAiError('');
     setAnalyzing(true);
     setConfirmedCategory(null);
@@ -415,10 +473,12 @@ export const UserDashboard: React.FC = () => {
           (code === 'CONSENT_REQUIRED' || code === 'CONSENT_WITHDRAWN' || code === 'CONSENT_NOTICE_OUTDATED')
         ) {
           setAiResult(null);
+          setAiConsentJustEnabled(false);
           setAiError(
             serverMsg ||
-              'Optional AI classification is blocked until active consent is recorded for the current privacy notice. Browse Categories manually.'
+              'Optional automated problem assistance requires active permission under the current privacy notice. You can enable it below or browse categories manually.'
           );
+          setAiConsentDialogOpen(true);
           return;
         }
         if (res.status === 503 && (code === 'CONSENT_STORE_UNAVAILABLE' || code === 'AUTHORITY_STORE_UNAVAILABLE')) {
@@ -432,20 +492,20 @@ export const UserDashboard: React.FC = () => {
         setAiResult(fb);
         setAiError(
           res.status === 401
-            ? 'Live Gemini AI requires a verified signed-in account. Showing clearly labeled DEMO_FALLBACK keyword suggestion.'
+            ? 'Showing a quick category suggestion below. Sign in anytime for enhanced assistance.'
             : res.status === 429 && code === 'AI_DAILY_QUOTA_REACHED'
-              ? 'Daily free AI classification limit reached; showing clearly labeled DEMO_FALLBACK keyword suggestion. You can also browse categories directly.'
+              ? 'Daily assistance limit reached. Showing a category suggestion below, or browse categories directly.'
               : res.status === 503 && code === 'GEMINI_NOT_CONFIGURED'
-                ? 'Live Gemini AI requires GEMINI_API_KEY to be configured on the server. Showing clearly labeled DEMO_FALLBACK keyword suggestion.'
+                ? 'Showing a category suggestion below — you can also browse all service categories directly.'
                 : res.status === 504 && code === 'GEMINI_TIMEOUT'
-                  ? 'Gemini AI request timed out; showing clearly labeled DEMO_FALLBACK keyword suggestion.'
-                  : 'Gemini backend is temporarily unavailable; showing clearly labeled DEMO_FALLBACK keyword suggestion.'
+                  ? 'Assistance took longer than expected. Showing a quick category suggestion below.'
+                  : 'Showing a quick category suggestion below — you can also choose a category manually.'
         );
       }
     } catch {
       const fb = fallbackClassifyProblem(extraAnswer ? `${text}. ${extraAnswer}` : text);
       setAiResult(fb);
-      setAiError('Network issue reaching AI route; showing clearly labeled demo fallback classification.');
+      setAiError('Showing a quick category suggestion below — you can also choose a category manually.');
     } finally {
       setAnalyzing(false);
     }
@@ -497,7 +557,7 @@ export const UserDashboard: React.FC = () => {
         requestedSlot: preferredSlot || undefined,
       });
       if (!created) {
-        setDispatchError('Could not confirm dispatch with Firestore. Your request was NOT sent — please check your connection or permissions and try again.');
+        setDispatchError('Could not confirm your request right now. Your request was NOT sent — please check your connection and try again.');
         return;
       }
       setActiveRequestId(created.id);
@@ -508,17 +568,35 @@ export const UserDashboard: React.FC = () => {
   };
 
   const activeBooking = myRequests.find((r) => r.id === activeRequestId) ?? myRequests[0] ?? null;
+  const savedProIds = currentUserProfile?.savedProfessionalIds || [];
+  const savedPros = useMemo(
+    () => professionals.filter((p) => savedProIds.includes(p.uid)),
+    [professionals, savedProIds]
+  );
+  const overviewMetrics = useMemo(
+    () => computeCustomerOverviewMetrics(myRequests, repairCards, complaints, savedProIds),
+    [complaints, myRequests, repairCards, savedProIds]
+  );
+  const messageThreads = useMemo(
+    () => myRequests.filter((r) => r.messages && r.messages.length > 0),
+    [myRequests]
+  );
 
   const navItems: Array<{ id: UserTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-    { id: 'discover', label: 'Discover', icon: Compass },
-    { id: 'categories', label: 'Categories', icon: Search },
-    { id: 'bookings', label: `Bookings (${myRequests.length})`, icon: ClipboardList },
-    { id: 'cards', label: 'Repair Cards', icon: FileText },
-    { id: 'addresses', label: 'Addresses', icon: MapPin },
+    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'find-pros', label: 'Find Professionals', icon: Search },
+    { id: 'discover', label: 'Guided Request', icon: Compass },
+    { id: 'categories', label: 'Browse Services', icon: Home },
+    { id: 'bookings', label: `My Bookings (${myRequests.length})`, icon: ClipboardList },
+    { id: 'history', label: 'Service History', icon: History },
+    { id: 'saved', label: `Saved Pros (${savedPros.length})`, icon: Heart },
+    { id: 'messages', label: `Messages (${messageThreads.length})`, icon: MessageSquare },
+    { id: 'cards', label: 'Service Cards', icon: FileText },
+    { id: 'addresses', label: 'My Addresses', icon: MapPin },
     { id: 'notifications', label: unreadCount ? `Alerts (${unreadCount})` : 'Alerts', icon: Bell },
-    { id: 'profile', label: 'Profile', icon: UserIcon },
+    { id: 'profile', label: 'Profile & Settings', icon: UserIcon },
     { id: 'privacy', label: 'Privacy & Rights', icon: ShieldCheck },
-    { id: 'support', label: 'Support', icon: HelpCircle },
+    { id: 'support', label: 'Complaints & Support', icon: HelpCircle },
   ];
 
   return (
@@ -526,11 +604,20 @@ export const UserDashboard: React.FC = () => {
       {/* Desktop Sidebar */}
       <aside className="hidden w-64 shrink-0 flex-col justify-between border-r border-[var(--line)] bg-[var(--surface)] lg:flex">
         <div>
-          <div className="border-b border-[var(--line)] px-5 py-4">
-            <span className="font-display text-lg font-extrabold tracking-tight text-[var(--brand)]">DURUSTO</span>
-            <p className="mt-0.5 text-xs text-[var(--muted)]">
-              User Portal{isSandboxMode ? ' · Sandbox' : ''}
-            </p>
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--line)] px-4 py-4">
+            <button
+              type="button"
+              onClick={() => setTab('overview')}
+              className="min-w-0 text-left cursor-pointer rounded-lg focus-visible:outline-none"
+              aria-label="Go to customer overview"
+            >
+              <DurustoLogo
+                variant="horizontal"
+                size="md"
+                showSublabel={`Customer Account${isSandboxMode ? ' · Demo' : ''}`}
+              />
+            </button>
+            <GlobalMenuTrigger />
           </div>
           <nav aria-label="Customer portal navigation" className="space-y-1 p-3">
             {navItems.map((item) => {
@@ -594,7 +681,14 @@ export const UserDashboard: React.FC = () => {
       <div className="flex min-w-0 flex-1 flex-col pb-20 lg:pb-8">
         {/* Compact Mobile Top Header */}
         <header className="sticky top-0 z-20 flex items-center justify-between border-b border-[var(--line)] bg-[var(--surface)]/95 px-4 py-3 backdrop-blur-md lg:hidden">
-          <span className="font-display text-base font-extrabold text-[var(--brand)]">DURUSTO</span>
+          <button
+            type="button"
+            onClick={() => setTab('overview')}
+            className="inline-flex min-h-[40px] items-center rounded-lg cursor-pointer"
+            aria-label="Go to customer overview"
+          >
+            <DurustoLogo variant="mobile" />
+          </button>
           <div className="flex items-center gap-2">
             <button type="button" onClick={toggleDark} className="flex h-10 w-10 items-center justify-center rounded-lg border border-[var(--line)] cursor-pointer" aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}>
               {isDark ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
@@ -602,6 +696,7 @@ export const UserDashboard: React.FC = () => {
             <button type="button" onClick={signOut} className="flex min-h-[40px] items-center gap-1 rounded-lg border border-[var(--line)] px-3 text-xs font-medium cursor-pointer">
               <LogOut className="h-3.5 w-3.5" aria-hidden="true" /> Exit
             </button>
+            <GlobalMenuTrigger />
           </div>
         </header>
 
@@ -610,11 +705,254 @@ export const UserDashboard: React.FC = () => {
             <ErrorState compact message={dbError} onDismiss={clearDbError} className="mb-4" />
           )}
           {!isSandboxMode && dbLoading && (
-            <p className="mb-4 text-xs text-[var(--muted)]" role="status">Syncing records from Firestore...</p>
+            <p className="mb-4 text-xs text-[var(--muted)]" role="status">Refreshing your account records...</p>
           )}
+
+          {/* OVERVIEW TAB */}
+          {tab === 'overview' && (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <p className="text-xs font-medium text-[var(--brand)]">
+                    Welcome back, {currentUserProfile?.displayName}
+                    {currentUserProfile?.preferredLocality ? ` · ${currentUserProfile.preferredLocality}` : ''}
+                  </p>
+                  <h1 className="font-display mt-1 text-2xl font-extrabold text-[var(--ink)] sm:text-3xl">
+                    Your Service Account
+                  </h1>
+                  <p className="mt-1 text-sm text-[var(--muted)]">
+                    Track bookings, search professionals directly, and keep every completed repair documented.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="primary" size="md" onClick={() => setTab('find-pros')}>
+                    <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>Find Professionals</span>
+                  </Button>
+                  <Button variant="secondary" size="md" onClick={() => setTab('discover')}>
+                    Describe a Problem
+                  </Button>
+                </div>
+              </div>
+
+              {isSandboxMode && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--amber)]/40 bg-[var(--amber-soft)] px-4 py-2.5 text-xs text-[var(--amber-ink)]">
+                  <span>
+                    You are exploring the <strong>Demo Experience</strong> with sample professionals and records stored only in this browser.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={resetSandboxData}
+                    className="font-semibold underline underline-offset-2 cursor-pointer"
+                  >
+                    Reset sample data
+                  </button>
+                </div>
+              )}
+
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {[
+                  { label: 'Total Bookings', value: overviewMetrics.totalBookings, target: 'bookings' as UserTab },
+                  { label: 'Active Bookings', value: overviewMetrics.activeBookings, target: 'bookings' as UserTab },
+                  { label: 'Completed Services', value: overviewMetrics.completedServices, target: 'history' as UserTab },
+                  { label: 'Pending Actions', value: overviewMetrics.pendingActions, target: 'bookings' as UserTab },
+                ].map((stat) => (
+                  <button
+                    key={stat.label}
+                    type="button"
+                    onClick={() => setTab(stat.target)}
+                    className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-4 text-left transition-colors hover:border-[var(--brand)] cursor-pointer"
+                  >
+                    <p className="text-xs font-medium text-[var(--muted)]">{stat.label}</p>
+                    <p className="font-display mt-1 text-2xl font-extrabold text-[var(--ink)] tabular-nums">
+                      {stat.value}
+                    </p>
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid gap-4 lg:grid-cols-3">
+                <Card padding="md" className="lg:col-span-2 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="font-display text-base font-bold text-[var(--ink)]">Recent Activity</h2>
+                    <button
+                      type="button"
+                      onClick={() => setTab('history')}
+                      className="text-xs font-semibold text-[var(--brand)] hover:underline cursor-pointer"
+                    >
+                      View full history
+                    </button>
+                  </div>
+                  {overviewMetrics.recentActivity.length === 0 ? (
+                    <p className="text-sm text-[var(--muted)]">
+                      No service activity yet. Start by finding a professional or browsing categories.
+                    </p>
+                  ) : (
+                    <ul className="divide-y divide-[var(--line)]">
+                      {overviewMetrics.recentActivity.map((item) => (
+                        <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-semibold text-[var(--ink)]">{item.title}</p>
+                            <p className="truncate text-xs text-[var(--muted)]">{item.subtitle}</p>
+                          </div>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                              if (item.requestId) setActiveRequestId(item.requestId);
+                              setTab(item.kind === 'complaint' ? 'support' : item.kind === 'card' ? 'history' : 'bookings');
+                            }}
+                          >
+                            Open
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </Card>
+
+                <Card padding="md" className="space-y-3">
+                  <h2 className="font-display text-base font-bold text-[var(--ink)]">Quick Shortcuts</h2>
+                  <div className="space-y-2">
+                    {[
+                      { label: `Saved Professionals (${savedPros.length})`, tab: 'saved' as UserTab },
+                      { label: `Messages (${messageThreads.length})`, tab: 'messages' as UserTab },
+                      { label: `Service History (${repairCards.length})`, tab: 'history' as UserTab },
+                      { label: `My Addresses (${currentUserProfile?.savedAddresses?.length || 0})`, tab: 'addresses' as UserTab },
+                      { label: `Complaints & Disputes (${overviewMetrics.openComplaintsCount})`, tab: 'support' as UserTab },
+                    ].map((link) => (
+                      <button
+                        key={link.label}
+                        type="button"
+                        onClick={() => setTab(link.tab)}
+                        className="flex min-h-[40px] w-full items-center justify-between rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] px-3 text-left text-xs font-semibold text-[var(--ink)] transition-colors hover:border-[var(--brand)] cursor-pointer"
+                      >
+                        <span>{link.label}</span>
+                        <span className="text-[var(--brand)]">Open</span>
+                      </button>
+                    ))}
+                  </div>
+                </Card>
+              </div>
+            </div>
+          )}
+
+          {/* FIND PROFESSIONALS TAB (Direct Search — No AI Required) */}
+          {tab === 'find-pros' && (
+            <FindProfessionalsPanel
+              professionals={professionals}
+              mode="customer"
+              isDemoData={isSandboxMode}
+              savedIds={savedProIds}
+              onToggleSave={toggleSavedProfessional}
+              onSelectForRequest={handleDirectRequestPro}
+            />
+          )}
+
+          {/* SERVICE HISTORY TAB */}
+          {tab === 'history' && (
+            <ServiceHistoryPanel
+              mode="customer"
+              ownerUid={isSandboxMode ? undefined : currentUserProfile?.uid}
+              repairCards={repairCards}
+              requests={myRequests}
+              onViewCard={() => setTab('cards')}
+              onOpenRequest={(reqId) => {
+                setActiveRequestId(reqId);
+                setTab('bookings');
+              }}
+            />
+          )}
+
+          {/* SAVED PROFESSIONALS TAB */}
+          {tab === 'saved' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h1 className="font-display text-2xl font-bold text-[var(--ink)]">Saved Professionals</h1>
+                  <p className="mt-1 text-xs text-[var(--muted)]">
+                    Keep your trusted professionals handy for quick repeat bookings. Stored privately in your account.
+                  </p>
+                </div>
+                <Button variant="secondary" size="sm" onClick={() => setTab('find-pros')}>
+                  Browse More
+                </Button>
+              </div>
+              {savedPros.length === 0 ? (
+                <EmptyState
+                  title="No saved professionals yet"
+                  description="Tap the heart icon on any professional profile to save them here."
+                  actionLabel="Find Professionals"
+                  onAction={() => setTab('find-pros')}
+                />
+              ) : (
+                <FindProfessionalsPanel
+                  professionals={savedPros}
+                  mode="customer"
+                  isDemoData={isSandboxMode}
+                  savedIds={savedProIds}
+                  onToggleSave={toggleSavedProfessional}
+                  onSelectForRequest={handleDirectRequestPro}
+                />
+              )}
+            </div>
+          )}
+
+          {/* MESSAGES TAB */}
+          {tab === 'messages' && (
+            <div className="space-y-4">
+              <div>
+                <h1 className="font-display text-2xl font-bold text-[var(--ink)]">Messages</h1>
+                <p className="mt-1 text-xs text-[var(--muted)]">
+                  Booking-scoped conversations with your assigned professionals.
+                </p>
+              </div>
+              {messageThreads.length === 0 ? (
+                <EmptyState
+                  title="No messages yet"
+                  description="Once you request a service, messages with your professional appear inside your booking."
+                  actionLabel="Open My Bookings"
+                  onAction={() => setTab('bookings')}
+                />
+              ) : (
+                <div className="space-y-3">
+                  {messageThreads.map((req) => {
+                    const lastMsg = req.messages[req.messages.length - 1];
+                    return (
+                      <Card key={req.id} padding="md" className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-xs font-bold text-[var(--brand)]">{req.repairId}</span>
+                            <StatusBadge tone="info" label={formatStatusLabel(req.status)} />
+                          </div>
+                          <p className="text-sm font-semibold text-[var(--ink)]">
+                            {req.assignedProName || 'Assigned Professional'} · {req.subcategory}
+                          </p>
+                          <p className="truncate text-xs text-[var(--muted)]">
+                            {lastMsg.senderName}: {lastMsg.body}
+                          </p>
+                        </div>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => {
+                            setActiveRequestId(req.id);
+                            setTab('bookings');
+                          }}
+                        >
+                          Open Chat
+                        </Button>
+                      </Card>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* DISCOVER TAB */}
           {tab === 'discover' && (() => {
-            const aiConsentHintActive = hasAiConsentOptInHint(currentUserProfile?.uid, PRIVACY_NOTICE_VERSION);
+            const aiConsentGranted = aiConsentStatus === 'GRANTED';
             return (
             <div className="space-y-8">
               <div>
@@ -648,12 +986,37 @@ export const UserDashboard: React.FC = () => {
 
                 <div className="mt-3 flex flex-wrap items-center gap-2.5">
                   <Button
-                    variant="secondary"
+                    variant={voice.isListening ? 'primary' : 'secondary'}
                     size="md"
-                    onClick={handleVoiceInput}
+                    onClick={voice.isListening ? voice.stopListening : voice.startListening}
+                    aria-pressed={voice.isListening}
                   >
-                    <Mic className="h-4 w-4 text-[var(--brand)] shrink-0" aria-hidden="true" />
-                    <span>{tr(lang, 'voiceButton')}</span>
+                    {voice.isListening ? (
+                      <MicOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Mic className="h-4 w-4 text-[var(--brand)] shrink-0" aria-hidden="true" />
+                    )}
+                    <span>{voice.isListening ? 'Stop Listening' : tr(lang, 'voiceButton')}</span>
+                  </Button>
+
+                  <Button
+                    variant="outline"
+                    size="md"
+                    onClick={() =>
+                      voice.isSpeaking
+                        ? voice.stopSpeaking()
+                        : voice.speakText(
+                            problemText.trim() ||
+                              'Describe your repair or maintenance issue clearly, then review the text before continuing.'
+                          )
+                    }
+                  >
+                    {voice.isSpeaking ? (
+                      <VolumeX className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Volume2 className="h-4 w-4 shrink-0 text-[var(--brand)]" aria-hidden="true" />
+                    )}
+                    <span>{voice.isSpeaking ? 'Stop Audio' : 'Read Aloud'}</span>
                   </Button>
 
                   <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] px-4 py-2 text-sm font-semibold text-[var(--ink)] hover:border-[var(--brand)] transition-colors focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--brand)]">
@@ -683,24 +1046,97 @@ export const UserDashboard: React.FC = () => {
 
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] pt-3 text-xs">
                   <StatusBadge
-                    tone={aiConsentHintActive ? 'success' : 'neutral'}
-                    label={aiConsentHintActive ? 'Optional AI consent active (local hint)' : 'Optional AI off — manual selection ready'}
+                    tone={
+                      aiConsentGranted
+                        ? 'success'
+                        : aiConsentStatus === 'ERROR'
+                          ? 'warning'
+                          : 'neutral'
+                    }
+                    label={
+                      aiConsentGranted
+                        ? 'Optional AI assistance enabled'
+                        : aiConsentStatus === 'LOADING'
+                          ? 'Checking AI preference...'
+                          : aiConsentStatus === 'ERROR'
+                            ? 'Could not verify AI preference'
+                            : 'Optional AI off — manual selection ready'
+                    }
                   />
-                  {!aiConsentHintActive && (
+                  <div className="flex flex-wrap items-center gap-3">
+                    {aiConsentStatus === 'ERROR' && (
+                      <button
+                        type="button"
+                        onClick={retryConsentSync}
+                        className="inline-flex min-h-[40px] items-center font-semibold text-[var(--brand)] hover:underline cursor-pointer"
+                      >
+                        Retry sync
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => setTab('privacy')}
+                      onClick={() => (aiConsentGranted ? setTab('privacy') : setAiConsentDialogOpen(true))}
                       className="inline-flex min-h-[40px] items-center font-semibold text-[var(--brand)] hover:underline cursor-pointer"
                     >
-                      Manage AI consent
+                      {aiConsentGranted ? 'Manage in Privacy & Rights' : 'Enable optional AI'}
                     </button>
-                  )}
+                  </div>
                 </div>
 
-                {voiceNote && (
-                  <p role="status" className="mt-2.5 text-xs text-[var(--muted)]">
-                    {voiceNote}
-                  </p>
+                {aiConsentJustEnabled && aiConsentGranted && (
+                  <div
+                    role="status"
+                    className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-300 bg-emerald-50 p-3 text-xs text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-100"
+                  >
+                    <p className="leading-relaxed">
+                      Automated problem assistance is now enabled. Nothing was sent automatically — click below when you are ready to analyze your draft.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setTab('categories')}
+                      >
+                        Browse categories
+                      </Button>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        loading={analyzing}
+                        onClick={() => handleAnalyzeProblem()}
+                      >
+                        Try AI classification again
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                {(voice.isListening || voice.interimText || voice.feedback) && (
+                  <div
+                    role="status"
+                    className={`mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                      voice.status === 'error'
+                        ? 'border-[var(--danger)]/40 bg-[var(--danger-soft)] text-[var(--danger-ink)]'
+                        : 'border-[var(--line)] bg-[var(--surface-subtle)] text-[var(--ink)]'
+                    }`}
+                  >
+                    <p className="leading-snug">
+                      {voice.isListening
+                        ? voice.interimText
+                          ? `Listening: "${voice.interimText}"`
+                          : 'Listening — speak your issue clearly. Tap Stop Listening when finished.'
+                        : voice.feedback}
+                    </p>
+                    {voice.feedback && !voice.isListening && (
+                      <button
+                        type="button"
+                        onClick={voice.clearFeedback}
+                        className="font-semibold text-[var(--brand)] hover:underline cursor-pointer shrink-0"
+                      >
+                        Dismiss
+                      </button>
+                    )}
+                  </div>
                 )}
                 {aiError && (
                   <ErrorState
@@ -710,6 +1146,15 @@ export const UserDashboard: React.FC = () => {
                     className="mt-3"
                   />
                 )}
+
+                <AiConsentDialog
+                  open={aiConsentDialogOpen}
+                  onClose={() => setAiConsentDialogOpen(false)}
+                  onEnabled={() => {
+                    setAiConsentDialogOpen(false);
+                    setAiConsentJustEnabled(true);
+                  }}
+                />
 
                 {mediaPreview && (
                   <div className="mt-4 flex items-start gap-3 rounded-xl border border-[var(--line)] bg-[var(--bg)] p-3">
@@ -741,8 +1186,8 @@ export const UserDashboard: React.FC = () => {
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-3">
                         <StatusBadge
-                          tone={aiResult.source === 'GEMINI_BACKEND' ? 'brand' : 'warning'}
-                          label={aiResult.source === 'GEMINI_BACKEND' ? 'Gemini AI suggestion' : 'Demo fallback keyword suggestion'}
+                          tone={aiResult.source === 'GEMINI_BACKEND' ? 'brand' : 'info'}
+                          label={aiResult.source === 'GEMINI_BACKEND' ? 'Automated suggestion' : isSandboxMode ? 'Demo suggestion' : 'Category suggestion'}
                         />
                         <span className="font-mono-data text-xs text-[var(--muted)] tabular-nums">
                           Confidence: {aiResult.confidence}
@@ -1431,7 +1876,7 @@ export const UserDashboard: React.FC = () => {
                       onClick={resetSandboxData}
                       className="min-h-[40px] rounded-xl border border-[var(--line)] px-4 text-xs font-medium text-[var(--danger)] cursor-pointer"
                     >
-                      Reset sandbox demo data
+                      Reset sample demo data
                     </button>
                   </div>
                 )}
@@ -1457,10 +1902,10 @@ export const UserDashboard: React.FC = () => {
       {/* Mobile Bottom Nav (Compact, <=15% combined sticky height) */}
       <nav aria-label="Mobile customer navigation" className="fixed bottom-0 left-0 right-0 z-30 grid grid-cols-4 border-t border-[var(--line)] bg-[var(--surface)]/95 backdrop-blur-md lg:hidden">
         {[
-          { id: 'discover' as UserTab, label: 'Discover', icon: Home },
-          { id: 'categories' as UserTab, label: 'Services', icon: Search },
+          { id: 'overview' as UserTab, label: 'Overview', icon: LayoutDashboard },
+          { id: 'find-pros' as UserTab, label: 'Find Pros', icon: Search },
           { id: 'bookings' as UserTab, label: 'Bookings', icon: ClipboardList },
-          { id: 'cards' as UserTab, label: 'Cards', icon: FileText },
+          { id: 'history' as UserTab, label: 'History', icon: History },
         ].map((item) => {
           const Icon = item.icon;
           const active = tab === item.id;

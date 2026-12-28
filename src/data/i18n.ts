@@ -70,7 +70,7 @@ export type TranslationKey =
   | 'repairHistory';
 
 const EN: Record<TranslationKey, string> = {
-  brandTagline: 'Repairs backed by records, not just ratings.',
+  brandTagline: 'Every Problem Deserves a Helping Hand.',
   entryHeading: 'How would you like to use DURUSTO?',
   entrySubtitle: 'One transparent service ecosystem connecting people who need reliable work with accountable, eligible professionals.',
   roleUserTitle: 'User',
@@ -107,7 +107,7 @@ const EN: Record<TranslationKey, string> = {
   repairCard: 'Repair Card',
   cancelRequest: 'Cancel request',
   send: 'Send',
-  demoNotice: 'Demo & sandbox controls are explicitly labeled and separated from live backend records.',
+  demoNotice: 'Sample demo profiles and bookings are clearly labeled and kept separate from live accounts.',
   signOut: 'Sign out',
   language: 'Language',
   backHome: 'Home',
@@ -119,7 +119,7 @@ const EN: Record<TranslationKey, string> = {
 
 const PARTIAL_TRANSLATIONS: Record<string, Partial<Record<TranslationKey, string>>> = {
   hi: {
-    brandTagline: 'सिर्फ़ रेटिंग नहीं, रिकॉर्ड वाली मरम्मत।',
+    brandTagline: 'हर समस्या को एक मददगार हाथ मिलना चाहिए।',
     entryHeading: 'आप DURUSTO का उपयोग कैसे करना चाहते हैं?',
     entrySubtitle: 'विश्वसनीय काम की ज़रूरत वाले ग्राहकों और योग्य कारीगरों को जोड़ने वाला पारदर्शी सेवा प्लेटफ़ॉर्म।',
     roleUserTitle: 'ग्राहक (User)',
@@ -156,7 +156,7 @@ const PARTIAL_TRANSLATIONS: Record<string, Partial<Record<TranslationKey, string
     repairCard: 'रिपेयर कार्ड',
     cancelRequest: 'अनुरोध रद्द करें',
     send: 'भेजें',
-    demoNotice: 'डेमो डेटा और सैंडबॉक्स विकल्प स्पष्ट रूप से चिह्नित हैं।',
+    demoNotice: 'डेमो डेटा और नमूना प्रोफ़ाइल स्पष्ट रूप से चिह्नित हैं और वास्तविक खातों से अलग रखे जाते हैं।',
     signOut: 'साइन आउट',
     language: 'भाषा',
     backHome: 'होम',
@@ -301,4 +301,19 @@ export function tr(lang: string, key: TranslationKey): string {
 
 export function getLanguageMeta(code: string): LanguageOption {
   return SUPPORTED_LANGUAGES.find((l) => l.code === code) ?? SUPPORTED_LANGUAGES[0];
+}
+
+/**
+ * Suggests a supported language from the browser locale without overriding
+ * an explicitly chosen saved preference.
+ */
+export function detectSuggestedLanguage(): string {
+  if (typeof navigator === 'undefined') return 'en';
+  const raw = (navigator.language || '').trim().toLowerCase();
+  if (!raw) return 'en';
+  const exact = SUPPORTED_LANGUAGES.find((l) => l.code.toLowerCase() === raw);
+  if (exact) return exact.code;
+  const base = raw.split('-')[0];
+  const baseMatch = SUPPORTED_LANGUAGES.find((l) => l.code.toLowerCase() === base);
+  return baseMatch ? baseMatch.code : 'en';
 }

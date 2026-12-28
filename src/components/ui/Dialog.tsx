@@ -8,6 +8,7 @@ export interface DialogProps {
   description?: string;
   maxWidthClass?: string;
   closeLabel?: string;
+  dismissible?: boolean;
   children: React.ReactNode;
 }
 
@@ -112,6 +113,7 @@ export const Dialog: React.FC<DialogProps> = ({
   description,
   maxWidthClass = 'max-w-lg',
   closeLabel = 'Close dialog',
+  dismissible = true,
   children,
 }) => {
   const titleId = useId();
@@ -120,7 +122,9 @@ export const Dialog: React.FC<DialogProps> = ({
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const dialogIdRef = useRef<symbol>(Symbol('durusto-dialog'));
   const onCloseRef = useRef(onClose);
+  const dismissibleRef = useRef(dismissible);
   onCloseRef.current = onClose;
+  dismissibleRef.current = dismissible;
 
   useEffect(() => {
     if (!open) return;
@@ -153,7 +157,9 @@ export const Dialog: React.FC<DialogProps> = ({
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopImmediatePropagation();
-        onCloseRef.current();
+        if (dismissibleRef.current) {
+          onCloseRef.current();
+        }
         return;
       }
 
@@ -209,7 +215,11 @@ export const Dialog: React.FC<DialogProps> = ({
       aria-labelledby={titleId}
       aria-describedby={description ? descId : undefined}
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && globalDialogStack.isTop(dialogIdRef.current)) {
+        if (
+          dismissible &&
+          event.target === event.currentTarget &&
+          globalDialogStack.isTop(dialogIdRef.current)
+        ) {
           onClose();
         }
       }}
@@ -230,14 +240,16 @@ export const Dialog: React.FC<DialogProps> = ({
               </p>
             )}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={closeLabel}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--ink)] cursor-pointer"
-          >
-            <X className="h-5 w-5" aria-hidden="true" />
-          </button>
+          {dismissible && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={closeLabel}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--ink)] cursor-pointer"
+            >
+              <X className="h-5 w-5" aria-hidden="true" />
+            </button>
+          )}
         </div>
         <div className="mt-4">{children}</div>
       </div>

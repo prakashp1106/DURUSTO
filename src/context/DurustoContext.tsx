@@ -23,15 +23,18 @@ import {
   confirmScheduledBookingApi,
   createAndDispatchRequestFs,
   createComplaintFs,
+  createProductFeedbackFs,
   createSlotProposalApi,
   ensureAndHydrateAccount,
   getPrivateAddressFs,
   linkComplaintToRepairCardFs,
   markNotificationReadFs,
   proposeAgreementTx,
+  recordTermsAcceptanceFs,
   rejectInvitationFs,
   respondSlotProposalApi,
   respondToComplaintFs,
+  saveConsentRecordFs,
   savePrivateAddressFs,
   saveRepairCardFs,
   sendChatMessageFs,
@@ -40,6 +43,7 @@ import {
   subscribeAuditLogsAdmin,
   subscribeComplaints,
   subscribeNotifications,
+  subscribeOwnProductFeedback,
   subscribeProAssignedRequests,
   subscribeProfessionals,
   subscribeProInvitationGroup,
@@ -47,18 +51,38 @@ import {
   subscribeProviderAvailabilityFs,
   subscribeRepairCards,
   subscribeRequestSubcollections,
+  subscribeUserConsents,
   subscribeUserRequests,
   transitionBookingTx,
   updateProviderAvailabilityApi,
   updateProProfileFs,
   updateUserProfileFs,
 } from '../lib/firestoreService';
+import { clearAiConsentHint, setAiConsentHint } from '../lib/apiClient';
+import {
+  buildFirstVisitPreferences,
+  FIRST_VISIT_PREFS_KEY,
+  OPTIONAL_PURPOSE_MAPPINGS,
+  parseFirstVisitPreferences,
+  shouldShowFirstVisitBanner,
+} from '../lib/firstVisitPrefs';
+import { navigateTo } from '../lib/routing';
+import {
+  buildDeterministicTermsRecordId,
+  evaluateAiConsentStatus,
+  evaluateTermsAcceptance,
+  type AiConsentStatus,
+  type TermsAcceptanceStatus,
+} from '../lib/privacyEngine';
+import { PRIVACY_NOTICE_VERSION, TERMS_VERSION, type PolicyDocId } from '../data/policyContent';
+import { detectSuggestedLanguage } from '../data/i18n';
 import {
   generateDemoOtp,
   generateRepairId,
   INITIAL_AUDIT_LOGS,
   INITIAL_SAMPLE_COMPLAINTS,
   INITIAL_SAMPLE_REPAIR_CARDS,
+  INITIAL_SAMPLE_REQUESTS,
   SAMPLE_PROFESSIONALS,
   USER_AVATAR_IMAGE,
 } from '../data/sampleData';
@@ -69,9 +93,15 @@ import type {
   BookingStatus,
   ChatMessage,
   ComplaintRecord,
+  ConsentPurposeId,
+  ConsentRecord,
   EstimateItem,
   EvidenceRecord,
+  FirstVisitPrivacyPreferences,
   NotificationRecord,
+  OptionalPrivacyPrefs,
+  ProductFeedbackCategory,
+  ProductFeedbackRecord,
   ProfessionalProfile,
   ProfessionalVerificationStatus,
   ProviderAvailabilitySchedule,
@@ -97,6 +127,8 @@ interface RegisterUserInput {
   mobile: string;
   preferredLanguage: string;
   preferredLocality: string;
+  termsAccepted?: boolean;
+  aiConsentOptIn?: boolean;
 }
 
 interface RegisterProInput {
@@ -115,6 +147,8 @@ interface RegisterProInput {
   workingDays: string[];
   workingHours: string;
   preferredLanguage: string;
+  termsAccepted?: boolean;
+  aiConsentOptIn?: boolean;
 }
 
 type AgreementTermsInput = Pick<
@@ -163,8 +197,65 @@ interface DurustoContextValue {
   notifications: NotificationRecord[];
   auditLogs: AuditLogRecord[];
 
+  // Authoritative privacy, consent & policy state
+  consentRecords: ConsentRecord[];
+  consentLoading: boolean;
+  consentError: string | null;
+  retryConsentSync: () => void;
+  aiConsentStatus: AiConsentStatus | 'LOADING' | 'ERROR';
+  termsStatus: TermsAcceptanceStatus | 'LOADING' | 'ERROR';
+  grantOrWithdrawConsent: (
+    purposeId: ConsentPurposeId,
+    granted: boolean,
+    source: ConsentRecord['source']
+  ) => Promise<{ ok: boolean; error?: string }>;
+  acceptCurrentTerms: (
+    source?: ConsentRecord['source']
+  ) => Promise<{ ok: boolean; error?: string }>;
+  activePolicyDoc: PolicyDocId | null;
+  openPolicyViewer: (docId: PolicyDocId) => void;
+  closePolicyViewer: () => void;
+
+  // First-visit browser privacy preferences (strictly separate from Terms & live consent proof)
+  firstVisitPrefs: FirstVisitPrivacyPreferences | null;
+  showFirstVisitBanner: boolean;
+  privacyPrefsModalOpen: boolean;
+  openPrivacyPreferences: () => void;
+  closePrivacyPreferences: () => void;
+  saveFirstVisitPreferences: (
+    decision: FirstVisitPrivacyPreferences['decision'],
+    optional?: OptionalPrivacyPrefs
+  ) => Promise<{ ok: boolean; error?: string; syncedLiveCount: number }>;
+
+  // Global navigation drawer, Help Centre & separate Product Feedback workflow
+  guestView: 'home' | 'find-pros' | 'services';
+  setGuestView: (view: 'home' | 'find-pros' | 'services') => void;
+  navigatePortalTab: (tab: string) => void;
+  globalNavOpen: boolean;
+  openGlobalNav: () => void;
+  closeGlobalNav: () => void;
+  helpCenterOpen: boolean;
+  openHelpCenter: () => void;
+  closeHelpCenter: () => void;
+  feedbackModalOpen: boolean;
+  openFeedbackModal: () => void;
+  closeFeedbackModal: () => void;
+  contactUsOpen: boolean;
+  openContactUs: () => void;
+  closeContactUs: () => void;
+  openOfficialSupport: () => void;
+  productFeedbackList: ProductFeedbackRecord[];
+  submitProductFeedback: (input: {
+    category: ProductFeedbackCategory;
+    rating?: number;
+    subject: string;
+    message: string;
+    pagePath?: string;
+  }) => Promise<{ ok: boolean; error?: string; isDemo: boolean }>;
+
   // Profile actions
   updateUserProfile: (patch: Partial<Pick<UserProfile, 'displayName' | 'mobile' | 'preferredLocality' | 'preferredLanguage'>>) => void;
+  toggleSavedProfessional: (proId: string) => void;
   addSavedAddress: (addr: Omit<SavedAddress, 'id'>) => void;
   removeSavedAddress: (id: string) => void;
   setDefaultSavedAddress: (id: string) => void;
@@ -244,6 +335,8 @@ interface DurustoContextValue {
 
 const DurustoContext = createContext<DurustoContextValue | null>(null);
 const SANDBOX_KEY = 'durusto_sandbox_state_v2';
+const DEMO_CONSENTS_KEY = 'durusto_demo_consents_v1';
+const DEMO_FEEDBACK_KEY = 'durusto_demo_feedback_v1';
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -273,6 +366,7 @@ function createInitialSandboxUser(): UserProfile {
         locality: 'Indiranagar',
       },
     ],
+    savedProfessionalIds: ['demo_pro_ramesh'],
     termsAcceptedAt: '2026-12-01T09:00:00.000Z',
     isDemo: true,
     createdAt: '2026-12-01T09:00:00.000Z',
@@ -286,8 +380,8 @@ function createInitialSandboxNotifications(): NotificationRecord[] {
       id: 'notif_welcome',
       recipientId: 'demo_user_anita',
       recipientRole: 'USER',
-      title: 'Welcome to DURUSTO Sandbox',
-      body: 'Every sample profile and booking action here is labeled so you can explore the full trust workflow safely.',
+      title: 'Welcome to DURUSTO Demo Experience',
+      body: 'Every sample profile and booking action here is clearly labeled so you can explore the full trust workflow safely.',
       read: false,
       createdAt: nowIso(),
     },
@@ -326,7 +420,7 @@ function mergeRequests(base: ServiceRequestRecord[], incoming: ServiceRequestRec
 export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [lang, setLangState] = useState<string>(() => {
     try {
-      return localStorage.getItem('durusto_lang') || 'en';
+      return localStorage.getItem('durusto_lang') || detectSuggestedLanguage();
     } catch {
       return 'en';
     }
@@ -358,7 +452,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [sandboxUser, setSandboxUser] = useState<UserProfile | null>(null);
   const [sandboxPros, setSandboxPros] = useState<ProfessionalProfile[]>(SAMPLE_PROFESSIONALS);
   const [activeSandboxProUid, setActiveSandboxProUid] = useState<string>('demo_pro_ramesh');
-  const [sandboxRequests, setSandboxRequests] = useState<ServiceRequestRecord[]>([]);
+  const [sandboxRequests, setSandboxRequests] = useState<ServiceRequestRecord[]>(INITIAL_SAMPLE_REQUESTS);
   const [sandboxRepairCards, setSandboxRepairCards] = useState<RepairCardRecord[]>(INITIAL_SAMPLE_REPAIR_CARDS);
   const [sandboxComplaints, setSandboxComplaints] = useState<ComplaintRecord[]>(INITIAL_SAMPLE_COMPLAINTS);
   const [sandboxNotifications, setSandboxNotifications] = useState<NotificationRecord[]>(createInitialSandboxNotifications);
@@ -376,6 +470,58 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [liveComplaints, setLiveComplaints] = useState<ComplaintRecord[]>([]);
   const [liveNotifications, setLiveNotifications] = useState<NotificationRecord[]>([]);
   const [liveAuditLogs, setLiveAuditLogs] = useState<AuditLogRecord[]>([]);
+
+  // Global policy viewer state (available on EntryScreen, AuthPortal, and Dashboards)
+  const [activePolicyDoc, setActivePolicyDoc] = useState<PolicyDocId | null>(null);
+
+  // First-visit browser privacy preferences (UI preference ONLY — never proof of live consent)
+  const [firstVisitPrefs, setFirstVisitPrefs] = useState<FirstVisitPrivacyPreferences | null>(() => {
+    try {
+      return parseFirstVisitPreferences(localStorage.getItem(FIRST_VISIT_PREFS_KEY));
+    } catch {
+      return null;
+    }
+  });
+  const [privacyPrefsModalOpen, setPrivacyPrefsModalOpen] = useState(false);
+
+  // Global navigation drawer, Help Centre, and separate Product Feedback state
+  const [guestView, setGuestView] = useState<'home' | 'find-pros' | 'services'>('home');
+  const [globalNavOpen, setGlobalNavOpen] = useState(false);
+  const [helpCenterOpen, setHelpCenterOpen] = useState(false);
+  const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
+  const [contactUsOpen, setContactUsOpen] = useState(false);
+  const [demoFeedbackList, setDemoFeedbackList] = useState<ProductFeedbackRecord[]>(() => {
+    try {
+      const raw = localStorage.getItem(DEMO_FEEDBACK_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed as ProductFeedbackRecord[];
+      }
+    } catch {
+      // ignore corrupt cache
+    }
+    return [];
+  });
+  const [liveFeedbackList, setLiveFeedbackList] = useState<ProductFeedbackRecord[]>([]);
+
+  // Strictly separated Demo consents (localStorage) vs Live authoritative Firestore consents
+  const [demoConsents, setDemoConsents] = useState<ConsentRecord[]>(() => {
+    try {
+      const raw = localStorage.getItem(DEMO_CONSENTS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed as ConsentRecord[];
+      }
+    } catch {
+      // ignore corrupt cache
+    }
+    return [];
+  });
+  const [liveConsents, setLiveConsents] = useState<ConsentRecord[]>([]);
+  const [liveConsentOwnerUid, setLiveConsentOwnerUid] = useState<string | null>(null);
+  const [liveConsentLoadedUid, setLiveConsentLoadedUid] = useState<string | null>(null);
+  const [liveConsentError, setLiveConsentError] = useState<string | null>(null);
+  const [consentRetryTick, setConsentRetryTick] = useState(0);
 
   // Active request subcollection caches (live only)
   const [subMessages, setSubMessages] = useState<Record<string, ChatMessage[]>>({});
@@ -402,6 +548,10 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const signingInRef = useRef(false);
   // Ignore stale asynchronous hydration when the authenticated account changes.
   const authHydrationGenerationRef = useRef(0);
+  // Keep latest language without tearing down Firebase Auth listener on language switch.
+  const langRef = useRef(lang);
+  // Deduplicate concurrent Terms acceptance clicks/submissions for the active user+version.
+  const inFlightTermsRef = useRef<Promise<{ ok: boolean; error?: string }> | null>(null);
 
   const isLive = !isSandboxMode && Boolean(firebaseUser);
 
@@ -486,6 +636,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   // Apply language
   useEffect(() => {
+    langRef.current = lang;
     document.documentElement.lang = lang;
     try {
       localStorage.setItem('durusto_lang', lang);
@@ -494,6 +645,24 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, [lang]);
 
+  // Persist ONLY isolated Demo consent records in localStorage (never live Firestore records)
+  useEffect(() => {
+    try {
+      localStorage.setItem(DEMO_CONSENTS_KEY, JSON.stringify(demoConsents.slice(0, 120)));
+    } catch {
+      // ignore quota errors
+    }
+  }, [demoConsents]);
+
+  // Persist ONLY isolated Demo/visitor product feedback in localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem(DEMO_FEEDBACK_KEY, JSON.stringify(demoFeedbackList.slice(0, 50)));
+    } catch {
+      // ignore quota errors
+    }
+  }, [demoFeedbackList]);
+
   // Hydrate sandbox data strictly for sandbox mode
   useEffect(() => {
     try {
@@ -501,10 +670,14 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed.professionals) && parsed.professionals.length) setSandboxPros(parsed.professionals);
-        if (Array.isArray(parsed.requests)) setSandboxRequests(parsed.requests);
-        if (Array.isArray(parsed.repairCards)) setSandboxRepairCards(parsed.repairCards);
-        if (Array.isArray(parsed.complaints)) setSandboxComplaints(parsed.complaints);
-        if (Array.isArray(parsed.auditLogs)) setSandboxAuditLogs(parsed.auditLogs);
+        if (Array.isArray(parsed.requests) && parsed.requests.length > 0) {
+          setSandboxRequests(parsed.requests);
+        }
+        if (Array.isArray(parsed.repairCards) && parsed.repairCards.length > 0) {
+          setSandboxRepairCards(parsed.repairCards);
+        }
+        if (Array.isArray(parsed.complaints) && parsed.complaints.length > 0) setSandboxComplaints(parsed.complaints);
+        if (Array.isArray(parsed.auditLogs) && parsed.auditLogs.length > 0) setSandboxAuditLogs(parsed.auditLogs);
       }
     } catch {
       // ignore corrupt cache
@@ -555,7 +728,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (user && !signingInRef.current) {
         setDbLoading(true);
         try {
-          const session = await ensureAndHydrateAccount(user, null, lang);
+          const session = await ensureAndHydrateAccount(user, null, langRef.current);
           // Do not let an earlier account's delayed Firestore read overwrite a newer session.
           if (hydrationGeneration !== authHydrationGenerationRef.current || auth.currentUser?.uid !== user.uid) return;
           setIsAuthorizedAdmin(session.isAuthorizedAdmin);
@@ -588,11 +761,63 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setLiveComplaints([]);
         setLiveNotifications([]);
         setLiveAuditLogs([]);
+        setLiveConsents([]);
+        setLiveConsentOwnerUid(null);
+        setLiveConsentLoadedUid(null);
+        setLiveConsentError(null);
+        setLiveFeedbackList([]);
       }
       setAuthReady(true);
     });
     return unsub;
-  }, [lang, reportDbError]);
+  }, [reportDbError]);
+
+  // Global authoritative Firestore consent subscription for signed-in live users
+  useEffect(() => {
+    if (!isLive || !firebaseUser?.uid) {
+      setLiveConsents([]);
+      setLiveConsentOwnerUid(null);
+      setLiveConsentLoadedUid(null);
+      setLiveConsentError(null);
+      return;
+    }
+    const uid = firebaseUser.uid;
+    let active = true;
+    // Immediately clear prior account's records before subscribing for the new UID
+    setLiveConsents([]);
+    setLiveConsentOwnerUid(uid);
+    setLiveConsentLoadedUid(null);
+    setLiveConsentError(null);
+
+    const unsub = subscribeUserConsents(
+      uid,
+      (records) => {
+        if (!active || auth.currentUser?.uid !== uid) return;
+        setLiveConsents(records);
+        setLiveConsentOwnerUid(uid);
+        setLiveConsentLoadedUid(uid);
+        setLiveConsentError(null);
+        // Mirror strictly as non-authoritative UX hint (never read as proof of consent)
+        const aiEval = evaluateAiConsentStatus(records, PRIVACY_NOTICE_VERSION);
+        if (aiEval.status === 'GRANTED' && aiEval.latestRecord) {
+          setAiConsentHint(uid, true, aiEval.latestRecord.noticeVersion);
+        } else {
+          clearAiConsentHint(uid);
+        }
+      },
+      (err) => {
+        if (!active || auth.currentUser?.uid !== uid) return;
+        setLiveConsentError(extractErrorMessage(err));
+        setLiveConsentLoadedUid(uid);
+        clearAiConsentHint(uid);
+      }
+    );
+
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [isLive, firebaseUser?.uid, consentRetryTick]);
 
   // Keep client admin authorization synchronized when Firebase ID tokens refresh or custom claims change
   useEffect(() => {
@@ -653,6 +878,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     unsubs.push(subscribeRepairCards(activeRole, firebaseUser.uid, (cards) => setLiveRepairCards(cards)));
     unsubs.push(subscribeComplaints(activeRole, firebaseUser.uid, (list) => setLiveComplaints(list)));
     unsubs.push(subscribeNotifications(firebaseUser.uid, (list) => setLiveNotifications(list)));
+    unsubs.push(subscribeOwnProductFeedback(firebaseUser.uid, (items) => setLiveFeedbackList(items)));
 
     return () => {
       unsubs.forEach((fn) => fn());
@@ -834,8 +1060,9 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const registerUserAccount = async (input: RegisterUserInput, useSandbox: boolean) => {
     const now = nowIso();
+    const newUid = useSandbox ? `demo_user_${Math.random().toString(36).slice(2, 7)}` : firebaseUser?.uid || uid('user');
     const profile: UserProfile = {
-      uid: useSandbox ? `demo_user_${Math.random().toString(36).slice(2, 7)}` : firebaseUser?.uid || uid('user'),
+      uid: newUid,
       role: 'USER',
       displayName: input.displayName,
       email: input.email,
@@ -845,13 +1072,41 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
       photoUrl: USER_AVATAR_IMAGE,
       verificationStatus: 'Email Verification Pending',
       savedAddresses: [],
-      termsAcceptedAt: now,
+      termsAcceptedAt: input.termsAccepted ? now : undefined,
       isDemo: useSandbox,
       createdAt: now,
       updatedAt: now,
     };
     setLangState(input.preferredLanguage);
     setSandboxUser(profile);
+    if (useSandbox) {
+      const seededConsents: ConsentRecord[] = [];
+      if (input.termsAccepted === true) {
+        seededConsents.push({
+          id: buildDeterministicTermsRecordId(newUid, TERMS_VERSION),
+          userId: newUid,
+          purposeId: 'TERMS_OF_SERVICE',
+          granted: true,
+          noticeVersion: TERMS_VERSION,
+          source: 'SIGNUP_NOTICE',
+          recordedAt: now,
+        });
+      }
+      if (input.aiConsentOptIn === true) {
+        seededConsents.push({
+          id: uid('consent'),
+          userId: newUid,
+          purposeId: 'AI_PROBLEM_CLASSIFICATION',
+          granted: true,
+          noticeVersion: PRIVACY_NOTICE_VERSION,
+          source: 'SIGNUP_NOTICE',
+          recordedAt: now,
+        });
+      }
+      if (seededConsents.length > 0) {
+        setDemoConsents((prev) => [...seededConsents, ...prev]);
+      }
+    }
     setActiveRole('USER');
     setIsSandboxMode(useSandbox);
     appendAudit(profile.uid, 'USER', 'USER_REGISTERED', 'USER', profile.uid, `User account created (${useSandbox ? 'sandbox' : 'firebase'}).`);
@@ -901,6 +1156,20 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
     setSandboxPros((prev) => [newPro, ...prev]);
     setActiveSandboxProUid(proId);
+    if (useSandbox && input.termsAccepted === true) {
+      setDemoConsents((prev) => [
+        {
+          id: buildDeterministicTermsRecordId(proId, TERMS_VERSION),
+          userId: proId,
+          purposeId: 'TERMS_OF_SERVICE',
+          granted: true,
+          noticeVersion: TERMS_VERSION,
+          source: 'SIGNUP_NOTICE',
+          recordedAt: now,
+        },
+        ...prev,
+      ]);
+    }
     setLangState(input.preferredLanguage);
     setActiveRole('SERVICE_PROFESSIONAL');
     setIsSandboxMode(useSandbox);
@@ -916,7 +1185,13 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const signOut = async () => {
     setDbError(null);
+    const departingUid = firebaseUser?.uid;
     clearClientSchedulingIdempotencyKeys();
+    clearAiConsentHint(departingUid);
+    setLiveConsents([]);
+    setLiveConsentOwnerUid(null);
+    setLiveConsentLoadedUid(null);
+    setLiveConsentError(null);
     if (firebaseUser) {
       await fbSignOut(auth);
     }
@@ -931,6 +1206,357 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setSubPrivateAddr({});
   };
 
+  // ---- Authoritative Consent & Policy Actions ----
+  const activeActorUid = isLive
+    ? firebaseUser?.uid || ''
+    : activeRole === 'SERVICE_PROFESSIONAL'
+      ? currentProProfile?.uid || 'demo_pro_ramesh'
+      : currentUserProfile?.uid || 'demo_user_anita';
+
+  const scopedConsentRecords = useMemo<ConsentRecord[]>(() => {
+    if (isLive) {
+      if (!firebaseUser?.uid || liveConsentOwnerUid !== firebaseUser.uid) return [];
+      return liveConsents;
+    }
+    if (isSandboxMode && activeActorUid) {
+      return demoConsents.filter((r) => r.userId === activeActorUid);
+    }
+    return [];
+  }, [isLive, firebaseUser?.uid, liveConsentOwnerUid, liveConsents, isSandboxMode, activeActorUid, demoConsents]);
+
+  const consentLoading = Boolean(
+    isLive && firebaseUser?.uid && liveConsentLoadedUid !== firebaseUser.uid
+  );
+  const consentError = isLive ? liveConsentError : null;
+
+  const retryConsentSync = useCallback(() => {
+    setConsentRetryTick((n) => n + 1);
+  }, []);
+
+  const aiConsentStatus = useMemo<AiConsentStatus | 'LOADING' | 'ERROR'>(() => {
+    if (isLive) {
+      if (consentLoading) return 'LOADING';
+      if (consentError) return 'ERROR';
+    }
+    return evaluateAiConsentStatus(scopedConsentRecords, PRIVACY_NOTICE_VERSION).status;
+  }, [isLive, consentLoading, consentError, scopedConsentRecords]);
+
+  const termsStatus = useMemo<TermsAcceptanceStatus | 'LOADING' | 'ERROR'>(() => {
+    if (isLive) {
+      if (consentLoading) return 'LOADING';
+      if (consentError) return 'ERROR';
+    }
+    const legacyAcceptedAt = isLive ? liveUser?.termsAcceptedAt : undefined;
+    return evaluateTermsAcceptance(scopedConsentRecords, TERMS_VERSION, legacyAcceptedAt).status;
+  }, [isLive, consentLoading, consentError, scopedConsentRecords, liveUser?.termsAcceptedAt]);
+
+  const grantOrWithdrawConsent = useCallback(
+    async (
+      purposeId: ConsentPurposeId,
+      granted: boolean,
+      source: ConsentRecord['source']
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!activeActorUid) {
+        return { ok: false, error: 'Please sign in before updating privacy preferences.' };
+      }
+      const now = nowIso();
+      const record: ConsentRecord = {
+        id: `cns_${purposeId}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        userId: activeActorUid,
+        purposeId,
+        granted,
+        noticeVersion: purposeId === 'TERMS_OF_SERVICE' ? TERMS_VERSION : PRIVACY_NOTICE_VERSION,
+        source,
+        recordedAt: now,
+        ...(granted ? {} : { withdrawnAt: now }),
+      };
+
+      if (isLive && firebaseUser?.uid) {
+        try {
+          await saveConsentRecordFs({ ...record, userId: firebaseUser.uid });
+          // Optimistically append only AFTER Firestore confirms persistence so UI stays responsive
+          setLiveConsents((prev) => [
+            { ...record, userId: firebaseUser.uid },
+            ...prev.filter((r) => r.id !== record.id),
+          ]);
+          setLiveConsentOwnerUid(firebaseUser.uid);
+          setLiveConsentLoadedUid(firebaseUser.uid);
+          setLiveConsentError(null);
+          if (purposeId === 'AI_PROBLEM_CLASSIFICATION') {
+            if (granted) setAiConsentHint(firebaseUser.uid, true, PRIVACY_NOTICE_VERSION);
+            else clearAiConsentHint(firebaseUser.uid);
+          }
+          return { ok: true };
+        } catch (err) {
+          if (purposeId === 'AI_PROBLEM_CLASSIFICATION') {
+            clearAiConsentHint(firebaseUser.uid);
+          }
+          return {
+            ok: false,
+            error: extractErrorMessage(err) || 'Could not save your privacy preference right now. Please try again.',
+          };
+        }
+      }
+
+      if (isSandboxMode) {
+        setDemoConsents((prev) => [record, ...prev]);
+        return { ok: true };
+      }
+
+      return { ok: false, error: 'Please sign in before updating privacy preferences.' };
+    },
+    [activeActorUid, isLive, firebaseUser?.uid, isSandboxMode]
+  );
+
+  const acceptCurrentTerms = useCallback(
+    async (source: ConsentRecord['source'] = 'SIGNUP_NOTICE'): Promise<{ ok: boolean; error?: string }> => {
+      if (!activeActorUid) {
+        return { ok: false, error: 'Please sign in before accepting Terms of Service.' };
+      }
+      if (inFlightTermsRef.current) {
+        return inFlightTermsRef.current;
+      }
+
+      const task = (async (): Promise<{ ok: boolean; error?: string }> => {
+        const now = nowIso();
+        const id = buildDeterministicTermsRecordId(activeActorUid, TERMS_VERSION);
+        const record: ConsentRecord = {
+          id,
+          userId: activeActorUid,
+          purposeId: 'TERMS_OF_SERVICE',
+          granted: true,
+          noticeVersion: TERMS_VERSION,
+          source,
+          recordedAt: now,
+        };
+
+        if (isLive && firebaseUser?.uid) {
+          try {
+            await recordTermsAcceptanceFs(firebaseUser.uid, TERMS_VERSION, source);
+            setLiveConsents((prev) => [
+              { ...record, userId: firebaseUser.uid },
+              ...prev.filter((r) => r.id !== id),
+            ]);
+            setLiveConsentOwnerUid(firebaseUser.uid);
+            setLiveConsentLoadedUid(firebaseUser.uid);
+            setLiveConsentError(null);
+            return { ok: true };
+          } catch (err) {
+            return {
+              ok: false,
+              error: extractErrorMessage(err) || 'Could not record Terms acceptance. Please try again.',
+            };
+          }
+        }
+
+        if (isSandboxMode) {
+          setDemoConsents((prev) => [record, ...prev.filter((r) => r.id !== id)]);
+          return { ok: true };
+        }
+
+        return { ok: false, error: 'Please sign in before accepting Terms of Service.' };
+      })();
+
+      inFlightTermsRef.current = task;
+      try {
+        return await task;
+      } finally {
+        inFlightTermsRef.current = null;
+      }
+    },
+    [activeActorUid, isLive, firebaseUser?.uid, isSandboxMode]
+  );
+
+  const openPolicyViewer = useCallback((docId: PolicyDocId) => {
+    setActivePolicyDoc(docId);
+  }, []);
+
+  const closePolicyViewer = useCallback(() => {
+    setActivePolicyDoc(null);
+  }, []);
+
+  const showFirstVisitBanner = shouldShowFirstVisitBanner(firstVisitPrefs, PRIVACY_NOTICE_VERSION);
+
+  const openPrivacyPreferences = useCallback(() => setPrivacyPrefsModalOpen(true), []);
+  const closePrivacyPreferences = useCallback(() => setPrivacyPrefsModalOpen(false), []);
+
+  const saveFirstVisitPreferences = useCallback(
+    async (
+      decision: FirstVisitPrivacyPreferences['decision'],
+      optional?: OptionalPrivacyPrefs
+    ): Promise<{ ok: boolean; error?: string; syncedLiveCount: number }> => {
+      const nextPrefs = buildFirstVisitPreferences(decision, PRIVACY_NOTICE_VERSION, optional);
+      setFirstVisitPrefs(nextPrefs);
+      try {
+        localStorage.setItem(FIRST_VISIT_PREFS_KEY, JSON.stringify(nextPrefs));
+      } catch {
+        // ignore storage quota errors; React state still reflects user decision
+      }
+
+      // Live authenticated session: explicitly write changed OPTIONAL consent records to Firestore.
+      // Never touches TERMS_OF_SERVICE or CORE_BOOKING_FULFILLMENT; pre-login choices NEVER auto-sync later.
+      if (isLive && firebaseUser?.uid) {
+        let syncedLiveCount = 0;
+        const errors: string[] = [];
+        for (const mapping of OPTIONAL_PURPOSE_MAPPINGS) {
+          const desired = nextPrefs.optional[mapping.key];
+          const existing = liveConsents
+            .filter((r) => r.purposeId === mapping.purposeId && r.noticeVersion === PRIVACY_NOTICE_VERSION)
+            .sort((a, b) => b.recordedAt.localeCompare(a.recordedAt))[0];
+          const currentGranted = existing ? existing.granted : false;
+          if (existing && currentGranted === desired) continue;
+          if (!existing && !desired) continue;
+          const res = await grantOrWithdrawConsent(mapping.purposeId, desired, 'PRIVACY_CENTER');
+          if (res.ok) syncedLiveCount += 1;
+          else if (res.error) errors.push(res.error);
+        }
+        if (errors.length > 0) {
+          return {
+            ok: false,
+            error: `Browser preferences saved, but some account privacy records could not be updated: ${errors[0]}`,
+            syncedLiveCount,
+          };
+        }
+        return { ok: true, syncedLiveCount };
+      }
+
+      // Demo sandbox session: keep optional records strictly isolated in localStorage demoConsents
+      if (isSandboxMode && activeActorUid) {
+        const now = nowIso();
+        const additions: ConsentRecord[] = OPTIONAL_PURPOSE_MAPPINGS.map((mapping) => ({
+          id: `cns_demo_${mapping.purposeId}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          userId: activeActorUid,
+          purposeId: mapping.purposeId,
+          granted: nextPrefs.optional[mapping.key],
+          noticeVersion: PRIVACY_NOTICE_VERSION,
+          source: 'PRIVACY_CENTER',
+          recordedAt: now,
+          ...(nextPrefs.optional[mapping.key] ? {} : { withdrawnAt: now }),
+        }));
+        setDemoConsents((prev) => [...additions, ...prev]);
+      }
+
+      return { ok: true, syncedLiveCount: 0 };
+    },
+    [isLive, firebaseUser?.uid, liveConsents, grantOrWithdrawConsent, isSandboxMode, activeActorUid]
+  );
+
+  // ---- Global Nav Drawer, Help Centre & Product Feedback ----
+  const openGlobalNav = useCallback(() => setGlobalNavOpen(true), []);
+  const closeGlobalNav = useCallback(() => setGlobalNavOpen(false), []);
+  const openHelpCenter = useCallback(() => setHelpCenterOpen(true), []);
+  const closeHelpCenter = useCallback(() => setHelpCenterOpen(false), []);
+  const openFeedbackModal = useCallback(() => setFeedbackModalOpen(true), []);
+  const closeFeedbackModal = useCallback(() => setFeedbackModalOpen(false), []);
+  const openContactUs = useCallback(() => setContactUsOpen(true), []);
+  const closeContactUs = useCallback(() => setContactUsOpen(false), []);
+
+  const navigatePortalTab = useCallback(
+    (tab: string) => {
+      setGlobalNavOpen(false);
+      setHelpCenterOpen(false);
+      setFeedbackModalOpen(false);
+      setContactUsOpen(false);
+      if (activeRole === 'USER') {
+        navigateTo(`/user?tab=${encodeURIComponent(tab)}`);
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      } else if (activeRole === 'SERVICE_PROFESSIONAL') {
+        navigateTo(`/pro?tab=${encodeURIComponent(tab)}`);
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      } else if (activeRole === 'ADMIN') {
+        navigateTo(`/admin?tab=${encodeURIComponent(tab)}`);
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      }
+    },
+    [activeRole]
+  );
+
+  const openOfficialSupport = useCallback(() => {
+    setGlobalNavOpen(false);
+    setHelpCenterOpen(false);
+    setFeedbackModalOpen(false);
+    setContactUsOpen(false);
+    if (activeRole === 'USER') {
+      navigateTo('/user?tab=support');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    } else if (activeRole === 'SERVICE_PROFESSIONAL') {
+      navigateTo('/pro?tab=appeals');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    } else if (activeRole === 'ADMIN') {
+      navigateTo('/admin?tab=support');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    } else {
+      setActivePolicyDoc('grievance');
+    }
+  }, [activeRole]);
+
+  const productFeedbackList = isLive ? liveFeedbackList : demoFeedbackList;
+
+  const submitProductFeedback = useCallback(
+    async (input: {
+      category: ProductFeedbackCategory;
+      rating?: number;
+      subject: string;
+      message: string;
+      pagePath?: string;
+    }): Promise<{ ok: boolean; error?: string; isDemo: boolean }> => {
+      const subject = input.subject.trim();
+      const message = input.message.trim();
+      if (subject.length < 2 || subject.length > 120) {
+        return { ok: false, error: 'Please enter a short subject (2 to 120 characters).', isDemo: !isLive };
+      }
+      if (message.length < 5 || message.length > 2000) {
+        return { ok: false, error: 'Please share a bit more detail (5 to 2,000 characters).', isDemo: !isLive };
+      }
+      const id = `fbk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const pagePath = (input.pagePath ?? (typeof window !== 'undefined' ? window.location.pathname : '/')).slice(0, 120);
+      const role: AccountRole = activeRole ?? 'USER';
+      const validRating =
+        typeof input.rating === 'number' && Number.isFinite(input.rating) && input.rating >= 1 && input.rating <= 5
+          ? Math.round(input.rating)
+          : undefined;
+
+      if (isLive && firebaseUser?.uid) {
+        try {
+          await createProductFeedbackFs({
+            id,
+            userId: firebaseUser.uid,
+            userRole: role,
+            category: input.category,
+            rating: validRating,
+            subject,
+            message,
+            pagePath,
+          });
+          return { ok: true, isDemo: false };
+        } catch (err) {
+          return {
+            ok: false,
+            error: extractErrorMessage(err) || 'Could not submit product feedback right now. Please try again.',
+            isDemo: false,
+          };
+        }
+      }
+
+      const demoItem: ProductFeedbackRecord = {
+        id,
+        userId: activeActorUid || 'demo_visitor',
+        userRole: role,
+        category: input.category,
+        rating: validRating,
+        subject,
+        message,
+        pagePath,
+        status: 'NEW',
+        isDemo: true,
+        createdAt: nowIso(),
+      };
+      setDemoFeedbackList((prev) => [demoItem, ...prev].slice(0, 50));
+      return { ok: true, isDemo: true };
+    },
+    [isLive, firebaseUser?.uid, activeRole, activeActorUid]
+  );
+
   // ---- Profile Actions ----
   const updateUserProfile = (patch: Partial<Pick<UserProfile, 'displayName' | 'mobile' | 'preferredLocality' | 'preferredLanguage'>>) => {
     if (patch.preferredLanguage) setLangState(patch.preferredLanguage);
@@ -940,6 +1566,31 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return;
     }
     setSandboxUser((prev) => (prev ? { ...prev, ...patch, updatedAt: nowIso() } : prev));
+  };
+
+  const toggleSavedProfessional = (proId: string) => {
+    const cleanId = proId.trim();
+    if (!cleanId) return;
+    const toggle = (existing: string[] = []) =>
+      existing.includes(cleanId)
+        ? existing.filter((id) => id !== cleanId)
+        : [cleanId, ...existing].slice(0, 50);
+
+    if (isLive && firebaseUser && liveUser) {
+      const next = toggle(liveUser.savedProfessionalIds);
+      setLiveUser((prev) => (prev ? { ...prev, savedProfessionalIds: next, updatedAt: nowIso() } : prev));
+      updateUserProfileFs(
+        firebaseUser.uid,
+        { savedProfessionalIds: next },
+        liveUser.email || firebaseUser.email || ''
+      ).catch(reportDbError);
+      return;
+    }
+    setSandboxUser((prev) =>
+      prev
+        ? { ...prev, savedProfessionalIds: toggle(prev.savedProfessionalIds), updatedAt: nowIso() }
+        : prev
+    );
   };
 
   const addSavedAddress = (addr: Omit<SavedAddress, 'id'>) => {
@@ -2524,13 +3175,17 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const resetSandboxData = () => {
     setSandboxPros(SAMPLE_PROFESSIONALS);
-    setSandboxRequests([]);
+    setSandboxRequests(INITIAL_SAMPLE_REQUESTS);
     setSandboxRepairCards(INITIAL_SAMPLE_REPAIR_CARDS);
     setSandboxComplaints(INITIAL_SAMPLE_COMPLAINTS);
     setSandboxNotifications(createInitialSandboxNotifications());
     setSandboxAuditLogs(INITIAL_AUDIT_LOGS);
+    setDemoConsents([]);
+    setDemoFeedbackList([]);
     try {
       localStorage.removeItem(SANDBOX_KEY);
+      localStorage.removeItem(DEMO_CONSENTS_KEY);
+      localStorage.removeItem(DEMO_FEEDBACK_KEY);
     } catch {
       // ignore
     }
@@ -2566,7 +3221,43 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
         complaints,
         notifications,
         auditLogs,
+        consentRecords: scopedConsentRecords,
+        consentLoading,
+        consentError,
+        retryConsentSync,
+        aiConsentStatus,
+        termsStatus,
+        grantOrWithdrawConsent,
+        acceptCurrentTerms,
+        activePolicyDoc,
+        openPolicyViewer,
+        closePolicyViewer,
+        firstVisitPrefs,
+        showFirstVisitBanner,
+        privacyPrefsModalOpen,
+        openPrivacyPreferences,
+        closePrivacyPreferences,
+        saveFirstVisitPreferences,
+        guestView,
+        setGuestView,
+        navigatePortalTab,
+        globalNavOpen,
+        openGlobalNav,
+        closeGlobalNav,
+        helpCenterOpen,
+        openHelpCenter,
+        closeHelpCenter,
+        feedbackModalOpen,
+        openFeedbackModal,
+        closeFeedbackModal,
+        contactUsOpen,
+        openContactUs,
+        closeContactUs,
+        openOfficialSupport,
+        productFeedbackList,
+        submitProductFeedback,
         updateUserProfile,
+        toggleSavedProfessional,
         addSavedAddress,
         removeSavedAddress,
         setDefaultSavedAddress,

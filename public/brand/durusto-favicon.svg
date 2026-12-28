@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="DURUSTO">
+  <rect width="32" height="32" rx="8" fill="#0F5C5A"/>
+  <path d="M7.5 20.5C7.5 14.3 11.4 9.2 16 7.6C13.4 10.2 11.9 13.7 11.9 17.4C11.9 20.6 13.6 22.7 16 24C11.1 23.7 7.5 22.7 7.5 20.5Z" fill="#FFFFFF"/>
+  <path d="M24.5 20.5C24.5 14.3 20.6 9.2 16 7.6C18.6 10.2 20.1 13.7 20.1 17.4C20.1 20.6 18.4 22.7 16 24C20.9 23.7 24.5 22.7 24.5 20.5Z" fill="#7ADBD1"/>
+  <path d="M16 12.6L18.4 16L16 19.4L13.6 16Z" fill="#F5B82E"/>
+</svg>

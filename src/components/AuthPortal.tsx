@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, CheckCircle2, Eye, EyeOff, Info, Loader2, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Eye, EyeOff, Info, Loader2 } from 'lucide-react';
 import { useDurusto } from '../context/DurustoContext';
 import { SERVICE_CATEGORIES } from '../data/categories';
 import { SUPPORTED_LANGUAGES } from '../data/i18n';
 import { ADMIN_EMAIL } from '../lib/firebase';
 import { Button, Card, ErrorState, FormField, Input, Select, StatusBadge, Textarea } from './ui';
+import { GlobalMenuTrigger } from './GlobalMenuTrigger';
+import { GoogleGIcon } from './GoogleGIcon';
+import { DurustoLogo } from './DurustoLogo';
 import type { AccountRole } from '../types';
 
 interface AuthPortalProps {
@@ -17,7 +20,7 @@ interface AuthPortalProps {
 const WEEK_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBack, onSwitchRole }) => {
-  const { lang, signInWithGoogle, registerUserAccount, registerProAccount, enterSandboxRole } = useDurusto();
+  const { lang, signInWithGoogle, registerUserAccount, registerProAccount, enterSandboxRole, openPolicyViewer } = useDurusto();
   const [mode, setMode] = useState<'register' | 'login'>(role === 'ADMIN' ? 'login' : initialMode);
 
   useEffect(() => {
@@ -47,6 +50,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBac
   const [preferredLanguage, setPreferredLanguage] = useState(lang);
   const [locality, setLocality] = useState('Indiranagar, Bengaluru');
   const [termsAccepted, setTermsAccepted] = useState(false);
+  const [aiConsentOptIn, setAiConsentOptIn] = useState(false);
 
   // Professional-only onboarding fields
   const [residentialAddress, setResidentialAddress] = useState('');
@@ -94,11 +98,11 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBac
       if (!password) nextErrors.password = 'Enter your password.';
       if (Object.keys(nextErrors).length > 0) {
         setFieldErrors(nextErrors);
-        setError('Please enter your email and password, or continue with Google Sign-In or Sandbox.');
+        setError('Please enter your email and password, or continue with Google or Demo Experience.');
         return;
       }
       setNotice(
-        'Email/Password Auth is not pre-enabled on this provisioned Firebase project (only Google Sign-In is enabled by default). Use Google Sign-In above, or enter Sandbox Mode below to test the full role workflow.'
+        'Email and password sign-in is not yet enabled on this service. Please use Continue with Google above, or explore the Demo Experience below.'
       );
       return;
     }
@@ -139,6 +143,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBac
             mobile: mobile.trim(),
             preferredLanguage,
             preferredLocality: locality.trim(),
+            termsAccepted,
+            aiConsentOptIn,
           },
           true
         );
@@ -163,6 +169,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBac
             workingDays,
             workingHours,
             preferredLanguage,
+            termsAccepted,
           },
           true
         );
@@ -184,8 +191,15 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBac
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
             <span>Back</span>
           </button>
-          <span className="font-display text-lg font-extrabold tracking-tight text-[var(--brand)]">DURUSTO</span>
-          <div className="w-16" />
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex min-h-[40px] items-center rounded-lg cursor-pointer"
+            aria-label="DURUSTO Home"
+          >
+            <DurustoLogo variant="horizontal" size="sm" />
+          </button>
+          <GlobalMenuTrigger />
         </div>
       </header>
 
@@ -254,34 +268,36 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBac
             )}
           </div>
 
-          {/* Unmistakable separation: Live Firebase Auth vs Local Sandbox Demo */}
+          {/* Clear separation: Secure Google Sign-In vs Demo Experience */}
           <div className="mt-6 grid gap-4 sm:grid-cols-2">
             <div className="flex flex-col justify-between rounded-2xl border border-[var(--brand)]/40 bg-[var(--surface)] p-4">
               <div>
-                <StatusBadge tone="success" label="Live Firebase Auth" />
+                <StatusBadge tone="success" label="Secure Sign-In" />
                 <p className="mt-2 text-xs leading-relaxed text-[var(--muted)]">
-                  Real Google Sign-In backed by Firebase Authentication and live Firestore records.
+                  Sign in with your Google account for your saved bookings, history, and preferences. Signing in does <strong>not</strong> accept Terms or enable optional automated features automatically — you always review and choose explicitly.
                 </p>
               </div>
-              <Button
-                variant="primary"
-                size="lg"
-                fullWidth
+              <button
+                type="button"
                 disabled={busyAction !== null}
-                loading={busyAction === 'google'}
+                aria-busy={busyAction === 'google' || undefined}
                 onClick={handleGoogleSignIn}
-                className="mt-4"
+                className="mt-4 inline-flex min-h-[44px] w-full items-center justify-center gap-2.5 rounded-xl border border-[#747775]/45 bg-white px-4 py-2.5 text-sm font-semibold text-[#1f1f1f] transition-colors hover:bg-[#f8f9fa] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
               >
-                <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {busyAction === 'google' ? (
+                  <Loader2 className="h-4 w-4 animate-spin text-[#1f1f1f] shrink-0" aria-hidden="true" />
+                ) : (
+                  <GoogleGIcon className="h-[18px] w-[18px] shrink-0" />
+                )}
                 <span>Continue with Google</span>
-              </Button>
+              </button>
             </div>
 
             <Card variant="subtle" padding="sm" className="flex flex-col justify-between">
               <div>
-                <StatusBadge tone="warning" label="Sandbox / Local Demo Only" />
+                <StatusBadge tone="warning" label="Demo Experience" />
                 <p className="mt-2 text-xs leading-relaxed text-[var(--muted)]">
-                  Explores the UI using local mock records in your browser. Does not connect to live accounts.
+                  Explore DURUSTO using sample profiles and bookings stored only in this browser. Nothing is added to live accounts.
                 </p>
               </div>
               <Button
@@ -294,8 +310,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBac
               >
                 <span>
                   {role === 'ADMIN'
-                    ? 'Open Admin Preview'
-                    : `Open ${role === 'USER' ? 'User' : 'Pro'} Sandbox`}
+                    ? 'Explore Admin Demo'
+                    : `Explore ${role === 'USER' ? 'Customer' : 'Professional'} Demo`}
                 </span>
               </Button>
             </Card>
@@ -316,8 +332,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBac
             <form onSubmit={handleSubmit} noValidate className="mt-6 space-y-5 border-t border-[var(--line)] pt-6">
               <p className="text-xs text-[var(--muted)]">
                 {mode === 'register'
-                  ? 'Form registration below saves a local sandbox profile so you can test the exact onboarding & verification UX without enabling Email/Password in Firebase Console.'
-                  : 'Use Google Sign-In for live Firebase authentication or enter email/password to check provider setup.'}
+                  ? 'Registration below creates a browser-only demo profile so you can explore the complete onboarding and verification steps.'
+                  : 'Use Continue with Google for your account, or check email/password sign-in availability below.'}
               </p>
 
               <div className="grid gap-4 sm:grid-cols-2">
@@ -502,7 +518,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBac
                         >
                           {SERVICE_CATEGORIES.map((c) => (
                             <option key={c.id} value={c.id}>
-                              P{c.phase} · {c.nameEn}
+                              {c.nameEn}
                             </option>
                           ))}
                         </Select>
@@ -632,27 +648,86 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBac
               )}
 
               {mode === 'register' && (
-                <div>
-                  <label className="flex items-start gap-2.5 text-xs text-[var(--muted)] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={termsAccepted}
-                      aria-invalid={fieldErrors.termsAccepted ? true : undefined}
-                      onChange={(e) => {
-                        setTermsAccepted(e.target.checked);
-                        clearFieldError('termsAccepted');
-                      }}
-                      className="mt-0.5 h-4 w-4 accent-[var(--brand)] shrink-0"
-                    />
-                    <span className="leading-relaxed">
-                      I accept DURUSTO Terms of Service and Privacy Policy. I understand raw Aadhaar/PAN numbers are not collected unnecessarily and demo sandbox actions are simulated locally.
-                    </span>
-                  </label>
-                  {fieldErrors.termsAccepted && (
-                    <p role="alert" className="mt-1.5 pl-6 text-xs font-medium text-[var(--danger-ink)]">
-                      {fieldErrors.termsAccepted}
-                    </p>
+                <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] p-4">
+                  <div>
+                    <label className="flex min-h-[40px] items-start gap-2.5 text-xs text-[var(--ink)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={termsAccepted}
+                        aria-invalid={fieldErrors.termsAccepted ? true : undefined}
+                        onChange={(e) => {
+                          setTermsAccepted(e.target.checked);
+                          clearFieldError('termsAccepted');
+                        }}
+                        className="mt-0.5 h-4 w-4 accent-[var(--brand)] shrink-0"
+                      />
+                      <span className="leading-relaxed">
+                        <strong className="font-semibold">Required:</strong> I have reviewed and accept the{' '}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            openPolicyViewer('terms');
+                          }}
+                          className="font-semibold text-[var(--brand)] underline cursor-pointer"
+                        >
+                          Terms of Service
+                        </button>{' '}
+                        and acknowledge the{' '}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            openPolicyViewer('privacy');
+                          }}
+                          className="font-semibold text-[var(--brand)] underline cursor-pointer"
+                        >
+                          Privacy Policy
+                        </button>
+                        . Raw Aadhaar/PAN numbers are not collected unnecessarily, and Demo actions remain local to this browser.
+                      </span>
+                    </label>
+                    {fieldErrors.termsAccepted && (
+                      <p role="alert" className="mt-1.5 pl-6 text-xs font-medium text-[var(--danger-ink)]">
+                        {fieldErrors.termsAccepted}
+                      </p>
+                    )}
+                  </div>
+
+                  {role === 'USER' && (
+                    <label className="flex min-h-[40px] items-start gap-2.5 border-t border-[var(--line)] pt-3 text-xs text-[var(--muted)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={aiConsentOptIn}
+                        onChange={(e) => setAiConsentOptIn(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 accent-[var(--brand)] shrink-0"
+                      />
+                      <span className="leading-relaxed">
+                        <strong className="font-semibold text-[var(--ink)]">Optional (off by default):</strong> Enable automated problem-description assistance to suggest service categories. You can always browse categories manually or change this anytime in Privacy &amp; Rights.
+                      </span>
+                    </label>
                   )}
+
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--line)] pt-2 text-[11px] text-[var(--muted)]">
+                    <span>Also review:</span>
+                    {(
+                      [
+                        { id: 'cookies', label: 'Cookies & Storage' },
+                        { id: 'safety', label: 'Safety Guidelines' },
+                        { id: 'grievance', label: 'Complaints & Grievance' },
+                        { id: 'data-rights', label: 'Data Rights' },
+                      ] as const
+                    ).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => openPolicyViewer(item.id)}
+                        className="inline-flex min-h-[40px] items-center font-medium text-[var(--brand)] hover:underline cursor-pointer"
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -670,9 +745,9 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBac
                 <span>
                   {mode === 'register'
                     ? role === 'SERVICE_PROFESSIONAL'
-                      ? 'Submit Professional Application (Sandbox)'
-                      : 'Create User Account (Sandbox)'
-                    : 'Check Email/Password Setup'}
+                      ? 'Submit Demo Application'
+                      : 'Create Demo Account'
+                    : 'Check Sign-In Options'}
                 </span>
               </button>
             </form>

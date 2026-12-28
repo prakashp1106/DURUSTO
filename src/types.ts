@@ -90,7 +90,8 @@ export interface UserProfile {
   photoUrl?: string;
   verificationStatus: CustomerVerificationStatus;
   savedAddresses: SavedAddress[];
-  termsAcceptedAt: string;
+  savedProfessionalIds?: string[];
+  termsAcceptedAt?: string;
   isDemo?: boolean;
   createdAt: string;
   updatedAt: string;
@@ -547,6 +548,7 @@ export type ComplianceControlStatus =
   | 'NOT APPLICABLE';
 
 export type ConsentPurposeId =
+  | 'TERMS_OF_SERVICE'
   | 'CORE_BOOKING_FULFILLMENT'
   | 'PRECISE_LOCATION_POST_CONFIRM'
   | 'AI_PROBLEM_CLASSIFICATION'
@@ -638,3 +640,37 @@ export interface DataRetentionRunRecord {
   createdAt: string;
 }
 
+export interface OptionalPrivacyPrefs {
+  aiAssistance: boolean;
+  locationEnhancement: boolean;
+  evidenceMetadata: boolean;
+  productUpdates: boolean;
+}
+
+export interface FirstVisitPrivacyPreferences {
+  version: string;
+  decision: 'ACCEPT_ALL' | 'REJECT_ALL' | 'CUSTOM';
+  optional: OptionalPrivacyPrefs;
+  decidedAt: string;
+}
+
+export type ProductFeedbackCategory =
+  | 'BUG_OR_UI'
+  | 'FEATURE_IDEA'
+  | 'ACCESSIBILITY'
+  | 'HELP_OR_POLICY'
+  | 'GENERAL';
+
+export interface ProductFeedbackRecord {
+  id: string;
+  userId: string;
+  userRole: AccountRole;
+  category: ProductFeedbackCategory;
+  rating?: number;
+  subject: string;
+  message: string;
+  pagePath?: string;
+  status: 'NEW';
+  isDemo?: boolean;
+  createdAt: string;
+}

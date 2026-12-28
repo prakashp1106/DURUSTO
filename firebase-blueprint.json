@@ -26,6 +26,7 @@
         "mobile": { "type": "string", "maxLength": 24 },
         "preferredLocality": { "type": "string", "maxLength": 160 },
         "savedAddresses": { "type": "array" },
+        "savedProfessionalIds": { "type": "array", "maxItems": 50 },
         "termsAcceptedAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -200,7 +201,19 @@
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "purposeId": { "type": "string", "maxLength": 64 },
+        "purposeId": {
+          "type": "string",
+          "enum": [
+            "TERMS_OF_SERVICE",
+            "CORE_BOOKING_FULFILLMENT",
+            "PRECISE_LOCATION_POST_CONFIRM",
+            "AI_PROBLEM_CLASSIFICATION",
+            "EVIDENCE_MEDIA_RECORDING",
+            "SERVICE_NOTIFICATIONS",
+            "MARKETING_COMMUNICATIONS"
+          ],
+          "maxLength": 64
+        },
         "granted": { "type": "boolean" },
         "noticeVersion": { "type": "string", "maxLength": 32 },
         "source": { "type": "string", "enum": ["PRIVACY_CENTER", "SIGNUP_NOTICE", "BOOKING_PROMPT"] },
@@ -302,6 +315,24 @@
         "status": { "type": "string", "enum": ["LOCKED", "RELEASED"] }
       },
       "required": ["id", "proId", "requestId", "date", "startUtc", "endUtc", "status"]
+    },
+    "ProductFeedback": {
+      "title": "Product Feedback",
+      "description": "Append-only user and professional product feedback strictly separate from official complaints and privacy rights requests.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userRole": { "type": "string", "enum": ["USER", "SERVICE_PROFESSIONAL", "ADMIN"] },
+        "category": { "type": "string", "enum": ["BUG_OR_UI", "FEATURE_IDEA", "ACCESSIBILITY", "HELP_OR_POLICY", "GENERAL"] },
+        "rating": { "type": "number" },
+        "subject": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "message": { "type": "string", "minLength": 5, "maxLength": 2000 },
+        "pagePath": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["NEW"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "userRole", "category", "subject", "message", "status", "createdAt"]
     }
   },
   "firestore": {
@@ -408,6 +439,10 @@
     "/providerSlotLocks/{lockId}": {
       "schema": { "$ref": "#/entities/ProviderSlotLock" },
       "description": "Strictly server-only atomic double-booking locks. Client access denied."
+    },
+    "/productFeedback/{feedbackId}": {
+      "schema": { "$ref": "#/entities/ProductFeedback" },
+      "description": "Append-only product feedback submitted by verified signed-in users, strictly separate from official complaints."
     }
   }
 }

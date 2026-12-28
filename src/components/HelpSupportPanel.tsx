@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -13,10 +13,9 @@ import { useDurusto } from '../context/DurustoContext';
 import { authorizedFetch } from '../lib/apiClient';
 import {
   buildSupportMailto,
-  SUPPORT_DISCLAIMERS,
-  SUPPORT_EMAIL,
   SUPPORT_LINKEDIN_URL,
 } from '../data/supportContacts';
+import { ContactUsSection } from './ContactUsSection';
 import type {
   ComplaintCategory,
   ComplaintRecord,
@@ -80,6 +79,8 @@ export const HelpSupportPanel: React.FC<HelpSupportPanelProps> = ({
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [appealDrafts, setAppealDrafts] = useState<Record<string, string>>({});
   const [actionFeedback, setActionFeedback] = useState<Record<string, string>>({});
+  const complaintFormRef = useRef<HTMLFormElement>(null);
+  const complaintTrackerRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     if (defaultBookingId) setSelectedBookingId(defaultBookingId);
@@ -94,7 +95,7 @@ export const HelpSupportPanel: React.FC<HelpSupportPanelProps> = ({
       const res = await authorizedFetch('/api/complaints');
       if (!res.ok) {
         if (res.status === 503) {
-          setServerNotice('Live server complaint API is currently awaiting Firestore Admin IAM; displaying account-scoped records.');
+          setServerNotice('Showing your saved account records while live case sync is unavailable.');
         }
         return;
       }
@@ -191,7 +192,7 @@ export const HelpSupportPanel: React.FC<HelpSupportPanelProps> = ({
         return;
       }
 
-      // Sandbox Demo Mode (clearly labeled)
+      // Sample Demo Mode (clearly labeled)
       const cmp = raiseComplaint({
         requestId: selectedBooking?.id || 'general',
         repairId: resolvedRepairId,
@@ -210,8 +211,8 @@ export const HelpSupportPanel: React.FC<HelpSupportPanelProps> = ({
         priorityReview: severity === 'HIGH' || severity === 'CRITICAL' || category === 'Safety Concern',
         nextExpectedAction:
           severity === 'HIGH' || severity === 'CRITICAL' || category === 'Safety Concern'
-            ? 'Flagged for priority review (Sandbox Demo). No automated account penalty applied.'
-            : 'Recorded in Sandbox Demo mode for evidence-based review.',
+            ? 'Flagged for priority review (Demo). No automated account penalty applied.'
+            : 'Recorded in Demo mode for review.',
       });
       setSubject('');
       setDetails('');
@@ -252,7 +253,7 @@ export const HelpSupportPanel: React.FC<HelpSupportPanelProps> = ({
     }
     respondToComplaint(cmp.id, text);
     setReplyDrafts((prev) => ({ ...prev, [cmp.id]: '' }));
-    setActionFeedback((prev) => ({ ...prev, [cmp.id]: 'Response recorded (Sandbox Demo).' }));
+    setActionFeedback((prev) => ({ ...prev, [cmp.id]: 'Response recorded (Demo).' }));
   };
 
   const handleAppeal = async (cmp: ComplaintRecord) => {
@@ -277,7 +278,7 @@ export const HelpSupportPanel: React.FC<HelpSupportPanelProps> = ({
       }
       return;
     }
-    setActionFeedback((prev) => ({ ...prev, [cmp.id]: 'Appeal recorded locally (Sandbox Demo).' }));
+    setActionFeedback((prev) => ({ ...prev, [cmp.id]: 'Appeal recorded locally (Demo).' }));
   };
 
   return (
@@ -289,45 +290,20 @@ export const HelpSupportPanel: React.FC<HelpSupportPanelProps> = ({
         </p>
       </div>
 
-      {/* Official Support Contacts Card */}
-      <section className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-display text-base font-bold text-[var(--ink)]">Official support channels</h2>
-          <span className="text-xs font-medium text-[var(--brand)]">In-app record is authoritative</span>
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <a
-            href={buildSupportMailto({ bookingId: resolvedRepairId !== 'GENERAL' ? resolvedRepairId : undefined, complaintId: submittedConfirmation?.id })}
-            className="flex items-start gap-3 rounded-xl border border-[var(--line)] bg-[var(--bg)] p-3.5 hover:border-[var(--brand)]"
-          >
-            <Mail className="mt-0.5 h-4 w-4 shrink-0 text-[var(--brand)]" aria-hidden="true" />
-            <div className="min-w-0 text-xs">
-              <p className="font-semibold text-[var(--ink)]">Support Email</p>
-              <p className="font-mono-data break-all text-[var(--brand)]">{SUPPORT_EMAIL}</p>
-              <p className="mt-1 text-[var(--muted)]">Opens email draft with safe non-PII subject only.</p>
-            </div>
-          </a>
-          <a
-            href={SUPPORT_LINKEDIN_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-start gap-3 rounded-xl border border-[var(--line)] bg-[var(--bg)] p-3.5 hover:border-[var(--brand)]"
-          >
-            <ExternalLink className="mt-0.5 h-4 w-4 shrink-0 text-[var(--brand)]" aria-hidden="true" />
-            <div className="min-w-0 text-xs">
-              <p className="font-semibold text-[var(--ink)]">Official LinkedIn</p>
-              <p className="text-[var(--brand)]">DURUSTO Leadership Profile</p>
-              <p className="mt-1 text-[var(--muted)]">General inquiries only — not for emergencies.</p>
-            </div>
-          </a>
-        </div>
-        <ul className="space-y-1 border-t border-[var(--line)] pt-3 text-xs text-[var(--muted)]">
-          <li>• {SUPPORT_DISCLAIMERS.additionalChannelOnly}</li>
-          <li>• {SUPPORT_DISCLAIMERS.emailBoundary}</li>
-          <li>• {SUPPORT_DISCLAIMERS.linkedinBoundary}</li>
-          <li>• {SUPPORT_DISCLAIMERS.noSlaGuarantee}</li>
-        </ul>
-      </section>
+      {/* Full Equal-Weight Contact Us Experience */}
+      <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5">
+        <ContactUsSection
+          compact
+          defaultBookingId={resolvedRepairId !== 'GENERAL' ? resolvedRepairId : undefined}
+          defaultComplaintId={submittedConfirmation?.id}
+          onJumpToComplaintForm={() =>
+            complaintFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+          }
+          onJumpToComplaintTracker={() =>
+            complaintTrackerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+          }
+        />
+      </div>
 
       {/* Submission Confirmation Card */}
       {submittedConfirmation && (
@@ -375,7 +351,7 @@ export const HelpSupportPanel: React.FC<HelpSupportPanelProps> = ({
 
       {/* Raise a Complaint Form */}
       {role !== 'ADMIN' && (
-        <form onSubmit={handleSubmit} className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5 space-y-4">
+        <form ref={complaintFormRef} onSubmit={handleSubmit} className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5 space-y-4 scroll-mt-24">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-display text-base font-bold text-[var(--ink)]">Raise a Complaint</h2>
             <span className="inline-flex items-center gap-1 text-xs text-[var(--muted)]">
@@ -523,7 +499,7 @@ export const HelpSupportPanel: React.FC<HelpSupportPanelProps> = ({
       )}
 
       {/* Participant Complaint Tracker */}
-      <section className="space-y-3">
+      <section ref={complaintTrackerRef} className="space-y-3 scroll-mt-24">
         <h2 className="font-display text-base font-bold text-[var(--ink)]">
           {role === 'ADMIN' ? 'All Complaints Snapshot' : 'Your Tracked Complaints'} ({displayedComplaints.length})
         </h2>

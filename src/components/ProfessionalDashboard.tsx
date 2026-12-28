@@ -1,18 +1,26 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Award,
   Bell,
   Briefcase,
+  CalendarClock,
   CheckCircle2,
   ClipboardList,
   FileCheck2,
+  History,
   Inbox,
+  LayoutDashboard,
   LogOut,
+  MessageSquare,
   Moon,
   ShieldAlert,
   ShieldCheck,
+  Star,
   Sun,
   Upload,
   User as UserIcon,
+  Wallet,
+  Wrench,
 } from 'lucide-react';
 import { useDurusto } from '../context/DurustoContext';
 import { getCategoryName, SERVICE_CATEGORIES } from '../data/categories';
@@ -24,12 +32,49 @@ import { LocationPicker } from './LocationPicker';
 import { PrivacyRightsPanel } from './PrivacyRightsPanel';
 import { HelpSupportPanel } from './HelpSupportPanel';
 import { AvailabilityManager } from './AvailabilityManager';
-import { ErrorState } from './ui';
+import { ServiceHistoryPanel } from './ServiceHistoryPanel';
+import { GlobalMenuTrigger } from './GlobalMenuTrigger';
+import { DurustoLogo } from './DurustoLogo';
+import { Button, Card, EmptyState, ErrorState, StatusBadge } from './ui';
 import { useRouteTab } from '../lib/routing';
 import { formatSlotSummary } from '../lib/scheduling';
+import {
+  computeProEarningsSummary,
+  computeProOverviewMetrics,
+  formatStatusLabel,
+} from '../lib/accountMetrics';
 
-type ProTab = 'requests' | 'active' | 'alerts' | 'verification' | 'profile' | 'history' | 'privacy' | 'appeals';
-const PRO_TABS: readonly ProTab[] = ['requests', 'active', 'alerts', 'verification', 'profile', 'history', 'privacy', 'appeals'];
+type ProTab =
+  | 'overview'
+  | 'requests'
+  | 'active'
+  | 'history'
+  | 'schedule'
+  | 'services'
+  | 'earnings'
+  | 'messages'
+  | 'reviews'
+  | 'alerts'
+  | 'verification'
+  | 'profile'
+  | 'privacy'
+  | 'appeals';
+const PRO_TABS: readonly ProTab[] = [
+  'overview',
+  'requests',
+  'active',
+  'history',
+  'schedule',
+  'services',
+  'earnings',
+  'messages',
+  'reviews',
+  'alerts',
+  'verification',
+  'profile',
+  'privacy',
+  'appeals',
+];
 
 const ALL_PRO_VERIFICATION_STATUSES: ProfessionalVerificationStatus[] = [
   'Registration Incomplete',
@@ -70,9 +115,10 @@ export const ProfessionalDashboard: React.FC = () => {
     updateProviderAvailability,
   } = useDurusto();
 
-  const [tab, setTab] = useRouteTab<ProTab>('SERVICE_PROFESSIONAL', PRO_TABS, 'requests');
+  const [tab, setTab] = useRouteTab<ProTab>('SERVICE_PROFESSIONAL', PRO_TABS, 'overview');
   const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState('');
+  const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
 
   // Verification doc submission form
   const [docType, setDocType] = useState<VerificationDocumentRecord['type']>('IDENTITY_COMPLIANT');
@@ -111,11 +157,37 @@ export const ProfessionalDashboard: React.FC = () => {
   const unreadCount = myNotifications.filter((n) => !n.read).length;
   const activeBooking = myActiveBookings.find((r) => r.id === activeRequestId) ?? myActiveBookings[0] ?? null;
 
+  const overviewMetrics = useMemo(
+    () =>
+      computeProOverviewMetrics(
+        currentProProfile?.uid || '',
+        requests,
+        myHistoryCards,
+        myComplaints
+      ),
+    [currentProProfile?.uid, myComplaints, myHistoryCards, requests]
+  );
+
+  const earningsSummary = useMemo(
+    () => computeProEarningsSummary(currentProProfile?.uid || '', requests, myHistoryCards),
+    [currentProProfile?.uid, myHistoryCards, requests]
+  );
+
+  const messageThreads = useMemo(
+    () => myActiveBookings.filter((r) => r.messages && r.messages.length > 0),
+    [myActiveBookings]
+  );
+
+  const ratedCards = useMemo(
+    () => myHistoryCards.filter((c) => c.feedback && c.feedback.rating > 0),
+    [myHistoryCards]
+  );
+
   if (!currentProProfile) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[var(--bg)] p-6 text-sm text-[var(--muted)]">
         <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] px-6 py-5 text-center space-y-3">
-          <p>{dbLoading ? 'Loading your professional profile from Firestore...' : 'Professional profile is not hydrated yet.'}</p>
+          <p>{dbLoading ? 'Loading your professional profile...' : 'Your professional profile is not ready yet.'}</p>
           {dbError && <p className="text-xs text-[var(--danger)]">{dbError}</p>}
           <button type="button" onClick={signOut} className="rounded-lg border border-[var(--line)] px-4 py-2 text-xs font-medium text-[var(--ink)] cursor-pointer">
             Sign out
@@ -126,14 +198,20 @@ export const ProfessionalDashboard: React.FC = () => {
   }
 
   const navItems: Array<{ id: ProTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-    { id: 'requests', label: `Incoming (${incomingRequests.length})`, icon: Inbox },
+    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'requests', label: `New Requests (${incomingRequests.length})`, icon: Inbox },
     { id: 'active', label: `Active Jobs (${myActiveBookings.length})`, icon: ClipboardList },
+    { id: 'history', label: 'Service History', icon: History },
+    { id: 'schedule', label: 'Schedule', icon: CalendarClock },
+    { id: 'services', label: 'Services & Pricing', icon: Wrench },
+    { id: 'earnings', label: 'Earnings', icon: Wallet },
+    { id: 'messages', label: `Messages (${messageThreads.length})`, icon: MessageSquare },
+    { id: 'reviews', label: 'Reviews', icon: Award },
+    { id: 'verification', label: 'Verification', icon: FileCheck2 },
     { id: 'alerts', label: unreadCount ? `Alerts (${unreadCount})` : 'Alerts', icon: Bell },
-    { id: 'verification', label: 'Verification Centre', icon: FileCheck2 },
-    { id: 'profile', label: 'Skills & Areas', icon: UserIcon },
-    { id: 'history', label: 'Repair Records', icon: Briefcase },
+    { id: 'profile', label: 'Profile & Areas', icon: UserIcon },
     { id: 'privacy', label: 'Privacy & Rights', icon: ShieldCheck },
-    { id: 'appeals', label: 'Support & Appeals', icon: ShieldAlert },
+    { id: 'appeals', label: 'Complaints & Support', icon: ShieldAlert },
   ];
 
   return (
@@ -141,11 +219,20 @@ export const ProfessionalDashboard: React.FC = () => {
       {/* Sidebar */}
       <aside className="hidden w-64 shrink-0 flex-col justify-between border-r border-[var(--line)] bg-[var(--surface)] lg:flex">
         <div>
-          <div className="border-b border-[var(--line)] px-5 py-4">
-            <span className="font-display text-lg font-extrabold tracking-tight text-[var(--brand)]">DURUSTO</span>
-            <p className="mt-0.5 text-xs text-[var(--muted)]">
-              Professional Portal{isSandboxMode ? ' · Sandbox' : ''}
-            </p>
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--line)] px-4 py-4">
+            <button
+              type="button"
+              onClick={() => setTab('overview')}
+              className="min-w-0 text-left cursor-pointer rounded-lg focus-visible:outline-none"
+              aria-label="Go to professional overview"
+            >
+              <DurustoLogo
+                variant="horizontal"
+                size="md"
+                showSublabel={`Professional${isSandboxMode ? ' · Demo' : ''}`}
+              />
+            </button>
+            <GlobalMenuTrigger />
           </div>
           <nav aria-label="Professional portal navigation" className="space-y-1 p-3">
             {navItems.map((item) => {
@@ -196,7 +283,14 @@ export const ProfessionalDashboard: React.FC = () => {
 
       <div className="flex min-w-0 flex-1 flex-col pb-20 lg:pb-8">
         <header className="sticky top-0 z-20 flex items-center justify-between border-b border-[var(--line)] bg-[var(--surface)]/95 px-4 py-3 backdrop-blur-md lg:hidden">
-          <span className="font-display text-base font-extrabold text-[var(--brand)]">DURUSTO Pro</span>
+          <button
+            type="button"
+            onClick={() => setTab('overview')}
+            className="inline-flex min-h-[40px] items-center rounded-lg cursor-pointer"
+            aria-label="Go to professional overview"
+          >
+            <DurustoLogo variant="mobile" showSublabel="Pro" />
+          </button>
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -214,23 +308,26 @@ export const ProfessionalDashboard: React.FC = () => {
             <button type="button" onClick={signOut} className="flex min-h-[40px] items-center gap-1 rounded-lg border border-[var(--line)] px-3 text-xs cursor-pointer">
               <LogOut className="h-3.5 w-3.5" aria-hidden="true" /> Exit
             </button>
+            <GlobalMenuTrigger />
           </div>
         </header>
 
         {/* Compact mobile quick-link bar for secondary tabs */}
         <div className="flex gap-1.5 overflow-x-auto border-b border-[var(--line)] bg-[var(--surface)] px-4 py-2 text-[11px] font-medium lg:hidden">
           {([
-            { id: 'profile' as ProTab, label: 'Skills & Areas' },
-            { id: 'alerts' as ProTab, label: unreadCount ? `Alerts (${unreadCount})` : 'Alerts' },
-            { id: 'privacy' as ProTab, label: 'Privacy' },
-            { id: 'appeals' as ProTab, label: 'Support & Appeals' },
+            { id: 'schedule' as ProTab, label: 'Schedule' },
+            { id: 'services' as ProTab, label: 'Services' },
+            { id: 'earnings' as ProTab, label: 'Earnings' },
+            { id: 'reviews' as ProTab, label: 'Reviews' },
+            { id: 'verification' as ProTab, label: 'Verify' },
+            { id: 'appeals' as ProTab, label: 'Support' },
           ]).map((t) => (
             <button
               key={t.id}
               type="button"
               aria-current={tab === t.id ? 'page' : undefined}
               onClick={() => setTab(t.id)}
-              className={`min-h-[36px] shrink-0 rounded-lg border px-2.5 py-1.5 cursor-pointer ${
+              className={`min-h-[40px] shrink-0 rounded-lg border px-2.5 py-1.5 cursor-pointer ${
                 tab === t.id
                   ? 'border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-ink)]'
                   : 'border-[var(--line)] text-[var(--muted)]'
@@ -245,7 +342,402 @@ export const ProfessionalDashboard: React.FC = () => {
           {dbError && (
             <ErrorState compact message={dbError} onDismiss={clearDbError} />
           )}
-          {/* Operational KPI Strip */}
+
+          {/* OVERVIEW TAB */}
+          {tab === 'overview' && (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <p className="text-xs font-medium text-[var(--brand)]">
+                    {getCategoryName(currentProProfile.primaryCategory, lang)} · {currentProProfile.locality}
+                  </p>
+                  <h1 className="font-display mt-1 text-2xl font-extrabold text-[var(--ink)] sm:text-3xl">
+                    Professional Overview
+                  </h1>
+                  <p className="mt-1 text-sm text-[var(--muted)]">
+                    Manage incoming requests, active jobs, schedules, and authoritative recorded earnings.
+                  </p>
+                </div>
+                <StatusBadge
+                  tone={currentProProfile.isEligible ? 'success' : 'warning'}
+                  label={currentProProfile.verificationStatus}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                {[
+                  { label: 'New Requests', value: overviewMetrics.newRequests, target: 'requests' as ProTab },
+                  { label: 'Pending Responses', value: overviewMetrics.pendingResponses, target: 'active' as ProTab },
+                  { label: 'Confirmed Jobs', value: overviewMetrics.confirmedAppointments, target: 'active' as ProTab },
+                  { label: 'Completed Records', value: overviewMetrics.completedJobs, target: 'history' as ProTab },
+                ].map((stat) => (
+                  <button
+                    key={stat.label}
+                    type="button"
+                    onClick={() => setTab(stat.target)}
+                    className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-4 text-left transition-colors hover:border-[var(--brand)] cursor-pointer"
+                  >
+                    <p className="text-xs font-medium text-[var(--muted)]">{stat.label}</p>
+                    <p className="font-display mt-1 text-2xl font-extrabold text-[var(--ink)] tabular-nums">
+                      {stat.value}
+                    </p>
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid gap-4 lg:grid-cols-3">
+                <Card padding="md" className="lg:col-span-2 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="font-display text-base font-bold text-[var(--ink)]">Recent Job Activity</h2>
+                    <button
+                      type="button"
+                      onClick={() => setTab('history')}
+                      className="text-xs font-semibold text-[var(--brand)] hover:underline cursor-pointer"
+                    >
+                      View service history
+                    </button>
+                  </div>
+                  {overviewMetrics.recentActivity.length === 0 ? (
+                    <p className="text-sm text-[var(--muted)]">
+                      No job activity recorded yet. New service requests will appear here.
+                    </p>
+                  ) : (
+                    <ul className="divide-y divide-[var(--line)]">
+                      {overviewMetrics.recentActivity.map((item) => (
+                        <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-semibold text-[var(--ink)]">{item.title}</p>
+                            <p className="truncate text-xs text-[var(--muted)]">{item.subtitle}</p>
+                          </div>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                              if (item.requestId) setActiveRequestId(item.requestId);
+                              setTab(item.kind === 'card' ? 'history' : 'active');
+                            }}
+                          >
+                            Open
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </Card>
+
+                <Card padding="md" className="space-y-3">
+                  <h2 className="font-display text-base font-bold text-[var(--ink)]">Account Summary</h2>
+                  <dl className="space-y-2 text-xs">
+                    <div className="flex justify-between">
+                      <dt className="text-[var(--muted)]">Customer confirmed total</dt>
+                      <dd className="font-semibold text-[var(--ink)] tabular-nums">₹{earningsSummary.customerConfirmedTotal}</dd>
+                    </div>
+                    <div className="flex justify-between">
+                      <dt className="text-[var(--muted)]">Average rating</dt>
+                      <dd className="font-semibold text-[var(--ink)] tabular-nums">
+                        {overviewMetrics.averageRating > 0 ? `${overviewMetrics.averageRating} / 5 (${overviewMetrics.ratedCount})` : 'No ratings yet'}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between">
+                      <dt className="text-[var(--muted)]">Open complaints</dt>
+                      <dd className="font-semibold text-[var(--ink)] tabular-nums">{overviewMetrics.openComplaints}</dd>
+                    </div>
+                    <div className="flex justify-between">
+                      <dt className="text-[var(--muted)]">Cancelled jobs</dt>
+                      <dd className="font-semibold text-[var(--ink)] tabular-nums">{overviewMetrics.cancelledJobs}</dd>
+                    </div>
+                  </dl>
+                  <div className="space-y-2 border-t border-[var(--line)] pt-3">
+                    <Button variant="secondary" size="sm" fullWidth onClick={() => setTab('earnings')}>
+                      View Earnings &amp; Transactions
+                    </Button>
+                    <Button variant="outline" size="sm" fullWidth onClick={() => setTab('schedule')}>
+                      Manage Schedule
+                    </Button>
+                  </div>
+                </Card>
+              </div>
+            </div>
+          )}
+
+          {/* SCHEDULE TAB */}
+          {tab === 'schedule' && (
+            <div className="space-y-4">
+              <div>
+                <h1 className="font-display text-2xl font-bold text-[var(--ink)]">Availability &amp; Schedule</h1>
+                <p className="mt-1 text-xs text-[var(--muted)]">
+                  Keep your weekly hours and blocked dates accurate so customers only request open slots.
+                </p>
+              </div>
+              <AvailabilityManager
+                pro={currentProProfile}
+                schedule={providerAvailabilityMap[currentProProfile.uid]}
+                onSave={updateProviderAvailability}
+              />
+            </div>
+          )}
+
+          {/* SERVICES & PRICING TAB */}
+          {tab === 'services' && (
+            <div className="space-y-5">
+              <div>
+                <h1 className="font-display text-2xl font-bold text-[var(--ink)]">My Services &amp; Pricing</h1>
+                <p className="mt-1 text-xs text-[var(--muted)]">
+                  Update your standard visit charge, service areas, and customer-facing description.
+                </p>
+              </div>
+              <Card padding="md" className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <p className="text-xs font-medium text-[var(--muted)]">Primary Category</p>
+                  <p className="mt-1 text-sm font-bold text-[var(--ink)]">
+                    {getCategoryName(currentProProfile.primaryCategory, lang)}
+                  </p>
+                </div>
+                <label className="block text-xs">
+                  <span className="font-semibold text-[var(--ink)]">Standard Visit Charge (₹)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={50000}
+                    value={currentProProfile.visitCharge}
+                    onChange={(e) => updateProProfile({ visitCharge: Math.max(0, Number(e.target.value) || 0) })}
+                    className="mt-1 min-h-[42px] w-full rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm font-semibold text-[var(--ink)]"
+                  />
+                </label>
+                <div className="sm:col-span-2">
+                  <p className="text-xs font-semibold text-[var(--ink)]">Selected Subcategories</p>
+                  <p className="mt-1 text-xs text-[var(--muted)]">
+                    {currentProProfile.subcategories.length > 0
+                      ? currentProProfile.subcategories.join(' · ')
+                      : 'No subcategories selected yet. Manage them in Profile & Areas.'}
+                  </p>
+                </div>
+                <div className="sm:col-span-2">
+                  <p className="text-xs font-semibold text-[var(--ink)]">Service Areas</p>
+                  <p className="mt-1 text-xs text-[var(--muted)]">
+                    {currentProProfile.serviceAreas.length > 0
+                      ? currentProProfile.serviceAreas.join(', ')
+                      : currentProProfile.locality}
+                  </p>
+                </div>
+                <div className="sm:col-span-2">
+                  <Button variant="secondary" size="sm" onClick={() => setTab('profile')}>
+                    Edit Full Skills &amp; Service Areas
+                  </Button>
+                </div>
+              </Card>
+            </div>
+          )}
+
+          {/* EARNINGS & TRANSACTIONS TAB (Authoritative Records Only — No Fake Payouts) */}
+          {tab === 'earnings' && (
+            <div className="space-y-5">
+              <div>
+                <h1 className="font-display text-2xl font-bold text-[var(--ink)]">Earnings &amp; Transactions</h1>
+                <p className="mt-1 text-xs text-[var(--muted)]">
+                  Calculated strictly from recorded service cards and completed jobs on your account.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-[var(--amber)]/50 bg-[var(--amber-soft)] px-4 py-3 text-xs leading-relaxed text-[var(--amber-ink)]">
+                <strong>Online payments &amp; bank payouts are not yet enabled.</strong>{' '}
+                Amounts below reflect recorded job figures only — no automated bank transfers or gateway payouts are processed through DURUSTO at this stage.
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                <Card padding="sm">
+                  <p className="text-xs text-[var(--muted)]">Customer Confirmed Total</p>
+                  <p className="font-display mt-1 text-xl font-extrabold text-[var(--ink)] tabular-nums">
+                    ₹{earningsSummary.customerConfirmedTotal}
+                  </p>
+                </Card>
+                <Card padding="sm">
+                  <p className="text-xs text-[var(--muted)]">Provider Reported Total</p>
+                  <p className="font-display mt-1 text-xl font-extrabold text-[var(--ink)] tabular-nums">
+                    ₹{earningsSummary.completedReportedTotal}
+                  </p>
+                </Card>
+                <Card padding="sm">
+                  <p className="text-xs text-[var(--muted)]">Active Job Estimates</p>
+                  <p className="font-display mt-1 text-xl font-extrabold text-[var(--ink)] tabular-nums">
+                    ₹{earningsSummary.pendingEstimateTotal}
+                  </p>
+                </Card>
+                <Card padding="sm">
+                  <p className="text-xs text-[var(--muted)]">Price Discrepancies</p>
+                  <p className="font-display mt-1 text-xl font-extrabold text-[var(--ink)] tabular-nums">
+                    {earningsSummary.discrepancyCount}
+                  </p>
+                </Card>
+              </div>
+
+              {earningsSummary.monthlySummaries.length > 0 && (
+                <Card padding="md" className="space-y-3">
+                  <h2 className="font-display text-base font-bold text-[var(--ink)]">Monthly Summary</h2>
+                  <div className="divide-y divide-[var(--line)] text-xs">
+                    {earningsSummary.monthlySummaries.map((m) => (
+                      <div key={m.monthKey} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                        <span className="font-semibold text-[var(--ink)]">
+                          {m.label} · {m.jobCount} {m.jobCount === 1 ? 'job' : 'jobs'}
+                        </span>
+                        <span className="font-mono-data text-[var(--ink)] tabular-nums">
+                          Confirmed ₹{m.confirmedTotal} · Reported ₹{m.reportedTotal}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </Card>
+              )}
+
+              <Card padding="md" className="space-y-3">
+                <h2 className="font-display text-base font-bold text-[var(--ink)]">Recorded Job Transactions</h2>
+                {earningsSummary.transactions.length === 0 ? (
+                  <p className="text-sm text-[var(--muted)]">No completed transactions recorded yet.</p>
+                ) : (
+                  <div className="divide-y divide-[var(--line)]">
+                    {earningsSummary.transactions.map((txn) => (
+                      <div key={txn.id} className="flex flex-wrap items-start justify-between gap-3 py-3 text-xs">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-bold text-[var(--brand)]">{txn.repairId}</span>
+                            <StatusBadge
+                              tone={txn.hasDiscrepancy ? 'danger' : 'success'}
+                              label={txn.hasDiscrepancy ? 'Discrepancy' : formatStatusLabel(txn.status)}
+                            />
+                          </div>
+                          <p className="font-medium text-[var(--ink)]">{txn.subcategory}</p>
+                          <p className="text-[11px] text-[var(--muted)]">{txn.settlementNote}</p>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p className="font-display text-sm font-bold text-[var(--ink)] tabular-nums">
+                            ₹{txn.customerConfirmedAmount}
+                          </p>
+                          <p className="text-[11px] text-[var(--muted)] tabular-nums">
+                            Reported ₹{txn.reportedTotal}
+                          </p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Card>
+            </div>
+          )}
+
+          {/* CUSTOMER MESSAGES TAB */}
+          {tab === 'messages' && (
+            <div className="space-y-4">
+              <div>
+                <h1 className="font-display text-2xl font-bold text-[var(--ink)]">Customer Messages</h1>
+                <p className="mt-1 text-xs text-[var(--muted)]">
+                  Conversations linked to your assigned service requests.
+                </p>
+              </div>
+              {messageThreads.length === 0 ? (
+                <EmptyState
+                  title="No messages yet"
+                  description="Customer messages appear inside each assigned booking."
+                />
+              ) : (
+                <div className="space-y-3">
+                  {messageThreads.map((req) => {
+                    const lastMsg = req.messages[req.messages.length - 1];
+                    return (
+                      <Card key={req.id} padding="md" className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-xs font-bold text-[var(--brand)]">{req.repairId}</span>
+                            <StatusBadge tone="info" label={formatStatusLabel(req.status)} />
+                          </div>
+                          <p className="text-sm font-semibold text-[var(--ink)]">{req.subcategory}</p>
+                          <p className="truncate text-xs text-[var(--muted)]">
+                            {lastMsg.senderName}: {lastMsg.body}
+                          </p>
+                        </div>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => {
+                            setActiveRequestId(req.id);
+                            setTab('active');
+                          }}
+                        >
+                          Open Thread
+                        </Button>
+                      </Card>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* REVIEWS & PERFORMANCE TAB */}
+          {tab === 'reviews' && (
+            <div className="space-y-5">
+              <div>
+                <h1 className="font-display text-2xl font-bold text-[var(--ink)]">Reviews &amp; Performance</h1>
+                <p className="mt-1 text-xs text-[var(--muted)]">
+                  Ratings and metrics computed directly from completed service cards.
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <Card padding="sm">
+                  <p className="text-xs text-[var(--muted)]">Average Rating</p>
+                  <p className="font-display mt-1 text-xl font-extrabold text-[var(--ink)] tabular-nums">
+                    {overviewMetrics.averageRating > 0 ? overviewMetrics.averageRating.toFixed(1) : '—'}
+                  </p>
+                </Card>
+                <Card padding="sm">
+                  <p className="text-xs text-[var(--muted)]">Verified Reviews</p>
+                  <p className="font-display mt-1 text-xl font-extrabold text-[var(--ink)] tabular-nums">
+                    {overviewMetrics.ratedCount}
+                  </p>
+                </Card>
+                <Card padding="sm">
+                  <p className="text-xs text-[var(--muted)]">Response Rate</p>
+                  <p className="font-display mt-1 text-xl font-extrabold text-[var(--ink)] tabular-nums">
+                    {currentProProfile.responseRate}%
+                  </p>
+                </Card>
+                <Card padding="sm">
+                  <p className="text-xs text-[var(--muted)]">Open Complaints</p>
+                  <p className="font-display mt-1 text-xl font-extrabold text-[var(--ink)] tabular-nums">
+                    {overviewMetrics.openComplaints}
+                  </p>
+                </Card>
+              </div>
+              {ratedCards.length === 0 ? (
+                <EmptyState
+                  title="No customer reviews yet"
+                  description="Customer feedback appears here after completed jobs are confirmed."
+                />
+              ) : (
+                <div className="space-y-3">
+                  {ratedCards.map((card) => (
+                    <Card key={card.id} padding="md" className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-xs font-bold text-[var(--brand)]">{card.id}</span>
+                          <span className="text-xs text-[var(--muted)]">{card.subcategory}</span>
+                        </div>
+                        <span className="inline-flex items-center gap-1 text-xs font-bold text-[var(--ink)]">
+                          <Star className="h-3.5 w-3.5 fill-current text-[var(--amber)]" aria-hidden="true" />
+                          <span>{card.feedback?.rating}/5</span>
+                        </span>
+                      </div>
+                      <p className="text-sm text-[var(--ink)]">
+                        {card.feedback?.comment || 'Customer submitted a rating without a written note.'}
+                      </p>
+                    </Card>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Operational KPI Strip (shown on operational tabs) */}
+          {(tab === 'requests' || tab === 'active') && (
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
             <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-4">
               <p className="text-xs text-[var(--muted)]">Eligibility</p>
@@ -273,6 +765,7 @@ export const ProfessionalDashboard: React.FC = () => {
               </select>
             </div>
           </div>
+          )}
 
           {!currentProProfile.isEligible && (
             <div className="flex items-start gap-2.5 rounded-2xl border border-[var(--amber)]/50 bg-[var(--amber-soft)] p-4 text-xs text-[var(--amber-ink)]">
@@ -803,11 +1296,32 @@ export const ProfessionalDashboard: React.FC = () => {
 
           {/* HISTORY */}
           {tab === 'history' && (
-            <section className="space-y-4">
-              <h1 className="font-display text-2xl font-bold text-[var(--ink)]">Completed repair records</h1>
-              {myHistoryCards.map((c) => (
-                <RepairCardView key={c.id} card={c} />
-              ))}
+            <section className="space-y-5">
+              <ServiceHistoryPanel
+                mode="pro"
+                ownerUid={isSandboxMode ? undefined : currentProProfile.uid}
+                repairCards={myHistoryCards}
+                requests={myActiveBookings}
+                onViewCard={(card) => setSelectedCardId(card.id === selectedCardId ? null : card.id)}
+                onOpenRequest={(reqId) => {
+                  setActiveRequestId(reqId);
+                  setTab('active');
+                }}
+              />
+              {selectedCardId && (() => {
+                const target = myHistoryCards.find((c) => c.id === selectedCardId);
+                return target ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <h2 className="font-display text-base font-bold text-[var(--ink)]">Selected Service Card</h2>
+                      <Button variant="outline" size="sm" onClick={() => setSelectedCardId(null)}>
+                        Close Card
+                      </Button>
+                    </div>
+                    <RepairCardView card={target} />
+                  </div>
+                ) : null;
+              })()}
             </section>
           )}
 
@@ -828,10 +1342,10 @@ export const ProfessionalDashboard: React.FC = () => {
       {/* Mobile bottom nav */}
       <nav aria-label="Mobile professional navigation" className="fixed bottom-0 left-0 right-0 z-30 grid grid-cols-4 border-t border-[var(--line)] bg-[var(--surface)]/95 backdrop-blur-md lg:hidden">
         {[
+          { id: 'overview' as ProTab, label: 'Overview', icon: LayoutDashboard },
           { id: 'requests' as ProTab, label: 'Requests', icon: Inbox },
-          { id: 'active' as ProTab, label: 'Active', icon: ClipboardList },
-          { id: 'verification' as ProTab, label: 'Verify', icon: FileCheck2 },
-          { id: 'history' as ProTab, label: 'Records', icon: Briefcase },
+          { id: 'active' as ProTab, label: 'Jobs', icon: ClipboardList },
+          { id: 'earnings' as ProTab, label: 'Earnings', icon: Wallet },
         ].map((item) => {
           const Icon = item.icon;
           const active = tab === item.id;

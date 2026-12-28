@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 64" width="280" height="64" role="img" aria-label="DURUSTO Monochrome Logo">
+  <title>DURUSTO Monochrome Logo</title>
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="currentColor" fill-opacity="0.12" stroke="currentColor" stroke-width="2.5"/>
+  <path d="M16.5 39C16.5 28.6 23 20 32 17.2C27.5 21.6 25 27.6 25 33.9C25 39.4 27.9 43 32 45.2C23.5 44.8 16.5 42.9 16.5 39Z" fill="currentColor"/>
+  <path d="M47.5 39C47.5 28.6 41 20 32 17.2C36.5 21.6 39 27.6 39 33.9C39 39.4 36.1 43 32 45.2C40.5 44.8 47.5 42.9 47.5 39Z" fill="currentColor" fill-opacity="0.62"/>
+  <path d="M32 25.8L36.2 31.9L32 38L27.8 31.9Z" fill="currentColor"/>
+  <text x="76" y="41" fill="currentColor" font-family="Plus Jakarta Sans, DM Sans, system-ui, sans-serif" font-size="31" font-weight="800" letter-spacing="2.2">DURUSTO</text>
+</svg>

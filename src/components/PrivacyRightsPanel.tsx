@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Download, Lock, ShieldCheck } from 'lucide-react';
+import { Download, FileText, History, Lock, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useDurusto } from '../context/DurustoContext';
 import {
   DATA_PURPOSE_REGISTRY,
@@ -7,24 +7,19 @@ import {
   PLATFORM_AGE_POLICY,
   PRIVACY_NOTICE_VERSION,
 } from '../data/complianceRegistry';
+import { TERMS_VERSION } from '../data/policyContent';
 import {
   buildProDataExportSummary,
   buildUserDataExportSummary,
   calculateGrievanceSlaDeadlines,
   evaluateConsentState,
   evaluateErasureEligibility,
+  formatConsentPurposeLabel,
   formatIstTimestamp,
 } from '../lib/privacyEngine';
-import {
-  createPrivacyRequestFs,
-  saveConsentRecordFs,
-  subscribePrivacyRequests,
-  subscribeUserConsents,
-} from '../lib/firestoreService';
-import { clearAiConsentHint, setAiConsentHint } from '../lib/apiClient';
+import { createPrivacyRequestFs, subscribePrivacyRequests } from '../lib/firestoreService';
 import type {
   ConsentPurposeId,
-  ConsentRecord,
   PrivacyRequestRecord,
   PrivacyRequestType,
 } from '../types';
@@ -50,6 +45,12 @@ const REQUEST_TYPE_LABELS: Record<PrivacyRequestType, string> = {
   GRIEVANCE: 'Grievance / Privacy complaint',
 };
 
+const SOURCE_LABELS: Record<string, string> = {
+  PRIVACY_CENTER: 'Privacy & Rights',
+  SIGNUP_NOTICE: 'Registration / Terms Prompt',
+  BOOKING_PROMPT: 'Discover AI Prompt',
+};
+
 export const PrivacyRightsPanel: React.FC<{ role: 'USER' | 'SERVICE_PROFESSIONAL' }> = ({ role }) => {
   const {
     isSandboxMode,
@@ -59,15 +60,22 @@ export const PrivacyRightsPanel: React.FC<{ role: 'USER' | 'SERVICE_PROFESSIONAL
     requests,
     repairCards,
     complaints,
+    consentRecords,
+    consentLoading,
+    consentError,
+    retryConsentSync,
+    termsStatus,
+    grantOrWithdrawConsent,
+    openPolicyViewer,
   } = useDurusto();
 
   const uid = isSandboxMode
     ? (role === 'USER' ? currentUserProfile?.uid : currentProProfile?.uid) || 'demo_user'
     : firebaseUser?.uid || '';
 
-  const [consents, setConsents] = useState<ConsentRecord[]>([]);
   const [privacyRequests, setPrivacyRequests] = useState<PrivacyRequestRecord[]>([]);
   const [noticeMeta, setNoticeMeta] = useState<NoticeApiPayload | null>(null);
+  const [savingPurpose, setSavingPurpose] = useState<ConsentPurposeId | null>(null);
   const [feedback, setFeedback] = useState('');
   const [errMsg, setErrMsg] = useState('');
 
@@ -91,25 +99,13 @@ export const PrivacyRightsPanel: React.FC<{ role: 'USER' | 'SERVICE_PROFESSIONAL
 
   useEffect(() => {
     if (isSandboxMode || !uid) return;
-    const unsubConsents = subscribeUserConsents(uid, setConsents);
     const unsubReqs = subscribePrivacyRequests(role, uid, setPrivacyRequests);
     return () => {
-      unsubConsents();
       unsubReqs();
     };
   }, [isSandboxMode, uid, role]);
 
-  const consentState = useMemo(() => evaluateConsentState(consents), [consents]);
-
-  useEffect(() => {
-    if (!uid) return;
-    const aiSnap = consentState.find((s) => s.purposeId === 'AI_PROBLEM_CLASSIFICATION');
-    if (aiSnap?.recordedAt && aiSnap.granted && !aiSnap.isStaleVersion) {
-      setAiConsentHint(uid, true, aiSnap.noticeVersion);
-    } else {
-      clearAiConsentHint(uid);
-    }
-  }, [uid, consentState]);
+  const consentState = useMemo(() => evaluateConsentState(consentRecords), [consentRecords]);
 
   const erasureCheck = useMemo(
     () =>
@@ -122,37 +118,30 @@ export const PrivacyRightsPanel: React.FC<{ role: 'USER' | 'SERVICE_PROFESSIONAL
     [uid, requests, complaints, repairCards]
   );
 
+  const requiredPurposes = DATA_PURPOSE_REGISTRY.filter((p) => p.isMandatoryForCoreService);
+  const optionalPurposes = DATA_PURPOSE_REGISTRY.filter((p) => !p.isMandatoryForCoreService);
+
   const handleToggleConsent = async (purposeId: ConsentPurposeId, nextGranted: boolean) => {
     setErrMsg('');
     setFeedback('');
-    const nowIso = new Date().toISOString();
-    const id = `cns_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-    const record: ConsentRecord = {
-      id,
-      userId: uid,
-      purposeId,
-      granted: nextGranted,
-      noticeVersion: PRIVACY_NOTICE_VERSION,
-      source: 'PRIVACY_CENTER',
-      recordedAt: nowIso,
-      ...(nextGranted ? {} : { withdrawnAt: nowIso }),
-    };
-    if (purposeId === 'AI_PROBLEM_CLASSIFICATION') {
-      setAiConsentHint(uid, nextGranted, PRIVACY_NOTICE_VERSION);
-    }
-    if (isSandboxMode) {
-      setConsents((prev) => [record, ...prev]);
-      setFeedback(`Sandbox preference updated (${nextGranted ? 'granted' : 'withdrawn'}). Not written to cloud Firestore.`);
-      return;
-    }
+    setSavingPurpose(purposeId);
     try {
-      await saveConsentRecordFs(record);
-      setFeedback(`Recorded consent preference (${nextGranted ? 'granted' : 'withdrawn'}) in your append-only consent ledger.`);
-    } catch {
-      if (purposeId === 'AI_PROBLEM_CLASSIFICATION') {
-        clearAiConsentHint(uid);
+      const res = await grantOrWithdrawConsent(purposeId, nextGranted, 'PRIVACY_CENTER');
+      if (!res.ok) {
+        setErrMsg(res.error || 'Could not save your privacy preference right now.');
+        return;
       }
-      setErrMsg('Could not save consent record right now. Ensure your email is verified.');
+      if (isSandboxMode) {
+        setFeedback(
+          `Demo preference updated (${nextGranted ? 'allowed' : 'withdrawn'}). Saved only in this browser — never sent to a live account.`
+        );
+      } else {
+        setFeedback(
+          `Saved "${formatConsentPurposeLabel(purposeId)}" as ${nextGranted ? 'Allowed' : 'Withdrawn'} in your append-only consent ledger.`
+        );
+      }
+    } finally {
+      setSavingPurpose(null);
     }
   };
 
@@ -164,7 +153,7 @@ export const PrivacyRightsPanel: React.FC<{ role: 'USER' | 'SERVICE_PROFESSIONAL
         requests,
         repairCards,
         complaints,
-        consents,
+        consents: consentRecords,
       });
     } else if (role === 'SERVICE_PROFESSIONAL' && currentProProfile) {
       payload = buildProDataExportSummary({
@@ -172,7 +161,7 @@ export const PrivacyRightsPanel: React.FC<{ role: 'USER' | 'SERVICE_PROFESSIONAL
         requests,
         repairCards,
         complaints,
-        consents,
+        consents: consentRecords,
       });
     }
     if (!payload) {
@@ -190,8 +179,8 @@ export const PrivacyRightsPanel: React.FC<{ role: 'USER' | 'SERVICE_PROFESSIONAL
     URL.revokeObjectURL(url);
     setFeedback(
       role === 'SERVICE_PROFESSIONAL'
-        ? 'Downloaded owner-scoped JSON summary (excludes admin notes, customer exact addresses, and other professionals’ data).'
-        : 'Downloaded owner-scoped JSON summary (excludes admin notes and other users’ data).'
+        ? 'Downloaded browser JSON summary (excludes admin notes, customer exact addresses, and other professionals’ data).'
+        : 'Downloaded browser JSON summary (excludes admin notes and other users’ data).'
     );
   };
 
@@ -223,12 +212,12 @@ export const PrivacyRightsPanel: React.FC<{ role: 'USER' | 'SERVICE_PROFESSIONAL
     };
     if (isSandboxMode) {
       setPrivacyRequests((prev) => [record, ...prev]);
-      setFeedback('Request recorded locally in sandbox mode (no cloud submission or email sent).');
+      setFeedback('Request recorded locally in demo mode (no cloud submission or email sent).');
     } else {
       try {
         await createPrivacyRequestFs(record);
         setFeedback(
-          `Request ${id} logged. Acknowledgement target: 48 hrs · Resolution target: 30 days. Copy shown below.`
+          `Request ${id} logged for manual review. Acknowledgement target: 48 hrs · Resolution target: 30 days.`
         );
       } catch {
         setErrMsg('Could not submit request. Check your connection and email verification.');
@@ -241,26 +230,125 @@ export const PrivacyRightsPanel: React.FC<{ role: 'USER' | 'SERVICE_PROFESSIONAL
     setNomineeContact('');
   };
 
+  const renderPurposeRow = (def: (typeof DATA_PURPOSE_REGISTRY)[number]) => {
+    const snap = consentState.find((s) => s.purposeId === def.id);
+    const granted = Boolean(snap?.granted);
+    const busy = savingPurpose === def.id;
+    return (
+      <div key={def.id} className="flex flex-wrap items-start justify-between gap-4 py-3.5 text-sm">
+        <div className="max-w-2xl space-y-1">
+          <p className="font-semibold text-[var(--ink)]">
+            {formatConsentPurposeLabel(def.id)}{' '}
+            <span className="text-xs font-normal text-[var(--muted)]">
+              ({def.isMandatoryForCoreService ? 'Required for core service' : 'Optional'})
+            </span>
+          </p>
+          <p className="text-xs leading-relaxed text-[var(--muted)]">{def.plainSummary}</p>
+          <p className="text-[11px] text-[var(--muted)]">
+            Retention: {def.retentionLabel} · External/cross-border processing:{' '}
+            {def.crossBorderTransfer ? 'Yes (cloud/API processors)' : 'No / India-hosted'}
+          </p>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          {def.consentRequired ? (
+            <>
+              <button
+                type="button"
+                aria-pressed={granted}
+                disabled={busy || consentLoading}
+                onClick={() => void handleToggleConsent(def.id, true)}
+                className={`min-h-[40px] rounded-lg px-3.5 text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer ${
+                  granted
+                    ? 'bg-[var(--brand)] text-[var(--brand-ink)]'
+                    : 'border border-[var(--line)] text-[var(--muted)] hover:border-[var(--brand)] hover:text-[var(--ink)]'
+                }`}
+              >
+                Allow
+              </button>
+              <button
+                type="button"
+                aria-pressed={!granted}
+                disabled={busy || consentLoading}
+                onClick={() => void handleToggleConsent(def.id, false)}
+                className={`min-h-[40px] rounded-lg px-3.5 text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer ${
+                  !granted
+                    ? 'bg-[var(--ink)] text-[var(--surface)]'
+                    : 'border border-[var(--line)] text-[var(--muted)] hover:border-[var(--brand)] hover:text-[var(--ink)]'
+                }`}
+              >
+                Withdraw
+              </button>
+            </>
+          ) : (
+            <span className="inline-flex min-h-[40px] items-center gap-1.5 text-xs text-[var(--muted)]">
+              <Lock className="h-3.5 w-3.5" aria-hidden="true" /> Operational
+            </span>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-bold text-[var(--ink)]">Privacy, consent &amp; data rights</h1>
           <p className="mt-1 text-sm text-[var(--muted)]">
-            Notice version <span className="font-mono-data">{PRIVACY_NOTICE_VERSION}</span> · Unbundled purpose controls (not a registered Consent Manager).
+            Privacy notice <span className="font-mono-data">{PRIVACY_NOTICE_VERSION}</span> · Terms version{' '}
+            <span className="font-mono-data">{TERMS_VERSION}</span> · Separate, unbundled choices.
           </p>
         </div>
-        {((role === 'USER' && currentUserProfile) || (role === 'SERVICE_PROFESSIONAL' && currentProProfile)) && (
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={handleDownloadExport}
+            onClick={() => openPolicyViewer('privacy')}
             className="flex min-h-[40px] items-center gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-4 text-xs font-semibold text-[var(--ink)] hover:border-[var(--brand)] cursor-pointer"
           >
-            <Download className="h-3.5 w-3.5 text-[var(--brand)]" aria-hidden="true" />
-            <span>Export my data (JSON)</span>
+            <FileText className="h-3.5 w-3.5 text-[var(--brand)]" aria-hidden="true" />
+            <span>Read draft policies</span>
           </button>
-        )}
+          {((role === 'USER' && currentUserProfile) || (role === 'SERVICE_PROFESSIONAL' && currentProProfile)) && (
+            <button
+              type="button"
+              onClick={handleDownloadExport}
+              className="flex min-h-[40px] items-center gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-4 text-xs font-semibold text-[var(--ink)] hover:border-[var(--brand)] cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5 text-[var(--brand)]" aria-hidden="true" />
+              <span>Export JSON summary</span>
+            </button>
+          )}
+        </div>
       </div>
+
+      {isSandboxMode && (
+        <p className="rounded-xl border border-amber-300/70 bg-amber-50 px-4 py-3 text-xs text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/30 dark:text-amber-200" role="status">
+          Demo mode: your privacy choices and history below are saved separately in your browser so you can test the full workflow without touching live cloud records.
+        </p>
+      )}
+
+      {consentLoading && (
+        <p className="rounded-xl border border-[var(--line)] bg-[var(--surface)] px-4 py-3 text-xs text-[var(--muted)]" role="status">
+          Loading your recorded consent preferences...
+        </p>
+      )}
+
+      {consentError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200"
+        >
+          <span>Could not sync your cloud consent records: {consentError}</span>
+          <button
+            type="button"
+            onClick={retryConsentSync}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-rose-400 px-3 font-semibold cursor-pointer"
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Retry</span>
+          </button>
+        </div>
+      )}
 
       {feedback && (
         <p className="rounded-xl bg-[var(--surface)] border border-[var(--line)] px-4 py-3 text-xs font-medium text-[var(--success)]" role="status">
@@ -284,83 +372,114 @@ export const PrivacyRightsPanel: React.FC<{ role: 'USER' | 'SERVICE_PROFESSIONAL
           <div>
             <p className="font-semibold text-[var(--ink)]">Grievance Officer (E-Commerce Rules)</p>
             <p>{noticeMeta?.grievanceOfficer.name || GRIEVANCE_DISCLOSURE.grievanceOfficerRole}</p>
-            <p className="font-mono-data">{noticeMeta?.grievanceOfficer.email || 'Set GRIEVANCE_OFFICER_EMAIL before launch'}</p>
+            <p className="font-mono-data">{noticeMeta?.grievanceOfficer.email || 'Pending appointment before public launch'}</p>
           </div>
           <div>
-            <p className="font-semibold text-[var(--ink)]">Statutory response targets</p>
+            <p className="font-semibold text-[var(--ink)]">Target response windows</p>
             <p>Acknowledge within {GRIEVANCE_DISCLOSURE.acknowledgementSlaHours} hours · Resolve within {GRIEVANCE_DISCLOSURE.resolutionSlaDays} days</p>
             <p>{GRIEVANCE_DISCLOSURE.darkPatternsNote}</p>
           </div>
         </div>
       </section>
 
-      {/* Granular Unbundled Consent Controls */}
+      {/* Optional Permissions */}
       <section className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5 space-y-4">
         <div>
-          <h2 className="font-display text-base font-bold text-[var(--ink)]">Granular consent preferences</h2>
+          <h2 className="font-display text-base font-bold text-[var(--ink)]">Optional features (your choice)</h2>
           <p className="text-xs text-[var(--muted)]">
-            Every choice is append-only and unbundled. Optional marketing is OFF by default.
+            Every optional permission is OFF by default and separate from accepting the Terms of Service. You can allow or withdraw anytime.
           </p>
         </div>
         <div className="divide-y divide-[var(--line)]">
-          {DATA_PURPOSE_REGISTRY.map((def) => {
-            const snap = consentState.find((s) => s.purposeId === def.id);
-            const granted = Boolean(snap?.granted);
-            return (
-              <div key={def.id} className="flex flex-wrap items-start justify-between gap-4 py-3.5 text-sm">
-                <div className="max-w-2xl space-y-1">
-                  <p className="font-semibold text-[var(--ink)]">
-                    {def.title}{' '}
-                    <span className="text-xs font-normal text-[var(--muted)]">
-                      ({def.isMandatoryForCoreService ? 'Core service' : 'Optional'})
-                    </span>
-                  </p>
-                  <p className="text-xs text-[var(--muted)]">{def.plainSummary}</p>
-                  <p className="text-[11px] text-[var(--muted)]">
-                    Retention: {def.retentionLabel} · Cross-border: {def.crossBorderTransfer ? 'Yes (cloud/API processors)' : 'No / India-hosted'}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {def.consentRequired ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleConsent(def.id, true)}
-                        className={`min-h-[34px] rounded-lg px-3 text-xs font-semibold cursor-pointer ${
-                          granted
-                            ? 'bg-[var(--brand)] text-[var(--brand-ink)]'
-                            : 'border border-[var(--line)] text-[var(--muted)]'
-                        }`}
-                      >
-                        Allow
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleConsent(def.id, false)}
-                        className={`min-h-[34px] rounded-lg px-3 text-xs font-semibold cursor-pointer ${
-                          !granted
-                            ? 'bg-[var(--ink)] text-[var(--surface)]'
-                            : 'border border-[var(--line)] text-[var(--muted)]'
-                        }`}
-                      >
-                        Withdraw
-                      </button>
-                    </>
-                  ) : (
-                    <span className="flex items-center gap-1 text-xs text-[var(--muted)]">
-                      <Lock className="h-3.5 w-3.5" aria-hidden="true" /> Operational
-                    </span>
-                  )}
-                </div>
-              </div>
-            );
-          })}
+          {optionalPurposes.map(renderPurposeRow)}
         </div>
+      </section>
+
+      {/* Required Core Processing & Terms */}
+      <section className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-base font-bold text-[var(--ink)]">Required for core service</h2>
+            <p className="text-xs text-[var(--muted)]">
+              Essential processing needed to run accounts, bookings, and safety records.
+            </p>
+          </div>
+          <span className="rounded-lg border border-[var(--line)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)]">
+            Terms {TERMS_VERSION}:{' '}
+            {termsStatus === 'ACCEPTED'
+              ? 'Accepted'
+              : termsStatus === 'UPDATE_REQUIRED'
+                ? 'Update pending'
+                : termsStatus === 'LOADING'
+                  ? 'Checking...'
+                  : termsStatus === 'ERROR'
+                    ? 'Unavailable'
+                    : 'Not yet recorded'}
+          </span>
+        </div>
+        <div className="divide-y divide-[var(--line)]">
+          {requiredPurposes.map(renderPurposeRow)}
+        </div>
+      </section>
+
+      {/* Consent & Acceptance History */}
+      <section className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="flex items-center gap-2 font-display text-base font-bold text-[var(--ink)]">
+            <History className="h-4 w-4 text-[var(--brand)]" aria-hidden="true" />
+            <span>Consent &amp; policy history ({consentRecords.length})</span>
+          </h2>
+        </div>
+        {consentRecords.length === 0 ? (
+          <p className="text-xs text-[var(--muted)]">
+            No consent or Terms records have been saved yet for this account. Optional AI assistance stays OFF until you enable it.
+          </p>
+        ) : (
+          <ul className="divide-y divide-[var(--line)]">
+            {consentRecords.slice(0, 20).map((rec) => {
+              const active = rec.granted && !rec.withdrawnAt;
+              return (
+                <li key={rec.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="font-semibold text-[var(--ink)]">
+                      {formatConsentPurposeLabel(rec.purposeId)}
+                    </p>
+                    <p className="text-[var(--muted)]">
+                      Version <span className="font-mono-data">{rec.noticeVersion}</span> ·{' '}
+                      {SOURCE_LABELS[rec.source] || rec.source}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3 shrink-0">
+                    <span
+                      className={`font-semibold ${
+                        active ? 'text-[var(--success)]' : 'text-[var(--muted)]'
+                      }`}
+                    >
+                      {active ? 'Allowed / Accepted' : 'Withdrawn'}
+                    </span>
+                    <span className="font-mono-data text-[11px] text-[var(--muted)]">
+                      {formatIstTimestamp(rec.recordedAt)}
+                    </span>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </section>
 
       {/* Erasure Eligibility Pre-Check */}
       <section className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5 space-y-2 text-xs">
-        <h2 className="font-display text-base font-bold text-[var(--ink)]">Account erasure &amp; retention check</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display text-base font-bold text-[var(--ink)]">Account erasure &amp; retention check</h2>
+          <button
+            type="button"
+            onClick={() => openPolicyViewer('data-rights')}
+            className="inline-flex min-h-[40px] items-center font-semibold text-[var(--brand)] hover:underline cursor-pointer"
+          >
+            Read Data Rights draft
+          </button>
+        </div>
         <p className="text-[var(--muted)]">
           Current eligibility:{' '}
           <strong className="text-[var(--ink)]">{erasureCheck.recommendedAction.replace(/_/g, ' ')}</strong>
@@ -377,7 +496,7 @@ export const PrivacyRightsPanel: React.FC<{ role: 'USER' | 'SERVICE_PROFESSIONAL
           </p>
         )}
         <p className="text-[11px] text-[var(--muted)]">
-          Note: erasure requests are reviewed manually — DURUSTO never claims instant cloud deletion when statutory holds or backups exist.
+          Current capability: JSON export downloads a summary directly in your browser, and erasure requests are queued for manual review rather than instant automated cloud deletion.
         </p>
       </section>
 

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 64" width="280" height="64" role="img" aria-label="DURUSTO Dark Theme Logo">
+  <title>DURUSTO Dark Theme Logo</title>
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="#17383B"/>
+  <path d="M16.5 39C16.5 28.6 23 20 32 17.2C27.5 21.6 25 27.6 25 33.9C25 39.4 27.9 43 32 45.2C23.5 44.8 16.5 42.9 16.5 39Z" fill="#EAF3F2"/>
+  <path d="M47.5 39C47.5 28.6 41 20 32 17.2C36.5 21.6 39 27.6 39 33.9C39 39.4 36.1 43 32 45.2C40.5 44.8 47.5 42.9 47.5 39Z" fill="#5CCFC3"/>
+  <path d="M32 25.8L36.2 31.9L32 38L27.8 31.9Z" fill="#FFC233"/>
+  <text x="76" y="41" fill="#EAF3F2" font-family="Plus Jakarta Sans, DM Sans, system-ui, sans-serif" font-size="31" font-weight="800" letter-spacing="2.2">DURUSTO</text>
+</svg>

@@ -18,6 +18,8 @@ import { loadProVerificationPrivateFs, type PrivateVerificationSummary } from '.
 import type { ComplaintRecord, ComplaintSeverity, ComplaintStatus } from '../types';
 import { AdminCompliancePanel } from './AdminCompliancePanel';
 import { COMPLAINT_CATEGORY_LIST, HelpSupportPanel } from './HelpSupportPanel';
+import { GlobalMenuTrigger } from './GlobalMenuTrigger';
+import { DurustoLogo } from './DurustoLogo';
 import { ErrorState } from './ui';
 import { useRouteTab } from '../lib/routing';
 
@@ -181,7 +183,7 @@ export const AdminDashboard: React.FC = () => {
       if (isSandboxMode) {
         adminUpdateComplaint(complaintId, effectiveComplaints.find((c) => c.id === complaintId)?.status || 'UNDER_REVIEW', `[Internal] ${note}`);
         setCmpInternalNotes((prev) => ({ ...prev, [complaintId]: '' }));
-        setCmpFeedback(`Internal admin note recorded for ${complaintId} (Sandbox).`);
+        setCmpFeedback(`Internal admin note recorded for ${complaintId} (Demo).`);
         return;
       }
       const res = await authorizedFetch(`/api/complaints/${encodeURIComponent(complaintId)}/messages`, {
@@ -209,7 +211,7 @@ export const AdminDashboard: React.FC = () => {
         <div className="max-w-md rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-6 space-y-3">
           <h1 className="font-display text-lg font-bold text-[var(--ink)]">Admin access denied</h1>
           <p className="text-sm text-[var(--muted)]">
-            Live admin operations require a verified administrator account authorized in Firestore security rules.
+            Live admin operations require a verified administrator account authorized by platform access rules.
           </p>
           <button type="button" onClick={signOut} className="min-h-[40px] rounded-xl bg-[var(--brand)] px-4 text-xs font-semibold text-[var(--brand-ink)] cursor-pointer">
             Sign out
@@ -223,11 +225,14 @@ export const AdminDashboard: React.FC = () => {
     <div className="min-h-screen bg-[var(--bg)] text-[var(--ink)]">
       <header className="sticky top-0 z-20 border-b border-[var(--line)] bg-[var(--surface)]">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:gap-6 sm:px-6 sm:py-3.5">
-          <div className="flex min-w-0 items-center gap-2">
-            <ShieldCheck className="h-5 w-5 shrink-0 text-[var(--brand)]" aria-hidden="true" />
-            <span className="font-display truncate text-base font-extrabold tracking-tight text-[var(--ink)] sm:text-lg">DURUSTO Admin</span>
-            {isSandboxMode && <span className="hidden text-xs text-[var(--muted)] sm:inline">· Sandbox</span>}
-          </div>
+          <button
+            type="button"
+            onClick={() => setTab('verifications')}
+            className="flex min-w-0 items-center gap-2 rounded-lg cursor-pointer"
+            aria-label="Go to Admin verifications"
+          >
+            <DurustoLogo variant="horizontal" size="sm" showSublabel={`Admin${isSandboxMode ? ' · Demo' : ''}`} />
+          </button>
 
           <nav aria-label="Admin portal navigation" className="hidden md:flex items-center gap-5 text-sm font-medium">
             {([
@@ -259,6 +264,7 @@ export const AdminDashboard: React.FC = () => {
             <button type="button" onClick={signOut} className="flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[var(--line)] px-3 text-xs font-medium whitespace-nowrap cursor-pointer">
               <LogOut className="h-3.5 w-3.5" aria-hidden="true" /> Sign out
             </button>
+            <GlobalMenuTrigger />
           </div>
         </div>
       </header>
@@ -281,7 +287,7 @@ export const AdminDashboard: React.FC = () => {
               type="button"
               aria-current={tab === t.id ? 'page' : undefined}
               onClick={() => setTab(t.id)}
-              className={`min-h-[36px] rounded-lg border px-3 py-1.5 text-xs font-semibold whitespace-nowrap cursor-pointer ${
+              className={`min-h-[40px] rounded-lg border px-3 py-1.5 text-xs font-semibold whitespace-nowrap cursor-pointer ${
                 tab === t.id ? 'border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-ink)]' : 'border-[var(--line)] bg-[var(--surface)]'
               }`}
             >

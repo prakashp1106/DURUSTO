@@ -21,6 +21,7 @@ import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { isAuthorizedAdminTokenClaims } from './adminAuth';
 import { authorizedFetch } from './apiClient';
 import { canTransition } from './bookingStateMachine';
+import { buildDeterministicTermsRecordId } from './privacyEngine';
 import {
   classifySchedulingResponseForIdempotency,
   SchedulingIdempotencyKeyManager,
@@ -39,6 +40,8 @@ import type {
   IncidentRegisterRecord,
   NotificationRecord,
   PrivacyRequestRecord,
+  ProductFeedbackCategory,
+  ProductFeedbackRecord,
   ProfessionalProfile,
   ProfessionalVerificationStatus,
   ProviderAvailabilitySchedule,
@@ -133,7 +136,13 @@ export async function ensureAndHydrateAccount(
         photoUrl: uData.photoUrl || fbUser.photoURL || '',
         verificationStatus: uData.verificationStatus || (fbUser.emailVerified ? 'Email Verified' : 'Email Verification Pending'),
         savedAddresses: Array.isArray(priv.savedAddresses) ? (priv.savedAddresses as SavedAddress[]) : [],
-        termsAcceptedAt: priv.termsAcceptedAt || toIso(uData.createdAt),
+        savedProfessionalIds: Array.isArray(priv.savedProfessionalIds)
+          ? (priv.savedProfessionalIds as string[]).filter((id) => typeof id === 'string').slice(0, 50)
+          : [],
+        termsAcceptedAt:
+          typeof priv.termsAcceptedAt === 'string' && priv.termsAcceptedAt.trim().length > 0
+            ? priv.termsAcceptedAt
+            : undefined,
         isDemo: false,
         createdAt: toIso(uData.createdAt),
         updatedAt: toIso(uData.updatedAt),
@@ -191,7 +200,7 @@ export async function ensureAndHydrateAccount(
       mobile: '',
       preferredLocality: '',
       savedAddresses: [],
-      termsAcceptedAt: new Date().toISOString(),
+      savedProfessionalIds: [],
       updatedAt: serverTimestamp(),
     });
 
@@ -214,7 +223,8 @@ export async function ensureAndHydrateAccount(
       photoUrl: fbUser.photoURL || '',
       verificationStatus: userVerificationStatus as UserProfile['verificationStatus'],
       savedAddresses: [],
-      termsAcceptedAt: now,
+      savedProfessionalIds: [],
+      termsAcceptedAt: undefined,
       isDemo: false,
       createdAt: now,
       updatedAt: now,
@@ -417,7 +427,7 @@ function mapRequestDoc(id: string, d: Record<string, unknown>): ServiceRequestRe
 // ---- Profile Updates ----
 export async function updateUserProfileFs(
   uid: string,
-  patch: Partial<Pick<UserProfile, 'displayName' | 'preferredLanguage' | 'photoUrl' | 'mobile' | 'preferredLocality' | 'savedAddresses'>>,
+  patch: Partial<Pick<UserProfile, 'displayName' | 'preferredLanguage' | 'photoUrl' | 'mobile' | 'preferredLocality' | 'savedAddresses' | 'savedProfessionalIds'>>,
   emailFallback: string
 ): Promise<void> {
   const pubFields: Record<string, unknown> = { updatedAt: serverTimestamp() };
@@ -433,6 +443,11 @@ export async function updateUserProfileFs(
     if (patch.mobile !== undefined) privFields.mobile = patch.mobile;
     if (patch.preferredLocality !== undefined) privFields.preferredLocality = patch.preferredLocality;
     if (patch.savedAddresses !== undefined) privFields.savedAddresses = patch.savedAddresses.slice(0, 10);
+    if (patch.savedProfessionalIds !== undefined) {
+      privFields.savedProfessionalIds = Array.from(
+        new Set(patch.savedProfessionalIds.filter((id) => typeof id === 'string' && id.trim().length > 0))
+      ).slice(0, 50);
+    }
     await setDoc(doc(db, 'users', uid, 'private', 'info'), privFields, { merge: true });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
@@ -1154,7 +1169,7 @@ export function subscribeProfessionals(cb: (pros: ProfessionalProfile[]) => void
 }
 
 export function subscribeUserRequests(uid: string, cb: (reqs: ServiceRequestRecord[]) => void): Unsubscribe {
-  const q = query(collection(db, 'serviceRequests'), where('userId', '==', uid), limit(30));
+  const q = query(collection(db, 'serviceRequests'), where('userId', '==', uid), limit(100));
   return onSnapshot(
     q,
     (snap) => cb(snap.docs.map((d) => mapRequestDoc(d.id, d.data()))),
@@ -1163,7 +1178,7 @@ export function subscribeUserRequests(uid: string, cb: (reqs: ServiceRequestReco
 }
 
 export function subscribeProAssignedRequests(uid: string, cb: (reqs: ServiceRequestRecord[]) => void): Unsubscribe {
-  const q = query(collection(db, 'serviceRequests'), where('assignedProId', '==', uid), limit(30));
+  const q = query(collection(db, 'serviceRequests'), where('assignedProId', '==', uid), limit(100));
   return onSnapshot(
     q,
     (snap) => cb(snap.docs.map((d) => mapRequestDoc(d.id, d.data()))),
@@ -1216,10 +1231,10 @@ export function subscribeRepairCards(role: AccountRole, uid: string, cb: (cards:
   const base = collection(db, 'repairCards');
   const q =
     role === 'ADMIN'
-      ? query(base, limit(50))
+      ? query(base, limit(100))
       : role === 'SERVICE_PROFESSIONAL'
-        ? query(base, where('proId', '==', uid), limit(50))
-        : query(base, where('userId', '==', uid), limit(50));
+        ? query(base, where('proId', '==', uid), limit(100))
+        : query(base, where('userId', '==', uid), limit(100));
   return onSnapshot(
     q,
     (snap) =>
@@ -1537,8 +1552,71 @@ export async function saveConsentRecordFs(rec: ConsentRecord): Promise<void> {
   }
 }
 
-export function subscribeUserConsents(uid: string, cb: (items: ConsentRecord[]) => void): Unsubscribe {
-  const q = query(collection(db, 'consentRecords'), where('userId', '==', uid), limit(50));
+/**
+ * Records affirmative Terms of Service acceptance for an exact version in the
+ * append-only consentRecords collection using a deterministic ID so repeated or
+ * concurrent clicks across tabs cannot create duplicate acceptance records.
+ */
+export async function recordTermsAcceptanceFs(
+  userId: string,
+  termsVersion: string,
+  source: ConsentRecord['source'] = 'SIGNUP_NOTICE'
+): Promise<{ id: string; alreadyAccepted: boolean }> {
+  const id = buildDeterministicTermsRecordId(userId, termsVersion);
+  const ref = doc(db, 'consentRecords', id);
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      const data = existing.data();
+      if (
+        data.userId === userId &&
+        data.purposeId === 'TERMS_OF_SERVICE' &&
+        data.noticeVersion === termsVersion &&
+        data.granted === true &&
+        !data.withdrawnAt
+      ) {
+        return { id, alreadyAccepted: true };
+      }
+    }
+    await setDoc(ref, {
+      id,
+      userId,
+      purposeId: 'TERMS_OF_SERVICE',
+      granted: true,
+      noticeVersion: termsVersion,
+      source,
+      recordedAt: serverTimestamp(),
+    });
+    return { id, alreadyAccepted: false };
+  } catch (err) {
+    // Handle concurrent write race where another tab created the exact same append-only record
+    try {
+      const recheck = await getDoc(ref);
+      if (recheck.exists()) {
+        const data = recheck.data();
+        if (
+          data.userId === userId &&
+          data.purposeId === 'TERMS_OF_SERVICE' &&
+          data.noticeVersion === termsVersion &&
+          data.granted === true &&
+          !data.withdrawnAt
+        ) {
+          return { id, alreadyAccepted: true };
+        }
+      }
+    } catch {
+      // fall through to report original error
+    }
+    handleFirestoreError(err, OperationType.CREATE, `consentRecords/${id}`);
+  }
+}
+
+export function subscribeUserConsents(
+  uid: string,
+  cb: (items: ConsentRecord[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const q = query(collection(db, 'consentRecords'), where('userId', '==', uid), limit(100));
   return onSnapshot(
     q,
     (snap) => {
@@ -1557,10 +1635,20 @@ export function subscribeUserConsents(uid: string, cb: (items: ConsentRecord[]) 
               ...(data.withdrawnAt ? { withdrawnAt: toIso(data.withdrawnAt) } : {}),
             };
           })
-          .sort((a, b) => b.recordedAt.localeCompare(a.recordedAt))
+          .sort((a, b) => {
+            const tDiff = (Date.parse(b.recordedAt) || 0) - (Date.parse(a.recordedAt) || 0);
+            if (tDiff !== 0) return tDiff;
+            const aDenied = !a.granted || Boolean(a.withdrawnAt);
+            const bDenied = !b.granted || Boolean(b.withdrawnAt);
+            if (aDenied !== bDenied) return aDenied ? -1 : 1;
+            return b.id.localeCompare(a.id);
+          })
       );
     },
-    (err) => console.warn('consentRecords listener error:', err)
+    (err) => {
+      console.warn('consentRecords listener error:', err);
+      onError?.(err);
+    }
   );
 }
 
@@ -1989,4 +2077,72 @@ export async function cancelScheduledBookingApi(
   });
 }
 
+// ---- Separate Product Feedback Collection (NOT official complaints or privacy rights) ----
+export async function createProductFeedbackFs(rec: {
+  id: string;
+  userId: string;
+  userRole: AccountRole;
+  category: ProductFeedbackCategory;
+  rating?: number;
+  subject: string;
+  message: string;
+  pagePath?: string;
+}): Promise<void> {
+  const payload: Record<string, unknown> = {
+    id: rec.id,
+    userId: rec.userId,
+    userRole: rec.userRole,
+    category: rec.category,
+    subject: rec.subject.trim().slice(0, 120),
+    message: rec.message.trim().slice(0, 2000),
+    status: 'NEW',
+    createdAt: serverTimestamp(),
+  };
+  if (typeof rec.rating === 'number' && Number.isFinite(rec.rating) && rec.rating >= 1 && rec.rating <= 5) {
+    payload.rating = Math.round(rec.rating);
+  }
+  if (typeof rec.pagePath === 'string' && rec.pagePath.trim().length > 0) {
+    payload.pagePath = rec.pagePath.trim().slice(0, 120);
+  }
+  try {
+    await setDoc(doc(db, 'productFeedback', rec.id), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `productFeedback/${rec.id}`);
+  }
+}
 
+export function subscribeOwnProductFeedback(
+  uid: string,
+  cb: (items: ProductFeedbackRecord[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const q = query(collection(db, 'productFeedback'), where('userId', '==', uid), limit(50));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: ProductFeedbackRecord[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: String(data.id || d.id),
+            userId: String(data.userId || uid),
+            userRole: (data.userRole as AccountRole) || 'USER',
+            category: (data.category as ProductFeedbackCategory) || 'GENERAL',
+            rating: typeof data.rating === 'number' ? data.rating : undefined,
+            subject: String(data.subject || ''),
+            message: String(data.message || ''),
+            pagePath: typeof data.pagePath === 'string' ? data.pagePath : undefined,
+            status: 'NEW' as const,
+            isDemo: false,
+            createdAt: toIso(data.createdAt),
+          };
+        })
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      cb(items);
+    },
+    (err) => {
+      if (onError) onError(err);
+      else console.warn('productFeedback listener error:', err);
+    }
+  );
+}

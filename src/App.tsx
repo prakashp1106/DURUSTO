@@ -10,6 +10,16 @@ import {
   type AuthMode,
 } from './lib/routing';
 import type { AccountRole } from './types';
+import { PolicyModal } from './components/PolicyModal';
+import { TermsAcceptanceDialog } from './components/TermsAcceptanceDialog';
+import { PrivacyPreferencesBanner } from './components/PrivacyPreferencesBanner';
+import { PrivacyPreferencesModal } from './components/PrivacyPreferencesModal';
+import { GlobalNavDrawer } from './components/GlobalNavDrawer';
+import { HelpCenterModal } from './components/HelpCenterModal';
+import { FeedbackModal } from './components/FeedbackModal';
+import { ContactUsModal } from './components/ContactUsModal';
+import { BrandIntroSplash, shouldShowBrandIntro } from './components/BrandIntroSplash';
+import { DurustoLogo } from './components/DurustoLogo';
 
 // Role-based lazy code splitting so customers do not download admin/pro bundles upfront
 const EntryScreen = lazy(() =>
@@ -29,9 +39,9 @@ const AdminDashboard = lazy(() =>
 );
 
 const WorkspaceLoader: React.FC = () => (
-  <div className="flex min-h-screen flex-col items-center justify-center bg-[var(--bg)] text-[var(--ink)]">
-    <p className="font-display text-lg font-extrabold tracking-tight text-[var(--brand)]">DURUSTO</p>
-    <LoadingSpinner label="Loading workspace..." className="py-3" />
+  <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-[var(--bg)] text-[var(--ink)]">
+    <DurustoLogo variant="horizontal" size="lg" />
+    <LoadingSpinner label="Loading workspace..." className="py-1" />
   </div>
 );
 
@@ -51,6 +61,8 @@ const DurustoAppShell: React.FC = () => {
   );
   const [routeTick, setRouteTick] = useState(0);
   const [shellResetKey, setShellResetKey] = useState(0);
+  const [showBrandIntro, setShowBrandIntro] = useState<boolean>(shouldShowBrandIntro);
+  const handleIntroComplete = useCallback(() => setShowBrandIntro(false), []);
 
   // Trigger deterministic re-alignment on every browser Back/Forward event,
   // even when selectedAuth was already null (fixes H1 desync).
@@ -108,11 +120,18 @@ const DurustoAppShell: React.FC = () => {
   }, [activeRole]);
 
   if (!authReady) {
-    return <WorkspaceLoader />;
+    return showBrandIntro ? (
+      <BrandIntroSplash ready={false} onComplete={handleIntroComplete} />
+    ) : (
+      <WorkspaceLoader />
+    );
   }
 
   return (
     <ErrorBoundary scope="workspace-shell" onReset={handleShellReset}>
+      {showBrandIntro && (
+        <BrandIntroSplash ready={authReady} onComplete={handleIntroComplete} />
+      )}
       <Suspense key={shellResetKey} fallback={<WorkspaceLoader />}>
         {activeRole === 'USER' ? (
           <UserDashboard />
@@ -131,6 +150,14 @@ const DurustoAppShell: React.FC = () => {
           <EntryScreen onSelectRole={handleSelectRole} />
         )}
       </Suspense>
+      <PrivacyPreferencesBanner />
+      <GlobalNavDrawer />
+      <HelpCenterModal />
+      <FeedbackModal />
+      <ContactUsModal />
+      <PrivacyPreferencesModal />
+      <TermsAcceptanceDialog />
+      <PolicyModal />
     </ErrorBoundary>
   );
 };

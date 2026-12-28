@@ -124,6 +124,122 @@ export function evaluateConsentState(records: ConsentRecord[]): ConsentSnapshotE
   });
 }
 
+export type AiConsentStatus = 'GRANTED' | 'MISSING' | 'DENIED' | 'REVOKED' | 'STALE_VERSION';
+
+export type TermsAcceptanceStatus = 'ACCEPTED' | 'REQUIRED' | 'UPDATE_REQUIRED';
+
+function sortConsentRecordsDesc(records: ConsentRecord[]): ConsentRecord[] {
+  return [...records].sort((a, b) => {
+    const rTime = Date.parse(b.recordedAt || '') || 0;
+    const pTime = Date.parse(a.recordedAt || '') || 0;
+    if (rTime !== pTime) return rTime - pTime;
+    // Safe tie-breaker: withdrawal/denial always beats grant on identical timestamp
+    const aDenied = !a.granted || Boolean(a.withdrawnAt);
+    const bDenied = !b.granted || Boolean(b.withdrawnAt);
+    if (aDenied !== bDenied) return aDenied ? -1 : 1;
+    return b.id.localeCompare(a.id);
+  });
+}
+
+/**
+ * Pure, deterministic evaluator for optional AI problem classification consent.
+ * Strictly deny-by-default: missing, denied, revoked, or outdated version ALWAYS blocks.
+ */
+export function evaluateAiConsentStatus(
+  records: ConsentRecord[],
+  requiredNoticeVersion: string = PRIVACY_NOTICE_VERSION
+): { status: AiConsentStatus; latestRecord: ConsentRecord | null } {
+  const aiRecords = sortConsentRecordsDesc(
+    records.filter((r) => r.purposeId === 'AI_PROBLEM_CLASSIFICATION')
+  );
+  if (aiRecords.length === 0) {
+    return { status: 'MISSING', latestRecord: null };
+  }
+  const latest = aiRecords[0];
+  if (latest.noticeVersion !== requiredNoticeVersion) {
+    return { status: 'STALE_VERSION', latestRecord: latest };
+  }
+  if (!latest.granted) {
+    return { status: latest.withdrawnAt ? 'REVOKED' : 'DENIED', latestRecord: latest };
+  }
+  if (latest.withdrawnAt) {
+    return { status: 'REVOKED', latestRecord: latest };
+  }
+  return { status: 'GRANTED', latestRecord: latest };
+}
+
+/**
+ * Pure, deterministic evaluator for mandatory Terms of Service acceptance.
+ * Semantically separate from optional AI or marketing consent.
+ */
+export function evaluateTermsAcceptance(
+  records: ConsentRecord[],
+  requiredTermsVersion: string,
+  legacyTermsAcceptedAt?: string
+): { status: TermsAcceptanceStatus; latestRecord: ConsentRecord | null } {
+  const termsRecords = sortConsentRecordsDesc(
+    records.filter((r) => r.purposeId === 'TERMS_OF_SERVICE' && r.granted && !r.withdrawnAt)
+  );
+  if (termsRecords.length > 0) {
+    const latest = termsRecords[0];
+    if (latest.noticeVersion === requiredTermsVersion) {
+      return { status: 'ACCEPTED', latestRecord: latest };
+    }
+    return { status: 'UPDATE_REQUIRED', latestRecord: latest };
+  }
+  // Existing users who had a prior non-empty legacy acceptance timestamp (from before
+  // versioned TERMS_OF_SERVICE records) are asked to acknowledge the updated version
+  // rather than being falsely treated as newly accepted.
+  if (legacyTermsAcceptedAt && legacyTermsAcceptedAt.trim().length > 0) {
+    return { status: 'UPDATE_REQUIRED', latestRecord: null };
+  }
+  return { status: 'REQUIRED', latestRecord: null };
+}
+
+/**
+ * Produces a deterministic, Firestore-safe (<=128 chars) document ID for a user's
+ * acceptance of a specific Terms version so concurrent clicks/tabs cannot create
+ * duplicate acceptance records in the append-only consentRecords collection.
+ */
+export function buildDeterministicTermsRecordId(userId: string, termsVersion: string): string {
+  const safeUid = userId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'user';
+  const safeVer = termsVersion.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'v1';
+  // Lightweight FNV-1a 32-bit digest avoids colliding truncated long UIDs
+  let hash = 0x811c9dc5;
+  const fullKey = `${userId}:${termsVersion}`;
+  for (let i = 0; i < fullKey.length; i += 1) {
+    hash ^= fullKey.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  const digest = (hash >>> 0).toString(16).padStart(8, '0');
+  return `terms_${safeUid}_${digest}_${safeVer}`.slice(0, 128);
+}
+
+/**
+ * Plain-language labels so customer-facing UI never exposes raw internal identifiers
+ * such as AI_PROBLEM_CLASSIFICATION or CORE_BOOKING_FULFILLMENT.
+ */
+export function formatConsentPurposeLabel(purposeId: ConsentPurposeId): string {
+  switch (purposeId) {
+    case 'TERMS_OF_SERVICE':
+      return 'Terms of Service';
+    case 'CORE_BOOKING_FULFILLMENT':
+      return 'Core Booking & Account Service';
+    case 'PRECISE_LOCATION_POST_CONFIRM':
+      return 'Location & Post-Confirmation Address Sharing';
+    case 'AI_PROBLEM_CLASSIFICATION':
+      return 'Optional Automated Problem Assistance';
+    case 'EVIDENCE_MEDIA_RECORDING':
+      return 'Before & After Service Evidence Metadata';
+    case 'SERVICE_NOTIFICATIONS':
+      return 'Operational & Safety Notifications';
+    case 'MARKETING_COMMUNICATIONS':
+      return 'Optional Product Updates & Offers';
+    default:
+      return purposeId;
+  }
+}
+
 const ACTIVE_BOOKING_STATUSES: ReadonlySet<BookingStatus> = new Set([
   'DRAFT',
   'SUBMITTED',

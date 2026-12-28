@@ -1373,6 +1373,243 @@ async function main() {
       assert.equal(expiredRes.statusCode, 409);
       assert.equal(expiredRes.code, 'IDEMPOTENCY_KEY_EXPIRED');
       console.log('PASS [23] M2 schedulingIdempotency deny-all rules & Emulator atomic replay/concurrency/mismatch/restart/expiry verified');
+
+      // 24. M3.3.1: TERMS_OF_SERVICE append-only consentRecords rules verification
+      const termsDocId = 'terms_user_a_deadbeef_2026-12-v1';
+      await assertSucceeds(
+        setDoc(doc(userA, 'consentRecords', termsDocId), {
+          id: termsDocId,
+          userId: 'user_a',
+          purposeId: 'TERMS_OF_SERVICE',
+          granted: true,
+          noticeVersion: '2026-12-v1',
+          source: 'SIGNUP_NOTICE',
+          recordedAt: serverTimestamp(),
+        }),
+        'verified owner TERMS_OF_SERVICE consent create'
+      );
+      await assertSucceeds(
+        getDoc(doc(userA, 'consentRecords', termsDocId)),
+        'owner reads own TERMS_OF_SERVICE acceptance'
+      );
+      await assertFails(
+        getDoc(doc(userB, 'consentRecords', termsDocId)),
+        'other user cannot read TERMS_OF_SERVICE record'
+      );
+      await assertFails(
+        updateDoc(doc(userA, 'consentRecords', termsDocId), { granted: false }),
+        'TERMS_OF_SERVICE record is append-only (no update)'
+      );
+      await assertFails(
+        deleteDoc(doc(userA, 'consentRecords', termsDocId)),
+        'TERMS_OF_SERVICE record is append-only (no delete)'
+      );
+      await assertFails(
+        setDoc(doc(userB, 'consentRecords', 'terms_spoof_other'), {
+          id: 'terms_spoof_other',
+          userId: 'user_a',
+          purposeId: 'TERMS_OF_SERVICE',
+          granted: true,
+          noticeVersion: '2026-12-v1',
+          source: 'SIGNUP_NOTICE',
+          recordedAt: serverTimestamp(),
+        }),
+        'cross-user TERMS_OF_SERVICE spoofing denied'
+      );
+      await assertFails(
+        setDoc(doc(unverifiedUser, 'consentRecords', 'terms_unverified'), {
+          id: 'terms_unverified',
+          userId: 'user_unverified',
+          purposeId: 'TERMS_OF_SERVICE',
+          granted: true,
+          noticeVersion: '2026-12-v1',
+          source: 'SIGNUP_NOTICE',
+          recordedAt: serverTimestamp(),
+        }),
+        'unverified email TERMS_OF_SERVICE create denied'
+      );
+      await assertFails(
+        setDoc(doc(userA, 'consentRecords', 'terms_invalid_purpose'), {
+          id: 'terms_invalid_purpose',
+          userId: 'user_a',
+          purposeId: 'SILENT_AUTO_CONSENT',
+          granted: true,
+          noticeVersion: '2026-12-v1',
+          source: 'SIGNUP_NOTICE',
+          recordedAt: serverTimestamp(),
+        }),
+        'invalid consent purposeId denied'
+      );
+      console.log('PASS [24] M3.3.1 TERMS_OF_SERVICE append-only consentRecords rules verified');
+
+      // 25. M3.3.2: Separate append-only productFeedback collection rules verification
+      const feedbackId = 'fbk_test_owner_1';
+      await assertSucceeds(
+        setDoc(doc(userA, 'productFeedback', feedbackId), {
+          id: feedbackId,
+          userId: 'user_a',
+          userRole: 'USER',
+          category: 'BUG_OR_UI',
+          rating: 4,
+          subject: 'Slot picker wording clarity',
+          message: 'Consider adding a short tooltip explaining one-hour slot locks.',
+          pagePath: '/user',
+          status: 'NEW',
+          createdAt: serverTimestamp(),
+        }),
+        'verified owner productFeedback create'
+      );
+      await assertSucceeds(
+        getDoc(doc(userA, 'productFeedback', feedbackId)),
+        'owner reads own productFeedback'
+      );
+      await assertSucceeds(
+        getDoc(doc(admin, 'productFeedback', feedbackId)),
+        'admin reads productFeedback'
+      );
+      await assertFails(
+        getDoc(doc(userB, 'productFeedback', feedbackId)),
+        'other user cannot read productFeedback'
+      );
+      await assertFails(
+        updateDoc(doc(userA, 'productFeedback', feedbackId), { subject: 'Edited' }),
+        'productFeedback is append-only (no update)'
+      );
+      await assertFails(
+        deleteDoc(doc(admin, 'productFeedback', feedbackId)),
+        'productFeedback is append-only (no delete)'
+      );
+      await assertFails(
+        setDoc(doc(unverifiedUser, 'productFeedback', 'fbk_unverified'), {
+          id: 'fbk_unverified',
+          userId: 'user_unverified',
+          userRole: 'USER',
+          category: 'GENERAL',
+          subject: 'Unverified feedback',
+          message: 'Should be rejected for unverified email.',
+          status: 'NEW',
+          createdAt: serverTimestamp(),
+        }),
+        'unverified email productFeedback create denied'
+      );
+      await assertFails(
+        setDoc(doc(userB, 'productFeedback', 'fbk_spoof_user'), {
+          id: 'fbk_spoof_user',
+          userId: 'user_a',
+          userRole: 'USER',
+          category: 'GENERAL',
+          subject: 'Spoof owner',
+          message: 'Cross-user feedback spoof attempt.',
+          status: 'NEW',
+          createdAt: serverTimestamp(),
+        }),
+        'cross-user productFeedback create denied'
+      );
+      await assertFails(
+        setDoc(doc(userA, 'productFeedback', 'fbk_spoof_admin'), {
+          id: 'fbk_spoof_admin',
+          userId: 'user_a',
+          userRole: 'ADMIN',
+          category: 'GENERAL',
+          subject: 'Role spoof',
+          message: 'Standard user cannot claim ADMIN role.',
+          status: 'NEW',
+          createdAt: serverTimestamp(),
+        }),
+        'non-admin claiming ADMIN userRole denied'
+      );
+      await assertFails(
+        setDoc(doc(userA, 'productFeedback', 'fbk_bad_rating'), {
+          id: 'fbk_bad_rating',
+          userId: 'user_a',
+          userRole: 'USER',
+          category: 'GENERAL',
+          rating: 9,
+          subject: 'Out of range rating',
+          message: 'Rating must stay between 1 and 5.',
+          status: 'NEW',
+          createdAt: serverTimestamp(),
+        }),
+        'invalid productFeedback rating denied'
+      );
+      await assertFails(
+        setDoc(doc(userA, 'productFeedback', 'fbk_bad_cat'), {
+          id: 'fbk_bad_cat',
+          userId: 'user_a',
+          userRole: 'USER',
+          category: 'UNKNOWN_CATEGORY',
+          subject: 'Bad category',
+          message: 'Category must belong to allowed enum.',
+          status: 'NEW',
+          createdAt: serverTimestamp(),
+        }),
+        'invalid productFeedback category denied'
+      );
+      await assertFails(
+        setDoc(doc(userA, 'productFeedback', 'fbk_bad_status'), {
+          id: 'fbk_bad_status',
+          userId: 'user_a',
+          userRole: 'USER',
+          category: 'GENERAL',
+          subject: 'Bad status',
+          message: 'Initial status must strictly be NEW.',
+          status: 'RESOLVED',
+          createdAt: serverTimestamp(),
+        }),
+        'non-NEW initial productFeedback status denied'
+      );
+      console.log('PASS [25] M3.3.2 append-only productFeedback rules verified');
+
+      // [26] Owner-isolated savedProfessionalIds inside users/{uid}/private/info (max 50)
+      await assertSucceeds(
+        setDoc(
+          doc(userA, 'users', 'user_a', 'private', 'info'),
+          {
+            uid: 'user_a',
+            email: 'user_a@example.com',
+            savedProfessionalIds: ['pro_1', 'pro_2'],
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ),
+        'owner writes savedProfessionalIds'
+      );
+      await assertSucceeds(
+        getDoc(doc(userA, 'users', 'user_a', 'private', 'info')),
+        'owner reads savedProfessionalIds'
+      );
+      await assertFails(
+        getDoc(doc(userB, 'users', 'user_a', 'private', 'info')),
+        'other user cannot read savedProfessionalIds'
+      );
+      await assertFails(
+        setDoc(
+          doc(userB, 'users', 'user_a', 'private', 'info'),
+          {
+            uid: 'user_a',
+            email: 'user_a@example.com',
+            savedProfessionalIds: ['pro_evil'],
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ),
+        'other user cannot overwrite savedProfessionalIds'
+      );
+      const tooManySavedPros = Array.from({ length: 51 }, (_, i) => `pro_${i}`);
+      await assertFails(
+        setDoc(
+          doc(userA, 'users', 'user_a', 'private', 'info'),
+          {
+            uid: 'user_a',
+            email: 'user_a@example.com',
+            savedProfessionalIds: tooManySavedPros,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ),
+        'savedProfessionalIds list over 50 denied'
+      );
+      console.log('PASS [26] owner-isolated savedProfessionalIds list and 50-item cap verified');
     } finally {
       setTestSchedulingStore(null);
       await adminDb.terminate();

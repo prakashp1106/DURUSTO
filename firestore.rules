@@ -165,12 +165,13 @@ service cloud.firestore {
 
     function isValidUserPrivateInfo(data, uid) {
       return data.keys().hasAll(['uid', 'email', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'mobile', 'preferredLocality', 'savedAddresses', 'termsAcceptedAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'mobile', 'preferredLocality', 'savedAddresses', 'savedProfessionalIds', 'termsAcceptedAt', 'updatedAt'])
         && data.uid == uid
         && data.email is string && data.email.size() >= 0 && data.email.size() <= 200
         && (!('mobile' in data) || (data.mobile is string && data.mobile.size() <= 24))
         && (!('preferredLocality' in data) || (data.preferredLocality is string && data.preferredLocality.size() <= 160))
-        && (!('savedAddresses' in data) || (data.savedAddresses is list && data.savedAddresses.size() <= 10));
+        && (!('savedAddresses' in data) || (data.savedAddresses is list && data.savedAddresses.size() <= 10))
+        && (!('savedProfessionalIds' in data) || (data.savedProfessionalIds is list && data.savedProfessionalIds.size() <= 50));
     }
 
     function isValidProfessionalProfile(data, uid) {
@@ -591,6 +592,7 @@ service cloud.firestore {
         && data.id == recordId
         && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
         && data.purposeId in [
+          'TERMS_OF_SERVICE',
           'CORE_BOOKING_FULFILLMENT',
           'PRECISE_LOCATION_POST_CONFIRM',
           'AI_PROBLEM_CLASSIFICATION',
@@ -663,6 +665,23 @@ service cloud.firestore {
         && data.heldForLegalException is number && data.heldForLegalException >= 0
         && data.summary is string && data.summary.size() <= 500
         && data.executedBy == request.auth.uid;
+    }
+
+    function isValidProductFeedback(data, feedbackId) {
+      return data.keys().hasAll(['id', 'userId', 'userRole', 'category', 'subject', 'message', 'status', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'userId', 'userRole', 'category', 'rating',
+          'subject', 'message', 'pagePath', 'status', 'createdAt'
+        ])
+        && data.id == feedbackId
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.userRole in ['USER', 'SERVICE_PROFESSIONAL', 'ADMIN']
+        && data.category in ['BUG_OR_UI', 'FEATURE_IDEA', 'ACCESSIBILITY', 'HELP_OR_POLICY', 'GENERAL']
+        && (!('rating' in data) || (data.rating is number && data.rating >= 1 && data.rating <= 5))
+        && data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 120
+        && data.message is string && data.message.size() >= 5 && data.message.size() <= 2000
+        && (!('pagePath' in data) || (data.pagePath is string && data.pagePath.size() <= 120))
+        && data.status == 'NEW';
     }
 
     // Null-safe complaint participant check supporting both client-created complaints
@@ -1258,6 +1277,18 @@ service cloud.firestore {
     // Strictly server-only transactional scheduling idempotency receipts (Admin SDK only)
     match /schedulingIdempotency/{receiptId} {
       allow read, write: if false;
+    }
+
+    // Separate append-only Product Feedback collection (NOT official complaints or privacy rights requests)
+    match /productFeedback/{feedbackId} {
+      allow get: if isValidId(feedbackId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(feedbackId) && isEmailVerified()
+        && isValidProductFeedback(incoming(), feedbackId)
+        && incoming().userId == request.auth.uid
+        && (incoming().userRole != 'ADMIN' || isAdmin())
+        && isServerTimestamp(incoming().createdAt);
+      allow update, delete: if false;
     }
   }
 }

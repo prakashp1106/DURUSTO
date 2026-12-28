@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="DURUSTO Emblem">
+  <title>DURUSTO Emblem</title>
+  <rect width="64" height="64" rx="16" fill="#0F5C5A"/>
+  <!-- Left supportive hand rising into restorative arch -->
+  <path d="M16 40C16 28.5 23.2 19 32 16.2C27.2 21 24.4 27.6 24.4 34.4C24.4 40.4 27.6 44.5 32 46.8C22.9 46.4 16 44.3 16 40Z" fill="#EAF3F2"/>
+  <!-- Right supportive hand cradling opposing curve -->
+  <path d="M48 40C48 28.5 40.8 19 32 16.2C36.8 21 39.6 27.6 39.6 34.4C39.6 40.4 36.4 44.5 32 46.8C41.1 46.4 48 44.3 48 40Z" fill="#7ADBD1"/>
+  <!-- Inner keystone diamond representing trust and verified connection -->
+  <path d="M32 25.5L36.5 32L32 38.5L27.5 32Z" fill="#F5B82E"/>
+</svg>

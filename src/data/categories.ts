@@ -13,24 +13,24 @@ export interface ServiceCategory {
 
 export const PHASE_META: Record<1 | 2 | 3 | 4, { title: string; subtitle: string; rollout: string }> = {
   1: {
-    title: 'Phase 1 — Essential Home Repair & Appliances',
+    title: 'Essential Home Repair & Appliances',
     subtitle: 'Core everyday repair and urgent home maintenance.',
-    rollout: 'Pilot focus: Plumbing & Electrical active with sample eligible pros',
+    rollout: 'Plumbing & Electrical currently open for sample booking',
   },
   2: {
-    title: 'Phase 2 — Home Improvement & Maintenance',
+    title: 'Home Improvement & Maintenance',
     subtitle: 'Structural upkeep, carpentry, painting, cleaning, and civil works.',
-    rollout: 'Limited availability based on local eligible professionals',
+    rollout: 'Availability depends on verified local professionals',
   },
   3: {
-    title: 'Phase 3 — Technical, Installation & Specialized',
+    title: 'Technical, Installation & Specialized',
     subtitle: 'Security hardware, electronics, networking, and precise fittings.',
-    rollout: 'Rolling out per certified specialist onboarding',
+    rollout: 'Rolling out as certified specialists join your area',
   },
   4: {
-    title: 'Phase 4 — Extended Everyday & Commercial',
+    title: 'Everyday & Commercial Services',
     subtitle: 'Vehicle assistance, laundry, landscaping, shifting, and commercial upkeep.',
-    rollout: 'Catalog architecture ready; locality onboarding pending',
+    rollout: 'Expanding neighbourhood by neighbourhood',
   },
 };
 

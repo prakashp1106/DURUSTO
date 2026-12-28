@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 184 44" width="184" height="44" role="img" aria-label="DURUSTO">
+  <title>DURUSTO Mobile Header Logo</title>
+  <rect x="2" y="4" width="36" height="36" rx="10" fill="#0F5C5A"/>
+  <path d="M10.2 26.8C10.2 20.1 14.3 14.6 20 12.8C17.1 15.6 15.5 19.5 15.5 23.5C15.5 27 17.4 29.4 20 30.8C14.6 30.5 10.2 29.3 10.2 26.8Z" fill="#EAF3F2"/>
+  <path d="M29.8 26.8C29.8 20.1 25.7 14.6 20 12.8C22.9 15.6 24.5 19.5 24.5 23.5C24.5 27 22.6 29.4 20 30.8C25.4 30.5 29.8 29.3 29.8 26.8Z" fill="#7ADBD1"/>
+  <path d="M20 18.4L22.6 22.2L20 26L17.4 22.2Z" fill="#F5B82E"/>
+  <text x="48" y="29.5" fill="#0D2A2B" font-family="Plus Jakarta Sans, DM Sans, system-ui, sans-serif" font-size="21" font-weight="800" letter-spacing="1.6">DURUSTO</text>
+</svg>

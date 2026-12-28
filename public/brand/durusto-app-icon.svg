@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="DURUSTO App Icon">
+  <title>DURUSTO App Icon</title>
+  <rect width="64" height="64" rx="14" fill="#0B4947"/>
+  <path d="M15 41.5C15 28.8 22.8 18.2 32 15C26.9 20.3 23.9 27.5 23.9 35C23.9 41.6 27.3 45.9 32 48.4C22.2 47.9 15 45.8 15 41.5Z" fill="#FFFFFF"/>
+  <path d="M49 41.5C49 28.8 41.2 18.2 32 15C37.1 20.3 40.1 27.5 40.1 35C40.1 41.6 36.7 45.9 32 48.4C41.8 47.9 49 45.8 49 41.5Z" fill="#7ADBD1"/>
+  <path d="M32 24.8L37 32L32 39.2L27 32Z" fill="#F5B82E"/>
+</svg>

@@ -715,7 +715,7 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
           <div>
             <p className="font-mono-data text-xs text-[var(--muted)]">
               {request.repairId} · {getCategoryName(request.categoryId, lang)} · {request.subcategory}
-              {request.isDemo ? ' · Sandbox Demo' : ''}
+              {request.isDemo ? ' · Sample Demo' : ''}
             </p>
             <h2 className="font-display mt-1 text-xl font-bold text-[var(--ink)]">{getStatusLabel(request.status)}</h2>
             <p className="mt-1 text-sm text-[var(--muted)]">{request.problemText}</p>
@@ -1540,8 +1540,8 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
                   <div className="rounded-xl border border-[var(--brand)]/30 bg-[var(--surface-subtle)] p-3.5 text-xs space-y-1.5">
                     <p className="font-semibold text-[var(--ink)]">
                       {viewerRole === 'USER'
-                        ? `Your 6-digit Start Code (Sandbox Demo): ${request.startOtp || '------'}`
-                        : `Start Code hint (Sandbox Demo): ${(request.startOtp || '00').slice(0, 2)} ••••`}
+                        ? `Your 6-digit Start Code (Sample Demo): ${request.startOtp || '------'}`
+                        : `Start Code hint (Sample Demo): ${(request.startOtp || '00').slice(0, 2)} ••••`}
                     </p>
                     <p className="text-[var(--muted)]">
                       {viewerRole === 'USER'
@@ -1823,7 +1823,7 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
                   <p className="text-sm text-[var(--muted)]">
                     Completion Code acknowledges handover only—it does not automatically mark the repair resolved.{' '}
                     {viewerRole === 'USER' && request.completionOtp ? (
-                      <strong className="font-mono-data text-[var(--ink)]">Your Sandbox Code: {request.completionOtp}</strong>
+                      <strong className="font-mono-data text-[var(--ink)]">Your Sample Demo Code: {request.completionOtp}</strong>
                     ) : request.completionOtp ? (
                       <strong className="font-mono-data text-[var(--ink)]">Hint: {request.completionOtp.slice(0, 2)} ••••</strong>
                     ) : null}
