@@ -303,7 +303,7 @@ function testNestedDialogStackAndFocusTrap(): void {
 
   // Dialog source contract checks
   const dialogSrc = readSource('src/components/ui/Dialog.tsx');
-  assert.ok(dialogSrc.includes('globalDialogStack.isTop(dialogId)'), 'Dialog must gate Escape/Tab on top-of-stack');
+  assert.ok(dialogSrc.includes('isTopOverlay(dialogId)'), 'Dialog must gate Escape/Tab on top-of-stack');
   assert.ok(dialogSrc.includes('event.stopImmediatePropagation()'), 'Dialog Escape must stop sibling document listeners');
   assert.ok(dialogSrc.includes('getClientRects().length === 0'), 'Dialog visibility must support fixed-position controls');
   assert.equal(dialogSrc.includes('offsetParent'), false, 'Dialog must not rely on broken offsetParent visibility check');
@@ -674,7 +674,7 @@ function testBatch1PrivacyPrefsAndGlobalHelpContracts(): void {
   // 4. GlobalNavDrawer accessibility & Help/Feedback separation
   const drawerSrc = readSource('src/components/GlobalNavDrawer.tsx');
   assert.ok(drawerSrc.includes('role="dialog"') && drawerSrc.includes('aria-modal="true"'));
-  assert.ok(drawerSrc.includes("event.key === 'Escape'") && drawerSrc.includes('previousFocusRef.current?.isConnected'));
+  assert.ok(drawerSrc.includes("event.key === 'Escape'") && drawerSrc.includes('prev?.isConnected'));
   assert.ok(drawerSrc.includes('Help Centre &amp; FAQs') && drawerSrc.includes('Send Feedback') && drawerSrc.includes('Privacy Preferences'));
 
   const feedbackSrc = readSource('src/components/FeedbackModal.tsx');
@@ -1072,7 +1072,7 @@ function testP0SplashAndContactSupportContracts(): void {
     'BrandIntroSplash must immediately disable pointer events when exiting begins'
   );
   assert.ok(
-    splashSrc.includes('[minHoldDone, prefersReducedMotion, ready]'),
+    splashSrc.includes('[minHoldDone, prefersReducedMotion, ready, unlockRoot]'),
     'Auto-exit useEffect must NOT depend on exiting state (prevents clearing exitTimerRef)'
   );
   assert.ok(
@@ -1154,6 +1154,111 @@ function testP0SplashAndContactSupportContracts(): void {
   console.log('PASS [UI-10] P0 BrandIntroSplash recovery invariants & complete Contact Us / honest support system');
 }
 
+function testCi117SplashAndGlobalOverlayContracts(): void {
+  // 1. CI Run #117 Firestore test suite fixes & workflow description sync
+  const rulesTestSrc = readSource('firestore.rules.test.ts');
+  const firestoreImportMatch = rulesTestSrc.match(/import\s+\{([\s\S]*?)\}\s+from\s+'firebase\/firestore';/);
+  assert.ok(firestoreImportMatch, 'firestore.rules.test.ts must import from firebase/firestore');
+  assert.ok(
+    /\bdeleteDoc\b/.test(firestoreImportMatch[1]),
+    'firestore.rules.test.ts must import deleteDoc from firebase/firestore (CI Run #117 fix)'
+  );
+  assert.ok(
+    rulesTestSrc.includes("const unverifiedUser = testEnv.authenticatedContext('user_unverified'"),
+    'firestore.rules.test.ts must declare unverifiedUser context used in tests [24] and [25]'
+  );
+  const ciSrc = readSource('.github/workflows/firestore-rules-ci.yml');
+  assert.ok(ciSrc.includes('PASS [1]-[26]'), 'CI workflow step description must match tests [1]-[26]');
+  assert.equal(ciSrc.includes('PASS [1]-[23]'), false, 'CI workflow must not retain stale [1]-[23] description');
+
+  // 2. Single-mount BrandIntroSplash lifecycle (prevents double appearance on authReady flip)
+  const appSrc = readSource('src/App.tsx');
+  assert.equal(
+    (appSrc.match(/<BrandIntroSplash\b/g) || []).length,
+    1,
+    'App.tsx must mount <BrandIntroSplash /> in exactly ONE stable tree position'
+  );
+  assert.ok(
+    appSrc.includes("bg-[#051617]"),
+    'App.tsx must render an opaque matching backdrop while authReady is pending under the splash'
+  );
+  const splashSrc = readSource('src/components/BrandIntroSplash.tsx');
+  assert.ok(splashSrc.includes('createPortal('), 'BrandIntroSplash must portal into document.body');
+  assert.ok(splashSrc.includes('BRAND_INTRO_MIN_VISIBLE_MS = 2100'), 'Splash minimum visible duration must be >= 2000ms');
+  assert.ok(splashSrc.includes('brandIntroCompletedInMemory'), 'Splash must retain in-memory single-run guard');
+  assert.ok(splashSrc.includes("rootEl.setAttribute('inert', '')"), 'Splash must isolate background #root while active');
+  assert.ok(splashSrc.includes('unlockRoot()'), 'Splash must unlock #root immediately on exit, Skip, and unmount');
+
+  // 3. Global overlay architecture: portal, shared stack, inert, scrollY restoration, safe-area & 100dvh
+  const indexHtml = readSource('index.html');
+  assert.ok(indexHtml.includes('viewport-fit=cover'), 'index.html viewport must include viewport-fit=cover');
+
+  const dialogSrc = readSource('src/components/ui/Dialog.tsx');
+  assert.ok(dialogSrc.includes('createPortal('), 'Dialog must portal into document.body');
+  assert.ok(dialogSrc.includes("rootEl.setAttribute('inert', '')"), 'Overlay lock must set inert on #root');
+  assert.ok(dialogSrc.includes('window.scrollTo'), 'Overlay unlock must restore exact saved scrollY');
+  assert.ok(dialogSrc.includes('visualViewport'), 'Overlay lock must adapt to mobile visualViewport resize');
+  assert.ok(dialogSrc.includes('durusto-overlay-scroll'), 'Dialog body must use overscroll-contained scrolling');
+  assert.ok(dialogSrc.includes("'fullscreen-mobile'"), 'Dialog must support fullscreen-mobile presentation variant');
+  assert.ok(dialogSrc.includes('getOverlayZIndex'), 'Dialog must compute dynamic stacked z-index');
+
+  const drawerSrc = readSource('src/components/GlobalNavDrawer.tsx');
+  assert.ok(drawerSrc.includes('createPortal('), 'GlobalNavDrawer must portal into document.body');
+  assert.ok(drawerSrc.includes('acquireOverlayLock(') && drawerSrc.includes('releaseOverlayLock('), 'GlobalNavDrawer must share global overlay stack lock');
+  assert.equal(drawerSrc.includes('savedOverflowRef'), false, 'GlobalNavDrawer must not manage an isolated body.style.overflow lock');
+  assert.ok(drawerSrc.includes('100dvh'), 'GlobalNavDrawer must use dynamic viewport height');
+
+  // 4. Key mobile overlays opt into fullscreen-mobile presentation & bottom banner clears mobile nav
+  for (const modalFile of [
+    'src/components/ContactUsModal.tsx',
+    'src/components/HelpCenterModal.tsx',
+    'src/components/PolicyModal.tsx',
+    'src/components/FeedbackModal.tsx',
+    'src/components/PrivacyPreferencesModal.tsx',
+    'src/components/TermsAcceptanceDialog.tsx',
+    'src/components/FindProfessionalsPanel.tsx',
+    'src/components/UserDashboard.tsx',
+  ]) {
+    assert.ok(
+      readSource(modalFile).includes('variant="fullscreen-mobile"'),
+      `${modalFile} must use fullscreen-mobile variant for clean mobile presentation`
+    );
+  }
+  const bannerSrc = readSource('src/components/PrivacyPreferencesBanner.tsx');
+  assert.ok(
+    bannerSrc.includes('hasMobileBottomNav'),
+    'PrivacyPreferencesBanner must clear the mobile bottom navigation bar on dashboard routes'
+  );
+
+  // 5. Out-of-order stack isolation functional test via exported controller
+  const stack = createDialogStackController();
+  let ov = '';
+  const a = Symbol('drawer');
+  const b = Symbol('modal');
+  const c = Symbol('nested-policy');
+  stack.open(a, () => ov, (v) => { ov = v; });
+  stack.open(b, () => ov, (v) => { ov = v; });
+  stack.open(c, () => ov, (v) => { ov = v; });
+  assert.equal(ov, 'hidden');
+  assert.equal(stack.indexOf(a), 0);
+  assert.equal(stack.indexOf(b), 1);
+  assert.equal(stack.indexOf(c), 2);
+  assert.equal(stack.isTop(c), true);
+  // Closing middle overlay must keep scroll locked and top unchanged
+  stack.close(b, (v) => { ov = v; });
+  assert.equal(ov, 'hidden');
+  assert.equal(stack.isTop(c), true);
+  assert.equal(stack.size(), 2);
+  stack.close(c, (v) => { ov = v; });
+  assert.equal(ov, 'hidden');
+  assert.equal(stack.isTop(a), true);
+  stack.close(a, (v) => { ov = v; });
+  assert.equal(ov, '');
+  assert.equal(stack.size(), 0);
+
+  console.log('PASS [UI-11] CI Run #117 fixes, single-mount 2.1s BrandIntroSplash & unified global overlay portal/inert/scroll architecture');
+}
+
 testRoutingAndAuthRedirects();
 testNestedDialogStackAndFocusTrap();
 testToastDedupeAndAccessibilityContracts();
@@ -1164,4 +1269,5 @@ testBatch1PrivacyPrefsAndGlobalHelpContracts();
 testProductExperienceCorrectionContracts();
 testMasterBrandAndLaunchReadinessContracts();
 testP0SplashAndContactSupportContracts();
-console.log('ALL M3.1, M3.2, M3.3.1, M3.3.2, PRODUCT EXPERIENCE, MASTER BRAND & P0 SUPPORT CHECKS PASSED.');
+testCi117SplashAndGlobalOverlayContracts();
+console.log('ALL M3.1, M3.2, M3.3.1, M3.3.2, PRODUCT EXPERIENCE, MASTER BRAND, P0 SUPPORT & MASTER RECOVERY CHECKS PASSED.');

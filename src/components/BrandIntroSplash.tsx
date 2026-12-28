@@ -1,8 +1,19 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, useReducedMotion } from 'framer-motion';
 import { DURUSTO_BRAND_NAME, DURUSTO_TAGLINE } from './DurustoLogo';
 
 export const BRAND_INTRO_SESSION_KEY = 'durusto_brand_intro_seen_v1';
+export const BRAND_INTRO_MIN_VISIBLE_MS = 2100;
+export const BRAND_INTRO_REDUCED_MIN_VISIBLE_MS = 650;
+export const BRAND_INTRO_EXIT_MS = 380;
+export const BRAND_INTRO_SAFETY_TIMEOUT_MS = 6500;
+
+/**
+ * In-memory module guard ensuring the splash never replays twice in one document
+ * lifetime even under React Strict Mode, auth refreshes, or restricted sessionStorage.
+ */
+let brandIntroCompletedInMemory = false;
 
 interface BrandIntroSplashProps {
   /** True once genuine app initialization (auth + route readiness) finishes. */
@@ -11,15 +22,16 @@ interface BrandIntroSplashProps {
 }
 
 export function shouldShowBrandIntro(): boolean {
-  if (typeof window === 'undefined') return false;
+  if (typeof window === 'undefined' || brandIntroCompletedInMemory) return false;
   try {
     return window.sessionStorage.getItem(BRAND_INTRO_SESSION_KEY) !== '1';
   } catch {
-    return false;
+    return !brandIntroCompletedInMemory;
   }
 }
 
 export function markBrandIntroSeen(): void {
+  brandIntroCompletedInMemory = true;
   if (typeof window === 'undefined') return;
   try {
     window.sessionStorage.setItem(BRAND_INTRO_SESSION_KEY, '1');
@@ -31,16 +43,14 @@ export function markBrandIntroSeen(): void {
 /**
  * Art-directed, cinematic first-visit brand introduction for DURUSTO.
  *
- * P0 Interaction Guarantees:
- * - Auto-dismiss timers are stored in refs and NEVER include `exiting` in effect
- *   dependencies (fixes the React re-render cleanup bug that previously left an
- *   invisible `opacity: 0; pointer-events: auto` layer stuck at `z-[120]`).
- * - The instant dismissal begins (`exiting === true`), `pointerEvents: 'none'`
- *   is applied immediately so zero frames can ever intercept clicks or touches.
- * - Clicking/tapping `Skip` (or pressing Enter/Space on it) clears all timers,
- *   marks the session seen, and calls `onComplete()` synchronously with zero delay.
- * - Plays once per browser session, ties to genuine app readiness (`ready`),
- *   respects `prefers-reduced-motion`, and exposes a hard safety timeout.
+ * Lifecycle & Interaction Guarantees:
+ * - Mounted in ONE stable tree position in App.tsx and portaled to `document.body`,
+ *   preventing unmount/remount double appearances when `authReady` resolves.
+ * - Remains genuinely visible for at least 2,100 ms (650 ms reduced-motion) so the
+ *   emblem, wordmark, and tagline are read comfortably before smoothly fading out.
+ * - Never restarts on auth updates, re-renders, or route navigation.
+ * - Coordinates `#root` inert state strictly while visible and immediately unlocks
+ *   on exit, Skip, Escape, or unmount — zero stuck invisible overlays.
  */
 export const BrandIntroSplash: React.FC<BrandIntroSplashProps> = ({
   ready,
@@ -53,14 +63,31 @@ export const BrandIntroSplash: React.FC<BrandIntroSplashProps> = ({
   const completedRef = useRef(false);
   const exitingRef = useRef(false);
   const onCompleteRef = useRef(onComplete);
+  const holdTimerRef = useRef<number | null>(null);
   const exitTimerRef = useRef<number | null>(null);
   const watchdogTimerRef = useRef<number | null>(null);
+  const rootWasInertRef = useRef(false);
+  const mountedAtRef = useRef<number>(
+    typeof performance !== 'undefined' ? performance.now() : Date.now()
+  );
 
   useEffect(() => {
     onCompleteRef.current = onComplete;
   }, [onComplete]);
 
+  const unlockRoot = useCallback(() => {
+    if (typeof document === 'undefined') return;
+    const rootEl = document.getElementById('root');
+    if (rootEl && !rootWasInertRef.current) {
+      rootEl.removeAttribute('inert');
+    }
+  }, []);
+
   const clearTimers = useCallback(() => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
     if (exitTimerRef.current !== null) {
       window.clearTimeout(exitTimerRef.current);
       exitTimerRef.current = null;
@@ -77,45 +104,74 @@ export const BrandIntroSplash: React.FC<BrandIntroSplashProps> = ({
     exitingRef.current = true;
     clearTimers();
     markBrandIntroSeen();
+    unlockRoot();
     setExiting(true);
     onCompleteRef.current();
-  }, [clearTimers]);
+  }, [clearTimers, unlockRoot]);
 
-  // Brief choreographed hold aligned with genuine initialization.
+  // Isolate background #root while the splash is actively covering the screen.
   useEffect(() => {
-    const holdMs = prefersReducedMotion ? 450 : 1450;
-    const timer = window.setTimeout(() => setMinHoldDone(true), holdMs);
-    return () => window.clearTimeout(timer);
+    if (typeof document === 'undefined') return;
+    const rootEl = document.getElementById('root');
+    rootWasInertRef.current = Boolean(rootEl?.hasAttribute('inert'));
+    if (rootEl && !exitingRef.current) {
+      rootEl.setAttribute('inert', '');
+    }
+    return () => {
+      unlockRoot();
+    };
+  }, [unlockRoot]);
+
+  // Measure actual elapsed display time from initial mount (never restarts on auth changes).
+  useEffect(() => {
+    const targetMs = prefersReducedMotion
+      ? BRAND_INTRO_REDUCED_MIN_VISIBLE_MS
+      : BRAND_INTRO_MIN_VISIBLE_MS;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const remainingMs = Math.max(0, targetMs - (now - mountedAtRef.current));
+
+    holdTimerRef.current = window.setTimeout(() => {
+      holdTimerRef.current = null;
+      setMinHoldDone(true);
+    }, remainingMs);
+
+    return () => {
+      if (holdTimerRef.current !== null) {
+        window.clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
+      }
+    };
   }, [prefersReducedMotion]);
 
-  // Auto-exit once BOTH app readiness and brief brand reveal hold complete.
+  // Begin smooth exit once BOTH genuine app readiness and minimum display time finish.
   // Deliberately excludes `exiting` from deps so setExiting(true) cannot cancel exitTimerRef.
   useEffect(() => {
     if (!ready || !minHoldDone || exitingRef.current || completedRef.current) return;
     exitingRef.current = true;
     markBrandIntroSeen();
+    unlockRoot();
     setExiting(true);
-    const exitMs = prefersReducedMotion ? 40 : 320;
+    const exitMs = prefersReducedMotion ? 50 : BRAND_INTRO_EXIT_MS;
     exitTimerRef.current = window.setTimeout(() => {
+      exitTimerRef.current = null;
       if (!completedRef.current) {
         completedRef.current = true;
         onCompleteRef.current();
       }
     }, exitMs);
-  }, [minHoldDone, prefersReducedMotion, ready]);
+  }, [minHoldDone, prefersReducedMotion, ready, unlockRoot]);
 
-  // Hard safety watchdog: even if initialization stalls unexpectedly, guarantee
-  // the splash can never permanently trap the user.
+  // Hard safety watchdog so stalled networking or auth can never trap the user.
   useEffect(() => {
     watchdogTimerRef.current = window.setTimeout(() => {
       finishImmediately();
-    }, 6500);
+    }, BRAND_INTRO_SAFETY_TIMEOUT_MS);
     return () => {
       clearTimers();
     };
   }, [clearTimers, finishImmediately]);
 
-  // Support Escape key as an accessible fast-dismiss shortcut.
+  // Accessible Escape key shortcut for immediate dismissal.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -127,9 +183,11 @@ export const BrandIntroSplash: React.FC<BrandIntroSplashProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [finishImmediately]);
 
+  if (typeof document === 'undefined') return null;
+
   const ease = [0.16, 1, 0.3, 1] as const;
 
-  return (
+  return createPortal(
     <motion.div
       data-testid="durusto-brand-intro"
       data-exiting={exiting ? 'true' : 'false'}
@@ -138,39 +196,39 @@ export const BrandIntroSplash: React.FC<BrandIntroSplashProps> = ({
       aria-label={`${DURUSTO_BRAND_NAME} — ${DURUSTO_TAGLINE}`}
       initial={{ opacity: 1 }}
       animate={{ opacity: exiting ? 0 : 1 }}
-      transition={{ duration: prefersReducedMotion ? 0.01 : 0.3, ease }}
+      transition={{ duration: prefersReducedMotion ? 0.04 : BRAND_INTRO_EXIT_MS / 1000, ease }}
       style={{ pointerEvents: exiting ? 'none' : 'auto' }}
-      className="fixed inset-0 z-[120] flex flex-col items-center justify-center overflow-hidden bg-[#051617] px-6 text-center text-[#EAF3F2] select-none"
+      className="fixed inset-0 z-[120] flex h-[var(--durusto-vv-height,100dvh)] flex-col items-center justify-center overflow-hidden bg-[#051617] px-6 text-center text-[#EAF3F2] select-none overscroll-none"
     >
-      {/* Restrained architectural ambient surface (zero flashy glow or particles) */}
+      {/* Calm architectural ambient depth (no harsh glow or particles) */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_50%_44%,rgba(19,82,80,0.46)_0%,rgba(7,31,32,0.88)_52%,rgba(4,16,17,1)_100%)]"
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_50%_42%,rgba(22,94,91,0.48)_0%,rgba(8,33,34,0.9)_52%,rgba(4,16,17,1)_100%)]"
       />
-      {/* Subtle architectural horizon rule */}
+      {/* Refined architectural horizon line */}
       <motion.div
         aria-hidden="true"
-        initial={prefersReducedMotion ? { scaleX: 1, opacity: 0.22 } : { scaleX: 0, opacity: 0 }}
-        animate={{ scaleX: 1, opacity: 0.22 }}
-        transition={{ duration: prefersReducedMotion ? 0.01 : 0.85, ease }}
+        initial={prefersReducedMotion ? { scaleX: 1, opacity: 0.24 } : { scaleX: 0, opacity: 0 }}
+        animate={{ scaleX: 1, opacity: 0.24 }}
+        transition={{ duration: prefersReducedMotion ? 0.01 : 0.95, ease }}
         className="pointer-events-none absolute inset-x-0 top-1/2 h-px origin-center bg-gradient-to-r from-transparent via-[#7ADBD1] to-transparent"
       />
 
       {/* Core Brand Composition */}
       <div className="relative z-10 flex w-full max-w-lg flex-col items-center">
-        {/* Framed Emblem Reveal */}
+        {/* Framed Original Emblem Reveal */}
         <motion.div
-          initial={prefersReducedMotion ? { opacity: 1, scale: 1 } : { opacity: 0, scale: 0.88 }}
+          initial={prefersReducedMotion ? { opacity: 1, scale: 1 } : { opacity: 0, scale: 0.9 }}
           animate={{ opacity: 1, scale: 1 }}
-          transition={{ duration: prefersReducedMotion ? 0.01 : 0.55, ease }}
+          transition={{ duration: prefersReducedMotion ? 0.01 : 0.62, ease }}
           className="relative flex h-24 w-24 items-center justify-center sm:h-28 sm:w-28"
         >
           {/* Quiet hairline geometric ring frame */}
           <motion.div
             aria-hidden="true"
-            initial={prefersReducedMotion ? { opacity: 0.35, scale: 1 } : { opacity: 0, scale: 0.82 }}
-            animate={{ opacity: 0.35, scale: 1 }}
-            transition={{ duration: prefersReducedMotion ? 0.01 : 0.7, delay: prefersReducedMotion ? 0 : 0.08, ease }}
+            initial={prefersReducedMotion ? { opacity: 0.36, scale: 1 } : { opacity: 0, scale: 0.84 }}
+            animate={{ opacity: 0.36, scale: 1 }}
+            transition={{ duration: prefersReducedMotion ? 0.01 : 0.8, delay: prefersReducedMotion ? 0 : 0.1, ease }}
             className="pointer-events-none absolute -inset-3 rounded-[28px] border border-[#7ADBD1]/45"
           />
 
@@ -199,7 +257,7 @@ export const BrandIntroSplash: React.FC<BrandIntroSplashProps> = ({
               fill="#EAF3F2"
               initial={prefersReducedMotion ? { opacity: 1, x: 0 } : { opacity: 0, x: -5 }}
               animate={{ opacity: 1, x: 0 }}
-              transition={{ duration: prefersReducedMotion ? 0.01 : 0.52, delay: prefersReducedMotion ? 0 : 0.1, ease }}
+              transition={{ duration: prefersReducedMotion ? 0.01 : 0.56, delay: prefersReducedMotion ? 0 : 0.12, ease }}
             />
             {/* Right supportive hand */}
             <motion.path
@@ -207,7 +265,7 @@ export const BrandIntroSplash: React.FC<BrandIntroSplashProps> = ({
               fill="#7ADBD1"
               initial={prefersReducedMotion ? { opacity: 1, x: 0 } : { opacity: 0, x: 5 }}
               animate={{ opacity: 1, x: 0 }}
-              transition={{ duration: prefersReducedMotion ? 0.01 : 0.52, delay: prefersReducedMotion ? 0 : 0.1, ease }}
+              transition={{ duration: prefersReducedMotion ? 0.01 : 0.56, delay: prefersReducedMotion ? 0 : 0.12, ease }}
             />
             {/* Keystone trust diamond interlocking both hands */}
             <motion.path
@@ -215,7 +273,7 @@ export const BrandIntroSplash: React.FC<BrandIntroSplashProps> = ({
               fill="#F5B82E"
               initial={prefersReducedMotion ? { opacity: 1, scale: 1 } : { opacity: 0, scale: 0.45 }}
               animate={{ opacity: 1, scale: 1 }}
-              transition={{ duration: prefersReducedMotion ? 0.01 : 0.42, delay: prefersReducedMotion ? 0 : 0.34, ease }}
+              transition={{ duration: prefersReducedMotion ? 0.01 : 0.46, delay: prefersReducedMotion ? 0 : 0.38, ease }}
               style={{ transformOrigin: '32px 32px' }}
             />
           </svg>
@@ -225,49 +283,50 @@ export const BrandIntroSplash: React.FC<BrandIntroSplashProps> = ({
         <motion.h1
           initial={prefersReducedMotion ? { opacity: 1, y: 0 } : { opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: prefersReducedMotion ? 0.01 : 0.48, delay: prefersReducedMotion ? 0 : 0.28, ease }}
-          className="font-display mt-8 text-4xl font-extrabold tracking-[0.2em] text-[#FFFFFF] pl-[0.2em] sm:text-5xl md:text-6xl"
+          transition={{ duration: prefersReducedMotion ? 0.01 : 0.52, delay: prefersReducedMotion ? 0 : 0.32, ease }}
+          className="font-display mt-8 pl-[0.22em] text-4xl font-extrabold tracking-[0.22em] text-[#FFFFFF] sm:text-5xl md:text-6xl"
         >
           {DURUSTO_BRAND_NAME}
         </motion.h1>
 
-        {/* Refined Connector Line */}
+        {/* Refined Gold Connector Rule */}
         <motion.div
           aria-hidden="true"
           initial={prefersReducedMotion ? { scaleX: 1, opacity: 1 } : { scaleX: 0, opacity: 0 }}
           animate={{ scaleX: 1, opacity: 1 }}
-          transition={{ duration: prefersReducedMotion ? 0.01 : 0.48, delay: prefersReducedMotion ? 0 : 0.46, ease }}
-          className="mt-4 h-[1.5px] w-16 origin-center bg-[#F5B82E]/85 sm:w-20"
+          transition={{ duration: prefersReducedMotion ? 0.01 : 0.5, delay: prefersReducedMotion ? 0 : 0.56, ease }}
+          className="mt-4 h-[1.5px] w-16 origin-center bg-[#F5B82E]/90 sm:w-20"
         />
 
         {/* Official Locked Tagline */}
         <motion.p
           initial={prefersReducedMotion ? { opacity: 1, y: 0 } : { opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: prefersReducedMotion ? 0.01 : 0.44, delay: prefersReducedMotion ? 0 : 0.56, ease }}
-          className="mt-4 max-w-md text-balance text-sm font-medium tracking-[0.04em] text-[#C5DCDA] sm:text-base"
+          transition={{ duration: prefersReducedMotion ? 0.01 : 0.5, delay: prefersReducedMotion ? 0 : 0.72, ease }}
+          className="mt-4 max-w-md text-balance text-sm font-medium tracking-[0.04em] text-[#D1E4E2] sm:text-base"
         >
           {DURUSTO_TAGLINE}
         </motion.p>
 
-        {/* Honest loading status only when real app init is still in progress */}
+        {/* Quiet status line only if real app initialization takes longer than the reveal */}
         {!ready && (
-          <p className="mt-8 text-xs tracking-[0.03em] text-[#83A4A2]">
+          <p className="mt-8 text-xs tracking-[0.03em] text-[#8FAFAE]">
             Preparing your workspace…
           </p>
         )}
       </div>
 
-      {/* Immediate, always-responsive Skip control */}
+      {/* Immediate, always-responsive Skip control with safe-area bottom offset */}
       <button
         type="button"
         data-testid="brand-intro-skip"
         onClick={finishImmediately}
         onPointerUp={finishImmediately}
-        className="absolute bottom-8 z-20 inline-flex min-h-[44px] min-w-[88px] items-center justify-center rounded-xl border border-[#7ADBD1]/30 bg-[#0C2B2D]/70 px-5 text-xs font-semibold tracking-[0.06em] text-[#EAF3F2] backdrop-blur-sm transition-colors hover:border-[#7ADBD1]/70 hover:bg-[#143D40] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FFC233] cursor-pointer"
+        className="absolute bottom-[max(1.75rem,env(safe-area-inset-bottom))] z-20 inline-flex min-h-[44px] min-w-[92px] items-center justify-center rounded-xl border border-[#7ADBD1]/35 bg-[#0C2B2D]/75 px-5 text-xs font-semibold tracking-[0.06em] text-[#EAF3F2] backdrop-blur-sm transition-colors hover:border-[#7ADBD1]/75 hover:bg-[#143D40] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FFC233] cursor-pointer"
       >
         Skip
       </button>
-    </motion.div>
+    </motion.div>,
+    document.body
   );
 };

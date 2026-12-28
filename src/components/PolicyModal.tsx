@@ -61,6 +61,7 @@ export const PolicyModal: React.FC = () => {
           : undefined
       }
       maxWidthClass="max-w-3xl"
+      variant="fullscreen-mobile"
       closeLabel="Close policy document"
     >
       {activeDoc && (

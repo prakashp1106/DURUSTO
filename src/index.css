@@ -26,6 +26,13 @@
   --info-ink: #1e3a8a;
   --surface-elevated: #ffffff;
   --focus-ring: #b47800;
+  --durusto-vv-height: 100vh;
+}
+
+@supports (height: 100dvh) {
+  :root {
+    --durusto-vv-height: 100dvh;
+  }
 }
 
 .dark {
@@ -111,6 +118,19 @@
 .leaflet-container {
   font-family: inherit;
   z-index: 1;
+}
+
+.durusto-overlay-backdrop {
+  overscroll-behavior: contain;
+}
+
+.durusto-overlay-scroll {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.durusto-mobile-nav-safe {
+  padding-bottom: env(safe-area-inset-bottom);
 }
 
 @media (prefers-reduced-motion: reduce) {

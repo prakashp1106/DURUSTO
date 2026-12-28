@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Activity,
   Award,
@@ -47,16 +48,16 @@ import {
 } from '../data/supportContacts';
 import { SUPPORTED_LANGUAGES } from '../data/i18n';
 import { navigateTo, parseAppRoute } from '../lib/routing';
-import { StatusBadge } from './ui';
-
-const FOCUSABLE_SELECTOR = [
-  'a[href]',
-  'button:not([disabled])',
-  'input:not([disabled]):not([type="hidden"])',
-  'select:not([disabled])',
-  'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
+import {
+  FOCUSABLE_SELECTOR,
+  StatusBadge,
+  acquireOverlayLock,
+  computeFocusTrapTarget,
+  getOverlayZIndex,
+  isFocusableElementVisible,
+  isTopOverlay,
+  releaseOverlayLock,
+} from './ui';
 
 interface NavItemDef {
   id: string;
@@ -103,55 +104,62 @@ export const GlobalNavDrawer: React.FC = () => {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
-  const savedOverflowRef = useRef<string>('');
+  const drawerIdRef = useRef<symbol>(Symbol('durusto-global-nav'));
   const restoreFocusOnCloseRef = useRef<boolean>(true);
+  const closeGlobalNavRef = useRef(closeGlobalNav);
+  closeGlobalNavRef.current = closeGlobalNav;
 
   useEffect(() => {
     if (!globalNavOpen) return;
 
+    const drawerId = drawerIdRef.current;
     restoreFocusOnCloseRef.current = true;
     previousFocusRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    savedOverflowRef.current = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+
+    acquireOverlayLock(drawerId);
 
     const raf = window.requestAnimationFrame(() => {
+      if (!isTopOverlay(drawerId)) return;
       const panel = panelRef.current;
       if (!panel) return;
-      const first = panel.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+      const first = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).find(
+        isFocusableElementVisible
+      );
       (first ?? panel).focus();
     });
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (!isTopOverlay(drawerId)) return;
       if (event.key === 'Escape') {
         event.preventDefault();
-        event.stopPropagation();
-        closeGlobalNav();
+        event.stopImmediatePropagation();
+        closeGlobalNavRef.current();
         return;
       }
       if (event.key !== 'Tab') return;
       const panel = panelRef.current;
       if (!panel) return;
       const focusables = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-        (el) => !el.hasAttribute('disabled') && el.getClientRects().length > 0
+        isFocusableElementVisible
       );
-      if (focusables.length === 0) {
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const target = computeFocusTrapTarget<HTMLElement>({
+        focusables,
+        active,
+        panel,
+        panelContainsActive: active ? panel.contains(active) : false,
+        shiftKey: event.shiftKey,
+      });
+      if (target === 'panel') {
         event.preventDefault();
         panel.focus();
-        return;
-      }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      const active = document.activeElement;
-      if (!panel.contains(active)) {
+      } else if (target === 'first') {
         event.preventDefault();
-        (event.shiftKey ? last : first).focus();
-      } else if (event.shiftKey && (active === first || active === panel)) {
+        focusables[0].focus();
+      } else if (target === 'last') {
         event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && active === last) {
-        event.preventDefault();
-        first.focus();
+        focusables[focusables.length - 1].focus();
       }
     };
 
@@ -159,14 +167,17 @@ export const GlobalNavDrawer: React.FC = () => {
     return () => {
       window.cancelAnimationFrame(raf);
       document.removeEventListener('keydown', handleKeyDown);
-      document.body.style.overflow = savedOverflowRef.current;
-      if (restoreFocusOnCloseRef.current && previousFocusRef.current?.isConnected) {
-        previousFocusRef.current.focus();
+      releaseOverlayLock(drawerId);
+      const prev = previousFocusRef.current;
+      if (restoreFocusOnCloseRef.current && prev?.isConnected) {
+        window.requestAnimationFrame(() => {
+          if (prev.isConnected) prev.focus();
+        });
       }
     };
-  }, [globalNavOpen, closeGlobalNav]);
+  }, [globalNavOpen]);
 
-  if (!globalNavOpen) return null;
+  if (!globalNavOpen || typeof document === 'undefined') return null;
 
   const isAuthenticated = Boolean(activeRole);
   const isLive = !isSandboxMode && Boolean(firebaseUser);
@@ -500,24 +511,31 @@ export const GlobalNavDrawer: React.FC = () => {
         ? proItems
         : customerItems;
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-sm"
+      style={{ zIndex: getOverlayZIndex(drawerIdRef.current, 80) }}
+      className="fixed inset-0 flex justify-end bg-black/55 backdrop-blur-sm durusto-overlay-backdrop"
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
+      data-overlay-variant="drawer"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) {
+        if (event.target === event.currentTarget && isTopOverlay(drawerIdRef.current)) {
           closeGlobalNav();
+        }
+      }}
+      onTouchMove={(event) => {
+        if (event.target === event.currentTarget) {
+          event.preventDefault();
         }
       }}
     >
       <div
         ref={panelRef}
         tabIndex={-1}
-        className="flex h-full w-full max-w-sm flex-col border-l border-[var(--line)] bg-[var(--surface-elevated)] text-[var(--ink)] shadow-2xl outline-none"
+        className="flex h-[var(--durusto-vv-height,100dvh)] max-h-[var(--durusto-vv-height,100dvh)] w-full max-w-sm flex-col overflow-hidden border-l border-[var(--line)] bg-[var(--surface-elevated)] text-[var(--ink)] shadow-2xl outline-none pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
       >
-        <div className="flex items-center justify-between border-b border-[var(--line)] px-5 py-4">
+        <div className="flex shrink-0 items-center justify-between border-b border-[var(--line)] px-5 py-4">
           <div className="min-w-0">
             <h2 id={titleId} className="sr-only">DURUSTO Navigation</h2>
             <DurustoLogo variant="horizontal" size="sm" showSublabel={accountLabel} />
@@ -532,7 +550,7 @@ export const GlobalNavDrawer: React.FC = () => {
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-4 py-4 space-y-5">
+        <div className="min-h-0 flex-1 overflow-y-auto durusto-overlay-scroll px-4 py-4 space-y-5">
           {/* Session Mode Indicator */}
           <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] px-3.5 py-2.5">
             <div className="text-xs">
@@ -740,6 +758,7 @@ export const GlobalNavDrawer: React.FC = () => {
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

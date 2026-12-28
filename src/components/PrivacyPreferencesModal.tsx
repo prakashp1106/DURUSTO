@@ -69,6 +69,7 @@ export const PrivacyPreferencesModal: React.FC = () => {
       title="Customize Privacy Preferences"
       description="Choose which optional features you allow. Essential storage stays active so DURUSTO works reliably."
       maxWidthClass="max-w-xl"
+      variant="fullscreen-mobile"
       closeLabel="Close privacy preferences"
     >
       <div className="space-y-4">

@@ -108,7 +108,7 @@ export const DurustoLogo: React.FC<DurustoLogoProps> = ({
   }
 
   return (
-    <span className={`inline-flex shrink-0 items-center gap-2 ${className}`}>
+    <span className={`inline-flex shrink-0 items-center gap-1.5 min-[360px]:gap-2 ${className}`}>
       <DurustoEmblem
         className={variant === 'mobile' ? EMBLEM_SIZES.sm : EMBLEM_SIZES[size]}
         tone={tone}

@@ -353,6 +353,7 @@ export const FindProfessionalsPanel: React.FC<FindProfessionalsPanelProps> = ({
             : undefined
         }
         maxWidthClass="max-w-lg"
+        variant="fullscreen-mobile"
       >
         {detailPro && (
           <div className="space-y-4 text-sm">

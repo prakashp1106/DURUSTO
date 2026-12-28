@@ -119,46 +119,48 @@ const DurustoAppShell: React.FC = () => {
     setShellResetKey((n) => n + 1);
   }, [activeRole]);
 
-  if (!authReady) {
-    return showBrandIntro ? (
-      <BrandIntroSplash ready={false} onComplete={handleIntroComplete} />
-    ) : (
-      <WorkspaceLoader />
-    );
-  }
-
   return (
-    <ErrorBoundary scope="workspace-shell" onReset={handleShellReset}>
+    <>
       {showBrandIntro && (
         <BrandIntroSplash ready={authReady} onComplete={handleIntroComplete} />
       )}
-      <Suspense key={shellResetKey} fallback={<WorkspaceLoader />}>
-        {activeRole === 'USER' ? (
-          <UserDashboard />
-        ) : activeRole === 'SERVICE_PROFESSIONAL' ? (
-          <ProfessionalDashboard />
-        ) : activeRole === 'ADMIN' ? (
-          <AdminDashboard />
-        ) : selectedAuth ? (
-          <AuthPortal
-            role={selectedAuth.role}
-            initialMode={selectedAuth.mode}
-            onBack={handleBackToEntry}
-            onSwitchRole={handleSelectRole}
-          />
+      {!authReady ? (
+        showBrandIntro ? (
+          <div className="min-h-screen bg-[#051617]" aria-hidden="true" />
         ) : (
-          <EntryScreen onSelectRole={handleSelectRole} />
-        )}
-      </Suspense>
-      <PrivacyPreferencesBanner />
-      <GlobalNavDrawer />
-      <HelpCenterModal />
-      <FeedbackModal />
-      <ContactUsModal />
-      <PrivacyPreferencesModal />
-      <TermsAcceptanceDialog />
-      <PolicyModal />
-    </ErrorBoundary>
+          <WorkspaceLoader />
+        )
+      ) : (
+        <ErrorBoundary scope="workspace-shell" onReset={handleShellReset}>
+          <Suspense key={shellResetKey} fallback={<WorkspaceLoader />}>
+            {activeRole === 'USER' ? (
+              <UserDashboard />
+            ) : activeRole === 'SERVICE_PROFESSIONAL' ? (
+              <ProfessionalDashboard />
+            ) : activeRole === 'ADMIN' ? (
+              <AdminDashboard />
+            ) : selectedAuth ? (
+              <AuthPortal
+                role={selectedAuth.role}
+                initialMode={selectedAuth.mode}
+                onBack={handleBackToEntry}
+                onSwitchRole={handleSelectRole}
+              />
+            ) : (
+              <EntryScreen onSelectRole={handleSelectRole} />
+            )}
+          </Suspense>
+          <PrivacyPreferencesBanner />
+          <GlobalNavDrawer />
+          <HelpCenterModal />
+          <FeedbackModal />
+          <ContactUsModal />
+          <PrivacyPreferencesModal />
+          <TermsAcceptanceDialog />
+          <PolicyModal />
+        </ErrorBoundary>
+      )}
+    </>
   );
 };
 

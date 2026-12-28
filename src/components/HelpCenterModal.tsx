@@ -61,6 +61,7 @@ export const HelpCenterModal: React.FC = () => {
       title="Help Centre"
       description="Find quick answers, manage privacy settings, or reach the official complaint and feedback channels."
       maxWidthClass="max-w-3xl"
+      variant="fullscreen-mobile"
       closeLabel="Close Help Centre"
     >
       <div className="space-y-5">

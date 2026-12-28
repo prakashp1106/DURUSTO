@@ -53,10 +53,16 @@ export const PrivacyPreferencesBanner: React.FC = () => {
     }
   };
 
+  const hasMobileBottomNav = activeRole === 'USER' || activeRole === 'SERVICE_PROFESSIONAL';
+
   return (
     <aside
       aria-label="Privacy and cookie preferences"
-      className="fixed bottom-3 left-3 right-3 z-40 mx-auto max-w-4xl rounded-2xl border border-[var(--line)] bg-[var(--surface-elevated)] px-4 py-3 text-[var(--ink)] shadow-lg sm:bottom-4 sm:left-4 sm:right-4"
+      className={`fixed left-3 right-3 z-40 mx-auto max-w-4xl rounded-2xl border border-[var(--line)] bg-[var(--surface-elevated)] px-4 py-3 text-[var(--ink)] shadow-lg sm:left-4 sm:right-4 ${
+        hasMobileBottomNav
+          ? 'bottom-[calc(4.25rem+env(safe-area-inset-bottom))] lg:bottom-4'
+          : 'bottom-[max(0.75rem,env(safe-area-inset-bottom))] sm:bottom-4'
+      }`}
     >
       <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
         <div className="min-w-0 flex-1 space-y-1">

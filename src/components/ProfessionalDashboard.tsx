@@ -1340,7 +1340,7 @@ export const ProfessionalDashboard: React.FC = () => {
       </div>
 
       {/* Mobile bottom nav */}
-      <nav aria-label="Mobile professional navigation" className="fixed bottom-0 left-0 right-0 z-30 grid grid-cols-4 border-t border-[var(--line)] bg-[var(--surface)]/95 backdrop-blur-md lg:hidden">
+      <nav aria-label="Mobile professional navigation" className="fixed bottom-0 left-0 right-0 z-30 grid grid-cols-4 border-t border-[var(--line)] bg-[var(--surface)]/95 backdrop-blur-md durusto-mobile-nav-safe lg:hidden">
         {[
           { id: 'overview' as ProTab, label: 'Overview', icon: LayoutDashboard },
           { id: 'requests' as ProTab, label: 'Requests', icon: Inbox },

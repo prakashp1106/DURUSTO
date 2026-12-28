@@ -17,6 +17,7 @@ export const ContactUsModal: React.FC = () => {
       title="Contact Us"
       description="We're here to listen, help and make your DURUSTO experience better."
       maxWidthClass="max-w-4xl"
+      variant="fullscreen-mobile"
       closeLabel="Close Contact Us"
     >
       <ContactUsSection compact hideHeader onNavigateAway={closeContactUs} />

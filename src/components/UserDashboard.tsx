@@ -1900,7 +1900,7 @@ export const UserDashboard: React.FC = () => {
       </div>
 
       {/* Mobile Bottom Nav (Compact, <=15% combined sticky height) */}
-      <nav aria-label="Mobile customer navigation" className="fixed bottom-0 left-0 right-0 z-30 grid grid-cols-4 border-t border-[var(--line)] bg-[var(--surface)]/95 backdrop-blur-md lg:hidden">
+      <nav aria-label="Mobile customer navigation" className="fixed bottom-0 left-0 right-0 z-30 grid grid-cols-4 border-t border-[var(--line)] bg-[var(--surface)]/95 backdrop-blur-md durusto-mobile-nav-safe lg:hidden">
         {[
           { id: 'overview' as UserTab, label: 'Overview', icon: LayoutDashboard },
           { id: 'find-pros' as UserTab, label: 'Find Pros', icon: Search },
@@ -1936,6 +1936,7 @@ export const UserDashboard: React.FC = () => {
             : undefined
         }
         closeLabel="Close profile"
+        variant="fullscreen-mobile"
       >
         {detailPro && (
           <div>

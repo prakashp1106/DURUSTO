@@ -91,6 +91,7 @@ export const TermsAcceptanceDialog: React.FC = () => {
           : undefined
       }
       maxWidthClass="max-w-xl"
+      variant="fullscreen-mobile"
     >
       {termsStatus === 'LOADING' ? (
         <div className="py-6">

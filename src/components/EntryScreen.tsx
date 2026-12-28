@@ -111,7 +111,7 @@ export const EntryScreen: React.FC<EntryScreenProps> = ({ onSelectRole }) => {
       </a>
       {/* Clean 3-Zone Top Bar */}
       <header className="sticky top-0 z-30 border-b border-[var(--line)] bg-[var(--bg)]/95 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-3 sm:gap-3 sm:px-5 sm:py-3.5 lg:gap-8 lg:px-6">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-1 px-2 py-3 min-[360px]:gap-2 min-[360px]:px-3 sm:gap-3 sm:px-5 sm:py-3.5 lg:gap-8 lg:px-6">
           <a
             href="#top"
             onClick={(e) => {
@@ -155,7 +155,7 @@ export const EntryScreen: React.FC<EntryScreenProps> = ({ onSelectRole }) => {
             </button>
           </nav>
 
-          <div className="flex items-center gap-1.5 shrink-0 sm:gap-2">
+          <div className="flex items-center gap-1 shrink-0 min-[360px]:gap-1.5 sm:gap-2">
             <div
               ref={langContainerRef}
               className="relative"
@@ -167,11 +167,11 @@ export const EntryScreen: React.FC<EntryScreenProps> = ({ onSelectRole }) => {
                 onClick={() => setLangMenuOpen((v) => !v)}
                 aria-expanded={langMenuOpen}
                 aria-haspopup="listbox"
-                className="flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2 py-1.5 text-xs font-medium text-[var(--ink)] hover:border-[var(--brand)] transition-colors whitespace-nowrap shrink-0 cursor-pointer lg:px-3"
+                className="flex h-10 min-w-[40px] items-center justify-center gap-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2 py-1.5 text-xs font-medium text-[var(--ink)] hover:border-[var(--brand)] transition-colors whitespace-nowrap shrink-0 cursor-pointer min-[412px]:justify-start lg:px-3"
                 aria-label={tr(lang, 'language')}
               >
-                <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span className="max-w-[58px] truncate lg:max-w-none">
+                <Globe className="h-4 w-4 shrink-0 min-[412px]:h-3.5 min-[412px]:w-3.5" aria-hidden="true" />
+                <span className="hidden min-[412px]:inline max-w-[58px] truncate lg:max-w-none">
                   {SUPPORTED_LANGUAGES.find((l) => l.code === lang)?.nativeLabel || 'English'}
                 </span>
               </button>
@@ -221,7 +221,7 @@ export const EntryScreen: React.FC<EntryScreenProps> = ({ onSelectRole }) => {
               variant="primary"
               size="sm"
               onClick={() => onSelectRole('USER', 'login')}
-              className="sm:px-4"
+              className="px-2.5 text-xs min-[360px]:px-3 sm:px-4 sm:text-sm"
             >
               {tr(lang, 'loginCta')}
             </Button>

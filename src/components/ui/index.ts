@@ -11,7 +11,20 @@ export {
 } from './Card';
 export { StatusBadge, type StatusBadgeProps, type StatusTone } from './StatusBadge';
 export { FormField, Input, Textarea, Select, type FormFieldProps } from './FormField';
-export { Dialog, type DialogProps } from './Dialog';
+export {
+  Dialog,
+  FOCUSABLE_SELECTOR,
+  acquireOverlayLock,
+  releaseOverlayLock,
+  isTopOverlay,
+  getOverlayStackSize,
+  getOverlayZIndex,
+  computeFocusTrapTarget,
+  isFocusableElementVisible,
+  getDialogLayoutClasses,
+  type DialogProps,
+  type DialogVariant,
+} from './Dialog';
 export {
   LoadingSpinner,
   Skeleton,

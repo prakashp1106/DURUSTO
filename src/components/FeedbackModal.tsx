@@ -85,6 +85,7 @@ export const FeedbackModal: React.FC = () => {
       title="Send Product Feedback"
       description="Help improve DURUSTO with interface bugs, accessibility notes, or ideas."
       maxWidthClass="max-w-xl"
+      variant="fullscreen-mobile"
       closeLabel="Close product feedback"
     >
       <div className="space-y-4">

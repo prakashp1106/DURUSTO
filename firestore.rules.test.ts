@@ -12,6 +12,7 @@ import {
   assertSucceeds,
 } from '@firebase/rules-unit-testing';
 import {
+  deleteDoc,
   doc,
   getDoc,
   runTransaction,
@@ -148,6 +149,7 @@ async function main() {
 
     const userA = testEnv.authenticatedContext('user_a', { email: 'a@example.com', email_verified: true }).firestore();
     const userB = testEnv.authenticatedContext('user_b', { email: 'b@example.com', email_verified: true }).firestore();
+    const unverifiedUser = testEnv.authenticatedContext('user_unverified', { email: 'unverified@example.com', email_verified: false }).firestore();
     const pro1 = testEnv.authenticatedContext('pro_1', { email: 'p1@example.com', email_verified: true }).firestore();
     const pro2 = testEnv.authenticatedContext('pro_2', { email: 'p2@example.com', email_verified: true }).firestore();
     const proUnv = testEnv.authenticatedContext('pro_unverified', { email: 'p3@example.com', email_verified: true }).firestore();
@@ -1376,6 +1378,7 @@ async function main() {
 
       // 24. M3.3.1: TERMS_OF_SERVICE append-only consentRecords rules verification
       const termsDocId = 'terms_user_a_deadbeef_2026-12-v1';
+      // verified owner TERMS_OF_SERVICE consent create
       await assertSucceeds(
         setDoc(doc(userA, 'consentRecords', termsDocId), {
           id: termsDocId,
@@ -1385,12 +1388,11 @@ async function main() {
           noticeVersion: '2026-12-v1',
           source: 'SIGNUP_NOTICE',
           recordedAt: serverTimestamp(),
-        }),
-        'verified owner TERMS_OF_SERVICE consent create'
+        })
       );
+      // owner reads own TERMS_OF_SERVICE acceptance
       await assertSucceeds(
-        getDoc(doc(userA, 'consentRecords', termsDocId)),
-        'owner reads own TERMS_OF_SERVICE acceptance'
+        getDoc(doc(userA, 'consentRecords', termsDocId))
       );
       await assertFails(
         getDoc(doc(userB, 'consentRecords', termsDocId)),
@@ -1444,6 +1446,7 @@ async function main() {
 
       // 25. M3.3.2: Separate append-only productFeedback collection rules verification
       const feedbackId = 'fbk_test_owner_1';
+      // verified owner productFeedback create
       await assertSucceeds(
         setDoc(doc(userA, 'productFeedback', feedbackId), {
           id: feedbackId,
@@ -1456,16 +1459,15 @@ async function main() {
           pagePath: '/user',
           status: 'NEW',
           createdAt: serverTimestamp(),
-        }),
-        'verified owner productFeedback create'
+        })
       );
+      // owner reads own productFeedback
       await assertSucceeds(
-        getDoc(doc(userA, 'productFeedback', feedbackId)),
-        'owner reads own productFeedback'
+        getDoc(doc(userA, 'productFeedback', feedbackId))
       );
+      // admin reads productFeedback
       await assertSucceeds(
-        getDoc(doc(admin, 'productFeedback', feedbackId)),
-        'admin reads productFeedback'
+        getDoc(doc(admin, 'productFeedback', feedbackId))
       );
       await assertFails(
         getDoc(doc(userB, 'productFeedback', feedbackId)),
@@ -1561,6 +1563,7 @@ async function main() {
       console.log('PASS [25] M3.3.2 append-only productFeedback rules verified');
 
       // [26] Owner-isolated savedProfessionalIds inside users/{uid}/private/info (max 50)
+      // owner writes savedProfessionalIds
       await assertSucceeds(
         setDoc(
           doc(userA, 'users', 'user_a', 'private', 'info'),
@@ -1571,12 +1574,11 @@ async function main() {
             updatedAt: serverTimestamp(),
           },
           { merge: true }
-        ),
-        'owner writes savedProfessionalIds'
+        )
       );
+      // owner reads savedProfessionalIds
       await assertSucceeds(
-        getDoc(doc(userA, 'users', 'user_a', 'private', 'info')),
-        'owner reads savedProfessionalIds'
+        getDoc(doc(userA, 'users', 'user_a', 'private', 'info'))
       );
       await assertFails(
         getDoc(doc(userB, 'users', 'user_a', 'private', 'info')),
