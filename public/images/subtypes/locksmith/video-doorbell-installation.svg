@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="Video doorbell installation">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f3f2ee"/>
+      <stop offset="100%" stop-color="#e4e1d8"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#354f52"/>
+      <stop offset="100%" stop-color="#1d2729"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#e4e1d8" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#1d2729" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <line x1="0" y1="56" x2="480" y2="56" stroke="#c9c4b8" stroke-width="1" opacity="0.55"/><line x1="0" y1="104" x2="480" y2="104" stroke="#c9c4b8" stroke-width="1" opacity="0.55"/><line x1="0" y1="152" x2="480" y2="152" stroke="#c9c4b8" stroke-width="1" opacity="0.55"/><line x1="0" y1="200" x2="480" y2="200" stroke="#c9c4b8" stroke-width="1" opacity="0.55"/><line x1="0" y1="248" x2="480" y2="248" stroke="#c9c4b8" stroke-width="1" opacity="0.55"/>
+  <rect x="0" y="262" width="480" height="98" fill="#cfcbc0"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#c9c4b8" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="118" ry="16" fill="#1d2729" opacity="0.09"/>
+  <circle cx="132" cy="94" r="44" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <rect x="184" y="68" width="112" height="192" rx="26" fill="#1d2729"/>
+        <circle cx="240" cy="126" r="28" fill="#354f52"/>
+        <circle cx="240" cy="126" r="12" fill="#8fd0da"/>
+        <circle cx="240" cy="210" r="24" fill="url(#softGrad)" stroke="#84a0a3" stroke-width="5"/>
+        <circle cx="240" cy="210" r="7" fill="#354f52"/>
+      </g></svg>

@@ -32,11 +32,11 @@ export const FormField: React.FC<FormFieldProps> = ({
   const describedBy = [hintId, errorId].filter(Boolean).join(' ') || undefined;
 
   return (
-    <div className={`flex flex-col gap-1.5 ${className}`}>
-      <label htmlFor={id} className="text-xs font-semibold text-[var(--ink)]">
+    <div className={`flex min-w-0 w-full flex-col gap-1.5 ${className}`}>
+      <label htmlFor={id} className="min-w-0 text-[15px] font-semibold leading-snug text-[var(--ink)] [overflow-wrap:anywhere]">
         {label}
         {required && (
-          <span className="ml-0.5 text-[var(--danger)]" aria-hidden="true">
+          <span className="ms-0.5 text-[var(--danger)]" aria-hidden="true">
             *
           </span>
         )}
@@ -48,7 +48,7 @@ export const FormField: React.FC<FormFieldProps> = ({
         required,
       })}
       {hint && !error && (
-        <p id={hintId} className="text-xs text-[var(--muted)]">
+        <p id={hintId} className="min-w-0 text-[14px] leading-relaxed text-[var(--muted)] [overflow-wrap:anywhere]">
           {hint}
         </p>
       )}
@@ -56,10 +56,10 @@ export const FormField: React.FC<FormFieldProps> = ({
         <p
           id={errorId}
           role="alert"
-          className="inline-flex items-start gap-1.5 text-xs font-medium text-[var(--danger-ink)]"
+          className="inline-flex min-w-0 items-start gap-1.5 text-[14px] font-medium leading-snug text-[var(--danger-ink)] [overflow-wrap:anywhere]"
         >
-          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--danger)]" aria-hidden="true" />
-          <span>{error}</span>
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--danger)]" aria-hidden="true" />
+          <span className="min-w-0">{error}</span>
         </p>
       )}
     </div>
@@ -67,7 +67,7 @@ export const FormField: React.FC<FormFieldProps> = ({
 };
 
 const CONTROL_BASE_CLASSES =
-  'w-full rounded-xl border bg-[var(--surface)] px-3.5 py-2.5 text-sm text-[var(--ink)] placeholder:text-[var(--muted)]/80 transition-colors disabled:cursor-not-allowed disabled:opacity-60';
+  'min-w-0 w-full max-w-full rounded-xl border bg-[var(--surface)] px-3.5 py-2.5 text-base leading-snug text-[var(--ink)] placeholder:text-[var(--muted)]/85 placeholder:truncate transition-colors disabled:cursor-not-allowed disabled:opacity-60';
 
 function getControlStateClasses(invalid?: React.AriaAttributes['aria-invalid']): string {
   const isInvalid = invalid === true || invalid === 'true';
@@ -80,7 +80,7 @@ export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttribute
   ({ className = '', ...props }, ref) => (
     <input
       ref={ref}
-      className={`min-h-[42px] ${CONTROL_BASE_CLASSES} ${getControlStateClasses(props['aria-invalid'])} ${className}`}
+      className={`min-h-[48px] ${CONTROL_BASE_CLASSES} ${getControlStateClasses(props['aria-invalid'])} ${className}`}
       {...props}
     />
   )
@@ -94,7 +94,7 @@ export const Textarea = React.forwardRef<
   <textarea
     ref={ref}
     rows={rows}
-    className={`min-h-[88px] resize-y ${CONTROL_BASE_CLASSES} ${getControlStateClasses(props['aria-invalid'])} ${className}`}
+    className={`min-h-[96px] resize-y [overflow-wrap:anywhere] ${CONTROL_BASE_CLASSES} ${getControlStateClasses(props['aria-invalid'])} ${className}`}
     {...props}
   />
 ));
@@ -104,7 +104,7 @@ export const Select = React.forwardRef<HTMLSelectElement, React.SelectHTMLAttrib
   ({ className = '', ...props }, ref) => (
     <select
       ref={ref}
-      className={`min-h-[42px] ${CONTROL_BASE_CLASSES} ${getControlStateClasses(props['aria-invalid'])} ${className}`}
+      className={`min-h-[48px] truncate ${CONTROL_BASE_CLASSES} ${getControlStateClasses(props['aria-invalid'])} ${className}`}
       {...props}
     />
   )

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="Plastering and brickwork">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f4f2ee"/>
+      <stop offset="100%" stop-color="#e5e0d8"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#59656f"/>
+      <stop offset="100%" stop-color="#22282d"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#e5e0d8" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#22282d" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <line x1="60" y1="0" x2="60" y2="262" stroke="#cbc3b7" stroke-width="1" opacity="0.38"/><line x1="120" y1="0" x2="120" y2="262" stroke="#cbc3b7" stroke-width="1" opacity="0.38"/><line x1="180" y1="0" x2="180" y2="262" stroke="#cbc3b7" stroke-width="1" opacity="0.38"/><line x1="240" y1="0" x2="240" y2="262" stroke="#cbc3b7" stroke-width="1" opacity="0.38"/><line x1="300" y1="0" x2="300" y2="262" stroke="#cbc3b7" stroke-width="1" opacity="0.38"/><line x1="360" y1="0" x2="360" y2="262" stroke="#cbc3b7" stroke-width="1" opacity="0.38"/><line x1="420" y1="0" x2="420" y2="262" stroke="#cbc3b7" stroke-width="1" opacity="0.38"/><line x1="0" y1="66" x2="480" y2="66" stroke="#cbc3b7" stroke-width="1" opacity="0.38"/><line x1="0" y1="132" x2="480" y2="132" stroke="#cbc3b7" stroke-width="1" opacity="0.38"/><line x1="0" y1="198" x2="480" y2="198" stroke="#cbc3b7" stroke-width="1" opacity="0.38"/>
+  <rect x="0" y="262" width="480" height="98" fill="#cfc8bc"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#cbc3b7" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="130" ry="16" fill="#22282d" opacity="0.09"/>
+  <circle cx="385" cy="95" r="56" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <rect x="122" y="104" width="72" height="38" rx="5" fill="#59656f" opacity="0.72"/><rect x="202" y="104" width="72" height="38" rx="5" fill="#59656f" opacity="0.88"/><rect x="282" y="104" width="72" height="38" rx="5" fill="#59656f" opacity="0.72"/><rect x="148" y="152" width="72" height="38" rx="5" fill="#59656f" opacity="0.72"/><rect x="228" y="152" width="72" height="38" rx="5" fill="#b96f3a" opacity="0.88"/><rect x="308" y="152" width="72" height="38" rx="5" fill="#59656f" opacity="0.72"/><rect x="122" y="200" width="72" height="38" rx="5" fill="#59656f" opacity="0.72"/><rect x="202" y="200" width="72" height="38" rx="5" fill="#59656f" opacity="0.88"/><rect x="282" y="200" width="72" height="38" rx="5" fill="#59656f" opacity="0.72"/>
+        <polygon points="310,192 368,214 310,236" fill="#88929a"/>
+        <rect x="276" y="208" width="38" height="12" rx="6" fill="#b96f3a"/>
+      </g></svg>

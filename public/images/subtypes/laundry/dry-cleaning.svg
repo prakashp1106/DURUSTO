@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="Dry cleaning">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f3f6f8"/>
+      <stop offset="100%" stop-color="#e1eaf0"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2d6a87"/>
+      <stop offset="100%" stop-color="#172e3a"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#e1eaf0" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#172e3a" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <line x1="0" y1="56" x2="480" y2="56" stroke="#c4d4de" stroke-width="1" opacity="0.55"/><line x1="0" y1="104" x2="480" y2="104" stroke="#c4d4de" stroke-width="1" opacity="0.55"/><line x1="0" y1="152" x2="480" y2="152" stroke="#c4d4de" stroke-width="1" opacity="0.55"/><line x1="0" y1="200" x2="480" y2="200" stroke="#c4d4de" stroke-width="1" opacity="0.55"/><line x1="0" y1="248" x2="480" y2="248" stroke="#c4d4de" stroke-width="1" opacity="0.55"/>
+  <rect x="0" y="262" width="480" height="98" fill="#cbdae3"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#c4d4de" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="118" ry="16" fill="#172e3a" opacity="0.09"/>
+  <circle cx="360" cy="130" r="44" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <path d="M240 82 Q240 62 256 62 Q272 62 272 80 L240 108" fill="none" stroke="#172e3a" stroke-width="7" stroke-linecap="round"/>
+        <path d="M240 106 L160 154 L182 184 L204 170 V252 H276 V170 L298 184 L320 154 Z" fill="url(#softGrad)" stroke="#2d6a87" stroke-width="5" stroke-linejoin="round"/>
+        <polygon points="332,98 335.92,108.08 346,112 335.92,115.92 332,126 328.08,115.92 318,112 328.08,108.08" fill="#2d6a87"/>
+      </g></svg>

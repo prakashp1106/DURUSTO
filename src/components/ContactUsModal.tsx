@@ -1,6 +1,7 @@
 import React from 'react';
 import { Dialog } from './ui';
 import { useDurusto } from '../context/DurustoContext';
+import { tr } from '../data/i18n';
 import { ContactUsSection } from './ContactUsSection';
 
 /**
@@ -8,17 +9,17 @@ import { ContactUsSection } from './ContactUsSection';
  * Help Centre, Feedback modal, and account workspaces for all roles.
  */
 export const ContactUsModal: React.FC = () => {
-  const { contactUsOpen, closeContactUs } = useDurusto();
+  const { contactUsOpen, closeContactUs, lang } = useDurusto();
 
   return (
     <Dialog
       open={contactUsOpen}
       onClose={closeContactUs}
-      title="Contact Us"
-      description="We're here to listen, help and make your DURUSTO experience better."
+      title={tr(lang, 'contactUs')}
+      description={tr(lang, 'ctSubtitle')}
       maxWidthClass="max-w-4xl"
       variant="fullscreen-mobile"
-      closeLabel="Close Contact Us"
+      closeLabel={tr(lang, 'ctClose')}
     >
       <ContactUsSection compact hideHeader onNavigateAway={closeContactUs} />
     </Dialog>

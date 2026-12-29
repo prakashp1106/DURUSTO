@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="Ventilation problems">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#eef6fa"/>
+      <stop offset="100%" stop-color="#dae9f2"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1a6a8c"/>
+      <stop offset="100%" stop-color="#143040"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#dae9f2" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#143040" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <line x1="60" y1="0" x2="60" y2="262" stroke="#c3d9e6" stroke-width="1" opacity="0.38"/><line x1="120" y1="0" x2="120" y2="262" stroke="#c3d9e6" stroke-width="1" opacity="0.38"/><line x1="180" y1="0" x2="180" y2="262" stroke="#c3d9e6" stroke-width="1" opacity="0.38"/><line x1="240" y1="0" x2="240" y2="262" stroke="#c3d9e6" stroke-width="1" opacity="0.38"/><line x1="300" y1="0" x2="300" y2="262" stroke="#c3d9e6" stroke-width="1" opacity="0.38"/><line x1="360" y1="0" x2="360" y2="262" stroke="#c3d9e6" stroke-width="1" opacity="0.38"/><line x1="420" y1="0" x2="420" y2="262" stroke="#c3d9e6" stroke-width="1" opacity="0.38"/><line x1="0" y1="66" x2="480" y2="66" stroke="#c3d9e6" stroke-width="1" opacity="0.38"/><line x1="0" y1="132" x2="480" y2="132" stroke="#c3d9e6" stroke-width="1" opacity="0.38"/><line x1="0" y1="198" x2="480" y2="198" stroke="#c3d9e6" stroke-width="1" opacity="0.38"/>
+  <rect x="0" y="262" width="480" height="98" fill="#c5dbe7"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#c3d9e6" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="130" ry="16" fill="#143040" opacity="0.09"/>
+  <circle cx="191" cy="117" r="32" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <rect x="128" y="96" width="224" height="148" rx="18" fill="url(#softGrad)" stroke="#99aeb8" stroke-width="3"/>
+        <rect x="150" y="120" width="180" height="14" rx="7" fill="#1a6a8c" opacity="0.35"/><rect x="150" y="146" width="180" height="14" rx="7" fill="#1a6a8c" opacity="0.51"/><rect x="150" y="172" width="180" height="14" rx="7" fill="#1a6a8c" opacity="0.6699999999999999"/><rect x="150" y="198" width="180" height="14" rx="7" fill="#1a6a8c" opacity="0.83"/>
+        <path d="M92 150 H134 M86 184 H126" stroke="#88c5de" stroke-width="6" stroke-linecap="round"/>
+        <path d="M352 146 H392 M360 180 H398" stroke="#1a6a8c" stroke-width="6" stroke-linecap="round"/>
+      </g></svg>

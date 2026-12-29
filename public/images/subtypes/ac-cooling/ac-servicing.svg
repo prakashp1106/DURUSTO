@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="AC servicing">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#eef6fa"/>
+      <stop offset="100%" stop-color="#dae9f2"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1a6a8c"/>
+      <stop offset="100%" stop-color="#143040"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#dae9f2" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#143040" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <rect x="28" y="0" width="6" height="262" rx="3" fill="#c3d9e6" opacity="0.38"/><rect x="44" y="0" width="6" height="262" rx="3" fill="#c3d9e6" opacity="0.38"/><rect x="60" y="0" width="6" height="262" rx="3" fill="#c3d9e6" opacity="0.38"/><rect x="76" y="0" width="6" height="262" rx="3" fill="#c3d9e6" opacity="0.38"/><rect x="92" y="0" width="6" height="262" rx="3" fill="#c3d9e6" opacity="0.38"/>
+  <rect x="0" y="262" width="480" height="98" fill="#c5dbe7"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#c3d9e6" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="154" ry="16" fill="#143040" opacity="0.09"/>
+  <circle cx="299" cy="73" r="32" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <rect x="96" y="88" width="288" height="92" rx="18" fill="url(#softGrad)" stroke="#99aeb8" stroke-width="3"/>
+        <rect x="116" y="150" width="248" height="14" rx="7" fill="#143040" opacity="0.8"/>
+        <circle cx="348" cy="118" r="5" fill="#1a6a8c"/>
+        <path d="M150 184 Q140 218 160 242" fill="none" stroke="#88c5de" stroke-width="6" stroke-linecap="round"/>
+        <path d="M240 184 Q230 222 250 246" fill="none" stroke="#1a6a8c" stroke-width="6" stroke-linecap="round"/>
+        <path d="M330 184 Q320 218 340 242" fill="none" stroke="#88c5de" stroke-width="6" stroke-linecap="round"/>
+        <polygon points="196,108 199.36,116.64 208,120 199.36,123.36 196,132 192.64,123.36 184,120 192.64,116.64" fill="#1a6a8c"/>
+        <polygon points="286,105 288.52,111.48 295,114 288.52,116.52 286,123 283.48,116.52 277,114 283.48,111.48" fill="#88c5de"/>
+      </g></svg>

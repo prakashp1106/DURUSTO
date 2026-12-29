@@ -368,8 +368,9 @@ function testButtonErrorBoundaryAndPolishContracts(): void {
   assert.equal(fullCls.includes('shrink-0'), false, 'fullWidth button must not use shrink-0');
 
   const compactCls = getButtonLayoutClasses(false);
-  assert.ok(compactCls.includes('whitespace-nowrap'), 'inline button stays single-line');
-  assert.ok(compactCls.includes('shrink-0'), 'inline button avoids flex crushing');
+  assert.ok(compactCls.includes('sm:whitespace-nowrap'), 'inline button stays single-line on desktop');
+  assert.ok(compactCls.includes('whitespace-normal'), 'inline button wraps cleanly for long mobile scripts');
+  assert.ok(compactCls.includes('max-w-full'), 'inline button stays bounded within container width');
 
   const btnSrc = readSource('src/components/ui/Button.tsx');
   assert.equal(btnSrc.includes('min-h-[36px]'), false, 'Button sizes must meet 40px minimum touch target');
@@ -388,12 +389,15 @@ function testButtonErrorBoundaryAndPolishContracts(): void {
   assert.ok(udSrc.includes('h-16 w-16 shrink-0 rounded-xl object-cover'), 'detailPro avatar must include shrink-0');
   assert.ok(udSrc.includes('flex min-w-0 flex-1 items-start gap-2'), 'detailPro verification box must use min-w-0 flex-1');
 
-  // L2: EntryScreen language picker keyboard & outside-click handling
+  // L2: EntryScreen opens the accessible global LanguagePickerModal powered by Dialog (outside-click, Escape, focus trap & restoration)
   const entrySrc = readSource('src/components/EntryScreen.tsx');
-  assert.ok(entrySrc.includes("document.addEventListener('mousedown', handleOutsideClick)"), 'Language menu must close on outside click');
-  assert.ok(entrySrc.includes("event.key === 'ArrowDown'"), 'Language menu must handle ArrowDown navigation');
-  assert.ok(entrySrc.includes("event.key === 'ArrowUp'"), 'Language menu must handle ArrowUp navigation');
-  assert.ok(entrySrc.includes('langTriggerRef.current?.focus()'), 'Language menu must restore focus to trigger');
+  assert.ok(entrySrc.includes('openLanguagePicker'), 'EntryScreen must trigger the global LanguagePickerModal');
+  assert.ok(entrySrc.includes('data-testid="entry-language-trigger"'), 'EntryScreen language trigger must expose stable test id');
+  const langScreenSrc = readSource('src/components/LanguageSelectionScreen.tsx');
+  assert.ok(langScreenSrc.includes('LanguagePickerModal') && langScreenSrc.includes('<Dialog'), 'LanguagePickerModal must reuse global Dialog primitive');
+  const dialogSrc = readSource('src/components/ui/Dialog.tsx');
+  assert.ok(dialogSrc.includes("event.key === 'Escape'"), 'Global Dialog must close on Escape');
+  assert.ok(dialogSrc.includes('returnFocusRef') || dialogSrc.includes('.focus()'), 'Global Dialog must restore focus on close');
 
   // L3: Compact ErrorState touch targets
   const statesSrc = readSource('src/components/ui/States.tsx');
@@ -426,22 +430,28 @@ function testMission032PolishContracts(): void {
   assert.ok(entrySrc.includes("from './ui'"), 'EntryScreen must reuse M3.1 UI primitives');
   assert.ok(entrySrc.includes('<Card'), 'EntryScreen must use Card primitive');
   assert.ok(entrySrc.includes('<Button'), 'EntryScreen must use Button primitive');
-  assert.ok(entrySrc.includes('<StatusBadge'), 'EntryScreen must use StatusBadge primitive');
+  assert.ok(entrySrc.includes('<VisualServiceDiscovery'), 'EntryScreen must embed VisualServiceDiscovery');
+  assert.equal(entrySrc.includes('<StatusBadge'), false, 'EntryScreen must avoid static pill StatusBadge clutter');
   assert.equal(entrySrc.includes('Demo fallback'), false, 'EntryScreen must not contain Demo fallback literal');
   assert.equal(entrySrc.includes('Local preview'), false, 'EntryScreen must not contain Local preview literal');
   assert.ok(entrySrc.includes('tabular-nums'), 'EntryScreen step indices must use tabular-nums');
 
-  // AuthPortal: unmistakable live vs demo separation, field-level validation & >=40px aria-pressed toggles
+  // AuthPortal: live Firebase Google + Email/Password primary auth, field-level validation & >=40px aria-pressed toggles
   const authSrc = readSource('src/components/AuthPortal.tsx');
-  assert.ok(authSrc.includes('Secure Sign-In'), 'AuthPortal must explicitly label Secure Sign-In');
-  assert.ok(authSrc.includes('Demo Experience'), 'AuthPortal must explicitly label Demo Experience');
+  assert.ok(authSrc.includes('authSecureSignInBadge'), 'AuthPortal must explicitly label Secure Sign-In via i18n key');
+  assert.equal(authSrc.includes('authDemoBadge'), false, 'AuthPortal primary auth form must not display Demo Experience badge');
+  assert.equal(authSrc.includes('authDemoCreateCustomerCta'), false, 'AuthPortal must not label customer registration as Browser Demo Account');
+  assert.equal(authSrc.includes('authDemoSubmitProCta'), false, 'AuthPortal must not label pro registration as Browser Demo Application');
+  assert.equal(authSrc.includes('authCheckSignInOptions'), false, 'AuthPortal must not render Check Sign-In Options placeholder');
+  assert.ok(authSrc.includes("'registration-form'"), 'AuthPortal registration form must be directly visible under Register');
+  assert.equal(authSrc.includes('showDemoForm'), false, 'AuthPortal must not hide registration forms behind a collapsible Demo toggle');
   assert.ok(authSrc.includes('noValidate'), 'AuthPortal form must disable native bubbles for accessible inline errors');
   assert.ok(authSrc.includes('fieldErrors'), 'AuthPortal must provide field-level validation state');
-  assert.ok(authSrc.includes('<FormField'), 'AuthPortal must use accessible FormField wrapper');
+  assert.ok(authSrc.includes('<AssistedFieldHeader'), 'AuthPortal must use accessible AssistedFieldHeader label wrapper');
   assert.ok(authSrc.includes('aria-pressed={active}'), 'AuthPortal subcategory & working day toggles must set aria-pressed');
   assert.ok(authSrc.includes('aria-pressed={mode === '), 'AuthPortal mode toggles must set aria-pressed');
   assert.ok(authSrc.includes('min-h-[40px]'), 'AuthPortal interactive toggles must meet 40px touch floor');
-  assert.ok(authSrc.includes('Hide password') && authSrc.includes('Show password'), 'AuthPortal must expose accessible password toggle labels');
+  assert.ok(authSrc.includes('authHidePassword') && authSrc.includes('authShowPassword'), 'AuthPortal must expose accessible localized password toggle labels');
   assert.ok(authSrc.includes('<ErrorState'), 'AuthPortal must use ErrorState for form-level errors');
 
   // UserDashboard: accessible intake label, EmptyState, SkeletonCard, ErrorState, aria-pressed sort/select & >=40px category buttons
@@ -455,7 +465,7 @@ function testMission032PolishContracts(): void {
   assert.ok(udSrc.includes('onDismiss={() => setAiError(\'\')}'), 'UserDashboard aiError must use dismissible ErrorState');
   assert.ok(udSrc.includes('onDismiss={() => setDispatchError(\'\')}'), 'UserDashboard dispatchError must use dismissible ErrorState');
   assert.ok(udSrc.includes('aria-label="Remove attachment"'), 'UserDashboard attachment removal must retain accessible label');
-  assert.ok(udSrc.includes('handlePickCategoryDirect(cat.id, sub)'), 'UserDashboard Categories tab must keep quick-pick behavior');
+  assert.ok(udSrc.includes('handlePickCategoryDirect(catId, sub)'), 'UserDashboard Categories tab must keep quick-pick behavior via VisualServiceDiscovery');
   assert.ok(udSrc.includes('tabular-nums'), 'UserDashboard discovery metrics must use tabular-nums');
 
   // Regression guards from Stage 1 diff review (CSS cascade, busy isolation, focus preservation)
@@ -472,7 +482,7 @@ function testMission032PolishContracts(): void {
   assert.ok(slotSrc.includes('bg-[var(--brand)] text-[var(--brand-ink)]'), 'SlotPickerCard selected slot must use WCAG AA semantic brand tokens');
   assert.equal(slotSrc.includes('bg-teal-600 text-white'), false, 'SlotPickerCard must not use low-contrast bg-teal-600 text-white (3.67:1)');
   assert.ok(slotSrc.includes('min-h-[40px]'), 'SlotPickerCard controls must meet 40px touch floor');
-  assert.ok(entrySrc.includes('Admin Portal'), 'EntryScreen footer must retain Admin Portal link');
+  assert.equal(entrySrc.includes("tr(lang, 'entryAdminPortal')"), false, 'EntryScreen footer must NOT publicly advertise the developer-only Admin Portal link');
   assert.equal(udSrc.includes('min-h-[38px]'), false, 'UserDashboard sidebar footer buttons must meet 40px touch floor');
 
   // Anti-regression: zero static pill badge borders introduced on StatusBadge usage
@@ -669,16 +679,24 @@ function testBatch1PrivacyPrefsAndGlobalHelpContracts(): void {
   assert.ok(bannerSrc.includes('termsGateActive'), 'Banner must not stack behind mandatory live Terms gate');
   const prefsModalSrc = readSource('src/components/PrivacyPreferencesModal.tsx');
   assert.ok(prefsModalSrc.includes('role="switch"') && prefsModalSrc.includes('aria-checked={enabled}'));
-  assert.ok(prefsModalSrc.includes('Always on'), 'Essential storage must be clearly labeled always on');
+  assert.ok(prefsModalSrc.includes('Always on') || prefsModalSrc.includes("tr(lang, 'privAlwaysOn')"), 'Essential storage must be clearly labeled always on');
 
   // 4. GlobalNavDrawer accessibility & Help/Feedback separation
   const drawerSrc = readSource('src/components/GlobalNavDrawer.tsx');
   assert.ok(drawerSrc.includes('role="dialog"') && drawerSrc.includes('aria-modal="true"'));
   assert.ok(drawerSrc.includes("event.key === 'Escape'") && drawerSrc.includes('prev?.isConnected'));
-  assert.ok(drawerSrc.includes('Help Centre &amp; FAQs') && drawerSrc.includes('Send Feedback') && drawerSrc.includes('Privacy Preferences'));
+  assert.ok(
+    (drawerSrc.includes('Help Centre &amp; FAQs') || drawerSrc.includes("tr(lang, 'navHelpCentreFaqs')")) &&
+      (drawerSrc.includes('Send Feedback') || drawerSrc.includes("tr(lang, 'sendFeedback')")) &&
+      (drawerSrc.includes('Privacy Preferences') || drawerSrc.includes("tr(lang, 'privacyPreferences')"))
+  );
 
   const feedbackSrc = readSource('src/components/FeedbackModal.tsx');
-  assert.ok(feedbackSrc.includes('Not for booking disputes or safety emergencies'), 'FeedbackModal must distinguish itself from official complaints');
+  assert.ok(
+    feedbackSrc.includes('Not for booking disputes or safety emergencies') ||
+      feedbackSrc.includes("tr(lang, 'fbWarningStrong')"),
+    'FeedbackModal must distinguish itself from official complaints'
+  );
   assert.ok(feedbackSrc.includes('aria-pressed={active}'), 'Feedback rating buttons must expose aria-pressed');
 
   const helpSrc = readSource('src/components/HelpCenterModal.tsx');
@@ -946,13 +964,19 @@ function testProductExperienceCorrectionContracts(): void {
   }
   const authSrc = readSource('src/components/AuthPortal.tsx');
   assert.ok(authSrc.includes('<GoogleGIcon'), 'AuthPortal must render GoogleGIcon inside Continue with Google');
-  assert.ok(authSrc.includes('Continue with Google'));
+  assert.ok(authSrc.includes('authContinueGoogle'), 'AuthPortal must reference authContinueGoogle i18n key');
 
   // 5. Role-based GlobalNavDrawer & Guest Find Professionals
   const drawerSrc = readSource('src/components/GlobalNavDrawer.tsx');
   assert.ok(drawerSrc.includes('canShowAdminNav'), 'Admin navigation must be strictly gated');
-  assert.ok(drawerSrc.includes('Find Professionals') && drawerSrc.includes('Browse Services'));
-  assert.ok(drawerSrc.includes('Earnings & Transactions') && drawerSrc.includes('Saved Professionals'));
+  assert.ok(
+    (drawerSrc.includes('Find Professionals') || drawerSrc.includes("tr(lang, 'findProsButton')")) &&
+      (drawerSrc.includes('Browse Services') || drawerSrc.includes("tr(lang, 'browseServices')"))
+  );
+  assert.ok(
+    (drawerSrc.includes('Earnings & Transactions') || drawerSrc.includes("tr(lang, 'navEarningsTransactions')")) &&
+      (drawerSrc.includes('Saved Professionals') || drawerSrc.includes("tr(lang, 'navSavedPros')"))
+  );
 
   const entrySrc = readSource('src/components/EntryScreen.tsx');
   assert.ok(entrySrc.includes('<FindProfessionalsPanel'), 'Guests must be able to browse/search professionals directly');
@@ -1016,7 +1040,7 @@ function testMasterBrandAndLaunchReadinessContracts(): void {
   assert.ok(readSource('src/components/DurustoLogo.tsx').includes(TAGLINE), 'DurustoLogo must export exact official tagline');
   assert.ok(readSource('index.html').includes(TAGLINE), 'index.html must include exact official tagline');
   assert.ok(readSource('index.html').includes('/brand/durusto-favicon.svg'), 'index.html must reference official SVG favicon');
-  assert.ok(readSource('src/data/i18n.ts').includes(TAGLINE), 'i18n EN brandTagline must match official tagline exactly');
+  assert.ok(readSource('src/data/i18n/en.ts').includes(TAGLINE), 'i18n EN brandTagline must match official tagline exactly');
 
   // 3. First-visit cinematic BrandIntroSplash invariants
   const splashSrc = readSource('src/components/BrandIntroSplash.tsx');

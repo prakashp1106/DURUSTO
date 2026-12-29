@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="Key duplication">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f3f2ee"/>
+      <stop offset="100%" stop-color="#e4e1d8"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#354f52"/>
+      <stop offset="100%" stop-color="#1d2729"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#e4e1d8" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#1d2729" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <line x1="0" y1="56" x2="480" y2="56" stroke="#c9c4b8" stroke-width="1" opacity="0.55"/><line x1="0" y1="96" x2="480" y2="96" stroke="#c9c4b8" stroke-width="1" opacity="0.55"/><line x1="0" y1="136" x2="480" y2="136" stroke="#c9c4b8" stroke-width="1" opacity="0.55"/><line x1="0" y1="176" x2="480" y2="176" stroke="#c9c4b8" stroke-width="1" opacity="0.55"/><line x1="0" y1="216" x2="480" y2="216" stroke="#c9c4b8" stroke-width="1" opacity="0.55"/>
+  <rect x="0" y="262" width="480" height="98" fill="#cfcbc0"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#c9c4b8" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="118" ry="16" fill="#1d2729" opacity="0.09"/>
+  <circle cx="314" cy="88" r="32" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <g transform="translate(184,172) rotate(-28)">
+          <circle cx="-46" cy="0" r="32" fill="#b9832f"/>
+          <circle cx="-54" cy="0" r="9" fill="#e4e1d8"/>
+          <rect x="-14" y="-9" width="96" height="18" rx="6" fill="#b9832f"/>
+          <rect x="46" y="9" width="12" height="18" rx="3" fill="#b9832f"/>
+          <rect x="64" y="9" width="12" height="12" rx="3" fill="#b9832f"/>
+        </g>
+        <g transform="translate(274,178) rotate(22)">
+          <circle cx="-46" cy="0" r="32" fill="#a4abb0"/>
+          <circle cx="-54" cy="0" r="9" fill="#e4e1d8"/>
+          <rect x="-14" y="-9" width="96" height="18" rx="6" fill="#a4abb0"/>
+          <rect x="46" y="9" width="12" height="18" rx="3" fill="#a4abb0"/>
+          <rect x="64" y="9" width="12" height="12" rx="3" fill="#a4abb0"/>
+        </g>
+      </g></svg>

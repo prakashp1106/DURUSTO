@@ -1,13 +1,28 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, CheckCircle2, Eye, EyeOff, Info, Loader2 } from 'lucide-react';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  ChevronDown,
+  Eye,
+  EyeOff,
+  Globe,
+  Info,
+  Loader2,
+  Mail,
+  ShieldCheck,
+} from 'lucide-react';
 import { useDurusto } from '../context/DurustoContext';
-import { SERVICE_CATEGORIES } from '../data/categories';
-import { SUPPORTED_LANGUAGES } from '../data/i18n';
-import { ADMIN_EMAIL } from '../lib/firebase';
-import { Button, Card, ErrorState, FormField, Input, Select, StatusBadge, Textarea } from './ui';
+import { getCategoryName, SERVICE_CATEGORIES } from '../data/categories';
+import { getLanguageMeta, tr } from '../data/i18n';
+import { formatVerifiedLocationLabel } from '../lib/locationSearch';
+import { isValidIndianMobile } from '../lib/onboarding';
+import { isValidEmailAddress } from '../lib/firebaseAuthErrors';
+import { Button, Card, ErrorState, Input, Select, StatusBadge, Textarea } from './ui';
 import { GlobalMenuTrigger } from './GlobalMenuTrigger';
 import { GoogleGIcon } from './GoogleGIcon';
 import { DurustoLogo } from './DurustoLogo';
+import { LocationPicker, type LocationPickerValue } from './LocationPicker';
+import { AssistedFieldHeader } from './VoiceAssistControls';
 import type { AccountRole } from '../types';
 
 interface AuthPortalProps {
@@ -19,17 +34,37 @@ interface AuthPortalProps {
 
 const WEEK_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
-export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBack, onSwitchRole }) => {
-  const { lang, signInWithGoogle, registerUserAccount, registerProAccount, enterSandboxRole, openPolicyViewer } = useDurusto();
+export const AuthPortal: React.FC<AuthPortalProps> = ({
+  role,
+  initialMode,
+  onBack,
+  onSwitchRole,
+}) => {
+  const {
+    lang,
+    openLanguagePicker,
+    signInWithGoogle,
+    signInWithEmailPassword,
+    signUpCustomerWithEmailPassword,
+    signUpProWithEmailPassword,
+    sendPasswordReset,
+    enterSandboxRole,
+    openPolicyViewer,
+    roleMismatchNotice,
+    clearRoleMismatchNotice,
+  } = useDurusto();
   const [mode, setMode] = useState<'register' | 'login'>(role === 'ADMIN' ? 'login' : initialMode);
 
   useEffect(() => {
     setMode(role === 'ADMIN' ? 'login' : initialMode);
   }, [initialMode, role]);
-  const [busyAction, setBusyAction] = useState<'google' | 'form' | null>(null);
+
+  const [busyAction, setBusyAction] = useState<'google' | 'form' | 'reset' | null>(null);
   const [error, setError] = useState('');
+  const [actionRequired, setActionRequired] = useState('');
   const [notice, setNotice] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [resetMode, setResetMode] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   const clearFieldError = (key: string) => {
@@ -41,138 +76,226 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBac
     });
   };
 
-  // Common form fields
+  // Common form fields (preserved intact when switching languages!)
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [mobile, setMobile] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [preferredLanguage, setPreferredLanguage] = useState(lang);
-  const [locality, setLocality] = useState('Indiranagar, Bengaluru');
+  const [selectedLocation, setSelectedLocation] = useState<LocationPickerValue>({
+    locality: '',
+    city: '',
+    state: '',
+    postalCode: '',
+  });
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [aiConsentOptIn, setAiConsentOptIn] = useState(false);
 
+  // Sync preferredLanguage draft when user picks a new global language
+  useEffect(() => {
+    setPreferredLanguage(lang);
+  }, [lang]);
+
   // Professional-only onboarding fields
   const [residentialAddress, setResidentialAddress] = useState('');
+  const [licenseRef, setLicenseRef] = useState('');
   const [primaryCategory, setPrimaryCategory] = useState('plumbing');
-  const [selectedSubs, setSelectedSubs] = useState<string[]>(['Water leakage', 'Tap and pipe repair']);
+  const [selectedSubs, setSelectedSubs] = useState<string[]>([
+    'Water leakage',
+    'Tap and pipe repair',
+  ]);
   const [skillsText, setSkillsText] = useState('Pipe leak diagnosis, Bathroom fitting replacement');
   const [yearsExperience, setYearsExperience] = useState('5');
   const [visitCharge, setVisitCharge] = useState('150');
   const [description, setDescription] = useState('');
-  const [workingDays, setWorkingDays] = useState<string[]>(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
+  const [workingDays, setWorkingDays] = useState<string[]>([
+    'Mon',
+    'Tue',
+    'Wed',
+    'Thu',
+    'Fri',
+    'Sat',
+  ]);
   const [workingHours, setWorkingHours] = useState('09:00 – 19:00');
 
-  const selectedCatObj = SERVICE_CATEGORIES.find((c) => c.id === primaryCategory) || SERVICE_CATEGORIES[0];
+  const selectedCatObj =
+    SERVICE_CATEGORIES.find((c) => c.id === primaryCategory) || SERVICE_CATEGORIES[0];
+  const langMeta = getLanguageMeta(preferredLanguage);
 
   const handleGoogleSignIn = async () => {
     setError('');
+    setActionRequired('');
     setNotice('');
     setBusyAction('google');
     try {
       await signInWithGoogle(role);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google sign-in could not be completed.');
+      setError(err instanceof Error ? err.message : tr(lang, 'errGoogleSignIn'));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handlePasswordReset = async () => {
+    setError('');
+    setActionRequired('');
+    setNotice('');
+    if (!email.trim() || !isValidEmailAddress(email)) {
+      setFieldErrors({ email: tr(lang, 'valEmailInvalid') });
+      setError(tr(lang, 'valEmailRequired'));
+      return;
+    }
+    setBusyAction('reset');
+    try {
+      const res = await sendPasswordReset(email.trim());
+      if (!res.ok) {
+        setError(res.error || tr(lang, 'valEmailInvalid'));
+        return;
+      }
+      setNotice(tr(lang, 'authPasswordResetSent'));
+      setResetMode(false);
     } finally {
       setBusyAction(null);
     }
   };
 
   const toggleSub = (sub: string) => {
-    setSelectedSubs((prev) => (prev.includes(sub) ? prev.filter((s) => s !== sub) : [...prev, sub]));
+    setSelectedSubs((prev) =>
+      prev.includes(sub) ? prev.filter((s) => s !== sub) : [...prev, sub]
+    );
   };
 
   const toggleDay = (d: string) => {
-    setWorkingDays((prev) => (prev.includes(d) ? prev.filter((x) => x !== d) : [...prev, d]));
+    setWorkingDays((prev) =>
+      prev.includes(d) ? prev.filter((x) => x !== d) : [...prev, d]
+    );
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setActionRequired('');
     setNotice('');
     setFieldErrors({});
 
-    if (mode === 'login') {
-      const nextErrors: Record<string, string> = {};
-      if (!email.trim()) nextErrors.email = 'Enter your email address.';
-      if (!password) nextErrors.password = 'Enter your password.';
-      if (Object.keys(nextErrors).length > 0) {
-        setFieldErrors(nextErrors);
-        setError('Please enter your email and password, or continue with Google or Demo Experience.');
-        return;
-      }
-      setNotice(
-        'Email and password sign-in is not yet enabled on this service. Please use Continue with Google above, or explore the Demo Experience below.'
-      );
+    if (resetMode) {
+      await handlePasswordReset();
       return;
     }
 
-    const nextErrors: Record<string, string> = {};
-    if (!fullName.trim()) {
-      nextErrors.fullName =
-        role === 'SERVICE_PROFESSIONAL' ? 'Full legal name is required.' : 'Full name is required.';
+    if (mode === 'login') {
+      const nextErrors: Record<string, string> = {};
+      if (!email.trim()) nextErrors.email = tr(lang, 'valEmailRequired');
+      else if (!isValidEmailAddress(email)) nextErrors.email = tr(lang, 'valEmailInvalid');
+      if (!password) nextErrors.password = tr(lang, 'valLoginPasswordRequired');
+      if (Object.keys(nextErrors).length > 0) {
+        setFieldErrors(nextErrors);
+        setError(tr(lang, 'valEnterEmailPassword'));
+        return;
+      }
+      setBusyAction('form');
+      try {
+        const res = await signInWithEmailPassword(email.trim(), password, role);
+        if (!res.ok) {
+          setError(res.error || tr(lang, 'errGoogleSignIn'));
+          if (res.actionRequired) setActionRequired(res.actionRequired);
+        }
+      } finally {
+        setBusyAction(null);
+      }
+      return;
     }
-    if (!email.trim()) nextErrors.email = 'Email address is required.';
-    if (!mobile.trim()) nextErrors.mobile = 'Mobile number is required.';
-    if (password.length < 8) nextErrors.password = 'Password must be at least 8 characters long.';
-    if (password !== confirmPassword) nextErrors.confirmPassword = 'Passwords do not match.';
-    if (!termsAccepted) nextErrors.termsAccepted = 'Accept the Terms and Privacy Policy to continue.';
+
+    const formattedLocality =
+      formatVerifiedLocationLabel(selectedLocation) || selectedLocation.locality.trim();
+
+    const nextErrors: Record<string, string> = {};
+    if (!fullName.trim() || fullName.trim().length < 2) {
+      nextErrors.fullName =
+        role === 'SERVICE_PROFESSIONAL'
+          ? tr(lang, 'valLegalNameRequired')
+          : tr(lang, 'valFullNameRequired');
+    }
+    if (!email.trim()) nextErrors.email = tr(lang, 'valEmailRequired');
+    else if (!isValidEmailAddress(email)) nextErrors.email = tr(lang, 'valEmailInvalid');
+    if (!mobile.trim() || !isValidIndianMobile(mobile)) {
+      nextErrors.mobile = tr(lang, 'valMobileRequired');
+    }
+    if (password.length < 8) nextErrors.password = tr(lang, 'valPasswordMin');
+    if (password !== confirmPassword) nextErrors.confirmPassword = tr(lang, 'valPasswordMismatch');
+    if (!formattedLocality || formattedLocality.length < 3) {
+      nextErrors.locality = tr(lang, 'valLocationRequired');
+    }
+    if (!termsAccepted) nextErrors.termsAccepted = tr(lang, 'valTermsRequired');
     if (role === 'SERVICE_PROFESSIONAL') {
-      if (!residentialAddress.trim()) {
-        nextErrors.residentialAddress =
-          'Residential address is required for private verification records.';
+      if (!residentialAddress.trim() || residentialAddress.trim().length < 8) {
+        nextErrors.residentialAddress = tr(lang, 'valAddressRequired');
       }
       if (selectedSubs.length === 0) {
-        nextErrors.selectedSubs = 'Select at least one qualified subcategory.';
+        nextErrors.selectedSubs = tr(lang, 'valSubcategoryRequired');
       }
     }
 
     if (Object.keys(nextErrors).length > 0) {
       setFieldErrors(nextErrors);
-      setError('Please review the highlighted fields before continuing.');
+      setError(tr(lang, 'valReviewHighlighted'));
       return;
     }
 
     setBusyAction('form');
     try {
       if (role === 'USER') {
-        await registerUserAccount(
-          {
-            displayName: fullName.trim(),
-            email: email.trim(),
-            mobile: mobile.trim(),
-            preferredLanguage,
-            preferredLocality: locality.trim(),
-            termsAccepted,
-            aiConsentOptIn,
-          },
-          true
-        );
+        const res = await signUpCustomerWithEmailPassword({
+          displayName: fullName.trim(),
+          email: email.trim(),
+          password,
+          mobile: mobile.trim(),
+          preferredLanguage,
+          preferredLocality: formattedLocality,
+          termsAccepted,
+          aiConsentOptIn,
+        });
+        if (!res.ok) {
+          setError(res.error || tr(lang, 'valReviewHighlighted'));
+          if (res.actionRequired) setActionRequired(res.actionRequired);
+        }
       } else if (role === 'SERVICE_PROFESSIONAL') {
-        await registerProAccount(
-          {
-            legalName: fullName.trim(),
-            displayName: fullName.trim(),
-            email: email.trim(),
-            mobile: mobile.trim(),
-            residentialAddress: residentialAddress.trim(),
-            locality: locality.trim(),
-            primaryCategory,
-            subcategories: selectedSubs,
-            skills: skillsText
-              .split(',')
-              .map((s) => s.trim())
-              .filter(Boolean),
-            yearsExperience: Math.max(0, Number(yearsExperience) || 0),
-            description: description.trim() || `Qualified ${selectedCatObj.nameEn} specialist.`,
-            visitCharge: Math.max(0, Number(visitCharge) || 150),
-            workingDays,
-            workingHours,
-            preferredLanguage,
-            termsAccepted,
-          },
-          true
-        );
+        const res = await signUpProWithEmailPassword({
+          legalName: fullName.trim(),
+          displayName: fullName.trim(),
+          email: email.trim(),
+          password,
+          mobile: mobile.trim(),
+          residentialAddress: residentialAddress.trim(),
+          licenseRef: licenseRef.trim(),
+          locality: formattedLocality,
+          lat: selectedLocation.latitude,
+          lng: selectedLocation.longitude,
+          formattedAddress: selectedLocation.formattedAddress,
+          city: selectedLocation.city,
+          state: selectedLocation.state,
+          postalCode: selectedLocation.postalCode,
+          placeId: selectedLocation.placeId,
+          eLoc: selectedLocation.eLoc,
+          primaryCategory,
+          subcategories: selectedSubs,
+          skills: skillsText
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean),
+          yearsExperience: Math.max(0, Number(yearsExperience) || 0),
+          description: description.trim() || `Qualified ${selectedCatObj.nameEn} specialist.`,
+          visitCharge: Math.max(0, Number(visitCharge) || 150),
+          workingDays,
+          workingHours,
+          preferredLanguage,
+          termsAccepted,
+        });
+        if (!res.ok) {
+          setError(res.error || tr(lang, 'valReviewHighlighted'));
+          if (res.actionRequired) setActionRequired(res.actionRequired);
+        }
       }
     } finally {
       setBusyAction(null);
@@ -181,382 +304,602 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBac
 
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--ink)]">
-      <header className="border-b border-[var(--line)] bg-[var(--surface)]">
-        <div className="mx-auto flex max-w-4xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
+      <header className="sticky top-0 z-30 border-b border-[var(--line)] bg-[var(--surface)]/95 backdrop-blur-md">
+        <div className="mx-auto flex max-w-4xl items-center justify-between gap-2 px-3 py-3 sm:px-6">
           <button
             type="button"
             onClick={onBack}
-            className="flex min-h-[40px] items-center gap-2 text-sm font-medium text-[var(--muted)] hover:text-[var(--ink)] transition-colors cursor-pointer"
+            className="flex min-h-[40px] shrink-0 items-center gap-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)] transition-colors cursor-pointer sm:text-sm"
           >
-            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-            <span>Back</span>
+            <ArrowLeft className={`h-4 w-4 shrink-0 ${getLanguageMeta(lang).dir === 'rtl' ? 'rotate-180' : ''}`} aria-hidden="true" />
+            <span className="hidden min-[380px]:inline">{tr(lang, 'back')}</span>
           </button>
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex min-h-[40px] items-center rounded-lg cursor-pointer"
+            className="inline-flex min-h-[40px] shrink-0 items-center rounded-lg cursor-pointer"
             aria-label="DURUSTO Home"
           >
             <DurustoLogo variant="horizontal" size="sm" />
           </button>
-          <GlobalMenuTrigger />
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={openLanguagePicker}
+              aria-label={tr(lang, 'language')}
+              className="flex h-10 min-w-[40px] items-center justify-center gap-1.5 rounded-lg border border-[var(--line)] bg-[var(--bg)] px-2 text-xs font-medium text-[var(--ink)] hover:border-[var(--brand)] cursor-pointer sm:px-3"
+            >
+              <Globe className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline max-w-[80px] truncate">{getLanguageMeta(lang).nativeLabel}</span>
+            </button>
+            <GlobalMenuTrigger />
+          </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-3xl px-4 py-8 sm:px-6 sm:py-12">
+      <main className="mx-auto max-w-3xl px-4 py-6 sm:px-6 sm:py-10">
         <Card variant="default" padding="lg">
           <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--line)] pb-5">
             <div className="min-w-0 flex-1">
               <p className="text-xs font-medium text-[var(--brand)]">
                 {role === 'USER'
-                  ? 'User Account'
+                  ? tr(lang, 'authUserAccountLabel')
                   : role === 'SERVICE_PROFESSIONAL'
-                    ? 'Service Professional Onboarding'
-                    : 'Admin Governance Portal'}
+                    ? tr(lang, 'authProAccountLabel')
+                    : tr(lang, 'authAdminAccountLabel')}
               </p>
               <h1 className="font-display mt-1 text-2xl font-bold text-[var(--ink)]">
                 {role === 'ADMIN'
-                  ? 'Sign in to Admin Console'
+                  ? tr(lang, 'authSignInAdmin')
                   : mode === 'register'
                     ? role === 'USER'
-                      ? 'Create your customer account'
-                      : 'Apply as a Service Professional'
-                    : `Log in as ${role === 'USER' ? 'User' : 'Service Professional'}`}
+                      ? tr(lang, 'authCreateCustomerTitle')
+                      : tr(lang, 'authCreateProTitle')
+                    : role === 'USER'
+                      ? tr(lang, 'authLoginCustomerTitle')
+                      : tr(lang, 'authLoginProTitle')}
               </h1>
               <p className="mt-1.5 text-sm leading-relaxed text-[var(--muted)]">
                 {role === 'SERVICE_PROFESSIONAL'
-                  ? 'New applicants are held in Verification Pending and cannot receive service requests until eligibility is reviewed.'
+                  ? tr(lang, 'authProPendingNote')
                   : role === 'ADMIN'
-                    ? `Privileged access is restricted to verified admin email (${ADMIN_EMAIL}) or accounts with a server-issued admin claim in live mode.`
-                    : 'Simple customer verification—no unnecessary sensitive ID documents required.'}
+                    ? 'Privileged access is restricted to allowlisted developer accounts with a server-issued admin or developer claim.'
+                    : tr(lang, 'authCustomerSimpleNote')}
               </p>
             </div>
 
             {role !== 'ADMIN' && (
-              <div className="flex items-center gap-1 rounded-xl bg-[var(--surface-subtle)] p-1 shrink-0" role="group" aria-label="Account mode">
+              <div
+                className="flex items-center gap-1 rounded-xl bg-[var(--surface-subtle)] p-1 shrink-0"
+                role="group"
+                aria-label={tr(lang, 'authAccountModeLabel')}
+              >
                 <button
                   type="button"
                   aria-pressed={mode === 'register'}
                   onClick={() => {
                     setMode('register');
+                    setResetMode(false);
                     setError('');
+                    setActionRequired('');
                     setNotice('');
                     setFieldErrors({});
                   }}
-                  className={`min-h-[40px] rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                    mode === 'register' ? 'bg-[var(--surface)] text-[var(--ink)] border border-[var(--line)]' : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                  className={`min-h-[40px] max-w-full rounded-lg px-3.5 text-xs font-semibold leading-snug transition-colors [overflow-wrap:anywhere] cursor-pointer ${
+                    mode === 'register'
+                      ? 'bg-[var(--surface)] text-[var(--ink)] border border-[var(--line)]'
+                      : 'text-[var(--muted)] hover:text-[var(--ink)]'
                   }`}
                 >
-                  Register
+                  {tr(lang, 'registerCta')}
                 </button>
                 <button
                   type="button"
                   aria-pressed={mode === 'login'}
                   onClick={() => {
                     setMode('login');
+                    setResetMode(false);
                     setError('');
+                    setActionRequired('');
                     setNotice('');
                     setFieldErrors({});
                   }}
-                  className={`min-h-[40px] rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                    mode === 'login' ? 'bg-[var(--surface)] text-[var(--ink)] border border-[var(--line)]' : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                  className={`min-h-[40px] max-w-full rounded-lg px-3.5 text-xs font-semibold leading-snug transition-colors [overflow-wrap:anywhere] cursor-pointer ${
+                    mode === 'login'
+                      ? 'bg-[var(--surface)] text-[var(--ink)] border border-[var(--line)]'
+                      : 'text-[var(--muted)] hover:text-[var(--ink)]'
                   }`}
                 >
-                  Log in
+                  {tr(lang, 'loginCta')}
                 </button>
               </div>
             )}
           </div>
 
-          {/* Clear separation: Secure Google Sign-In vs Demo Experience */}
-          <div className="mt-6 grid gap-4 sm:grid-cols-2">
-            <div className="flex flex-col justify-between rounded-2xl border border-[var(--brand)]/40 bg-[var(--surface)] p-4">
-              <div>
-                <StatusBadge tone="success" label="Secure Sign-In" />
-                <p className="mt-2 text-xs leading-relaxed text-[var(--muted)]">
-                  Sign in with your Google account for your saved bookings, history, and preferences. Signing in does <strong>not</strong> accept Terms or enable optional automated features automatically — you always review and choose explicitly.
-                </p>
+          {/* Primary Google Sign-In Path */}
+          <div className="mt-6 rounded-2xl border border-[var(--brand)]/35 bg-[var(--surface-subtle)]/60 p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <StatusBadge tone="success" label={tr(lang, 'authSecureSignInBadge')} />
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--muted)]">
+                <ShieldCheck className="h-3.5 w-3.5 text-[var(--brand)] shrink-0" aria-hidden="true" />
+                {tr(lang, 'authLiveAccountTag')}
+              </span>
+            </div>
+            <p className="mt-2.5 text-xs leading-relaxed text-[var(--ink)] font-medium">
+              {tr(lang, 'onbGoogleAuthStepNote')}
+            </p>
+            <p className="mt-1 text-xs leading-relaxed text-[var(--muted)]">
+              {tr(lang, 'authGoogleDesc')}
+            </p>
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              aria-busy={busyAction === 'google' || undefined}
+              onClick={handleGoogleSignIn}
+              data-testid="google-live-auth-btn"
+              className="mt-4 inline-flex min-h-[46px] w-full items-center justify-center gap-2.5 rounded-xl border border-[#747775]/45 bg-white px-4 py-2.5 text-sm font-semibold text-[#1f1f1f] transition-colors hover:bg-[#f8f9fa] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+            >
+              {busyAction === 'google' ? (
+                <Loader2 className="h-4 w-4 animate-spin text-[#1f1f1f] shrink-0" aria-hidden="true" />
+              ) : (
+                <GoogleGIcon className="h-[18px] w-[18px] shrink-0" />
+              )}
+              <span>{tr(lang, 'authContinueGoogle')}</span>
+            </button>
+          </div>
+
+          {roleMismatchNotice && (
+            <div
+              role="status"
+              className="mt-4 flex items-start justify-between gap-2.5 rounded-xl border border-[var(--amber)]/50 bg-[var(--amber-soft)] p-3.5 text-xs text-[var(--amber-ink)]"
+            >
+              <div className="flex items-start gap-2">
+                <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <div>
+                  <p className="font-semibold">{tr(lang, 'onbRoleMismatchTitle')}</p>
+                  <p className="mt-0.5 leading-relaxed">{roleMismatchNotice.message}</p>
+                </div>
               </div>
               <button
                 type="button"
-                disabled={busyAction !== null}
-                aria-busy={busyAction === 'google' || undefined}
-                onClick={handleGoogleSignIn}
-                className="mt-4 inline-flex min-h-[44px] w-full items-center justify-center gap-2.5 rounded-xl border border-[#747775]/45 bg-white px-4 py-2.5 text-sm font-semibold text-[#1f1f1f] transition-colors hover:bg-[#f8f9fa] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+                onClick={clearRoleMismatchNotice}
+                className="shrink-0 font-semibold underline cursor-pointer"
               >
-                {busyAction === 'google' ? (
-                  <Loader2 className="h-4 w-4 animate-spin text-[#1f1f1f] shrink-0" aria-hidden="true" />
-                ) : (
-                  <GoogleGIcon className="h-[18px] w-[18px] shrink-0" />
-                )}
-                <span>Continue with Google</span>
+                {tr(lang, 'close')}
               </button>
             </div>
-
-            <Card variant="subtle" padding="sm" className="flex flex-col justify-between">
-              <div>
-                <StatusBadge tone="warning" label="Demo Experience" />
-                <p className="mt-2 text-xs leading-relaxed text-[var(--muted)]">
-                  Explore DURUSTO using sample profiles and bookings stored only in this browser. Nothing is added to live accounts.
-                </p>
-              </div>
-              <Button
-                variant="secondary"
-                size="lg"
-                fullWidth
-                disabled={busyAction !== null}
-                onClick={() => enterSandboxRole(role)}
-                className="mt-4"
-              >
-                <span>
-                  {role === 'ADMIN'
-                    ? 'Explore Admin Demo'
-                    : `Explore ${role === 'USER' ? 'Customer' : 'Professional'} Demo`}
-                </span>
-              </Button>
-            </Card>
-          </div>
+          )}
 
           {error && (
-            <ErrorState compact message={error} onDismiss={() => setError('')} className="mt-5" />
+            <div className="mt-5 space-y-2">
+              <ErrorState
+                compact
+                message={error}
+                onDismiss={() => {
+                  setError('');
+                  setActionRequired('');
+                }}
+              />
+              {actionRequired && (
+                <p className="rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] px-3.5 py-2.5 text-[11px] leading-relaxed text-[var(--muted)]">
+                  <strong className="font-semibold text-[var(--ink)]">{tr(lang, 'authConfigActionLabel')}:</strong>{' '}
+                  {actionRequired}
+                </p>
+              )}
+            </div>
           )}
 
           {notice && (
-            <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-[var(--amber)]/50 bg-[var(--amber-soft)] p-3.5 text-sm text-[var(--amber-ink)]" role="status">
-              <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <div
+              className="mt-4 flex items-start gap-2.5 rounded-xl border border-emerald-500/40 bg-emerald-50 p-3.5 text-sm text-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200"
+              role="status"
+            >
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
               <span>{notice}</span>
             </div>
           )}
 
+          {/* Primary Email & Password Live Authentication / Registration Form */}
           {role !== 'ADMIN' && (
-            <form onSubmit={handleSubmit} noValidate className="mt-6 space-y-5 border-t border-[var(--line)] pt-6">
-              <p className="text-xs text-[var(--muted)]">
-                {mode === 'register'
-                  ? 'Registration below creates a browser-only demo profile so you can explore the complete onboarding and verification steps.'
-                  : 'Use Continue with Google for your account, or check email/password sign-in availability below.'}
-              </p>
+            <form
+              onSubmit={handleSubmit}
+              noValidate
+              data-testid={mode === 'register' ? 'registration-form' : 'login-form'}
+              className="mt-6 space-y-5 border-t border-[var(--line)] pt-6"
+            >
+              <div className="flex items-center gap-2">
+                <Mail className="h-4 w-4 text-[var(--brand)] shrink-0" aria-hidden="true" />
+                <h2 className="font-display text-base font-bold text-[var(--ink)]">
+                  {resetMode
+                    ? tr(lang, 'authResetPasswordTitle')
+                    : mode === 'register'
+                      ? tr(lang, 'authEmailRegisterHeading')
+                      : tr(lang, 'authEmailLoginHeading')}
+                </h2>
+              </div>
 
-              <div className="grid gap-4 sm:grid-cols-2">
-                {mode === 'register' && (
-                  <FormField
-                    label={role === 'SERVICE_PROFESSIONAL' ? 'Full Legal Name' : 'Full Name'}
-                    required
-                    error={fieldErrors.fullName}
-                  >
-                    {(fp) => (
-                      <Input
-                        {...fp}
-                        type="text"
-                        autoComplete="name"
-                        value={fullName}
-                        onChange={(e) => {
-                          setFullName(e.target.value);
-                          clearFieldError('fullName');
-                        }}
-                        placeholder={role === 'SERVICE_PROFESSIONAL' ? 'As on official ID record' : 'Your full name'}
-                      />
-                    )}
-                  </FormField>
-                )}
-
-                <FormField label="Email" required error={fieldErrors.email}>
-                  {(fp) => (
-                    <Input
-                      {...fp}
-                      type="email"
-                      autoComplete="email"
-                      value={email}
-                      onChange={(e) => {
-                        setEmail(e.target.value);
-                        clearFieldError('email');
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] [&>*]:min-w-0">
+                {mode === 'register' && !resetMode && (
+                  <div className="min-w-0">
+                    <AssistedFieldHeader
+                      fieldId={role === 'SERVICE_PROFESSIONAL' ? 'legalName' : 'fullName'}
+                      lang={lang}
+                      htmlFor="auth-fullname"
+                      showMic
+                      currentValue={fullName}
+                      onValueChange={(next) => {
+                        setFullName(next);
+                        clearFieldError('fullName');
                       }}
-                      placeholder="name@example.com"
                     />
-                  )}
-                </FormField>
-
-                {mode === 'register' && (
-                  <FormField label="Mobile Number" required error={fieldErrors.mobile}>
-                    {(fp) => (
-                      <Input
-                        {...fp}
-                        type="tel"
-                        autoComplete="tel"
-                        value={mobile}
-                        onChange={(e) => {
-                          setMobile(e.target.value);
-                          clearFieldError('mobile');
-                        }}
-                        placeholder="+91 98XXXXXXXX"
-                      />
+                    <Input
+                      id="auth-fullname"
+                      type="text"
+                      autoComplete="name"
+                      aria-invalid={fieldErrors.fullName ? true : undefined}
+                      value={fullName}
+                      onChange={(e) => {
+                        setFullName(e.target.value);
+                        clearFieldError('fullName');
+                      }}
+                      placeholder={
+                        role === 'SERVICE_PROFESSIONAL'
+                          ? tr(lang, 'authLegalNamePlaceholder')
+                          : tr(lang, 'authFullNamePlaceholder')
+                      }
+                    />
+                    {fieldErrors.fullName && (
+                      <p role="alert" className="mt-1 text-xs font-medium text-[var(--danger-ink)]">
+                        {fieldErrors.fullName}
+                      </p>
                     )}
-                  </FormField>
+                  </div>
                 )}
 
-                <FormField
-                  label="Password"
-                  required
-                  hint={mode === 'register' ? 'Minimum 8 characters.' : undefined}
-                  error={fieldErrors.password}
-                >
-                  {(fp) => (
+                <div className={resetMode ? 'sm:col-span-2' : undefined}>
+                  <AssistedFieldHeader
+                    fieldId="email"
+                    lang={lang}
+                    htmlFor="auth-email"
+                    showMic
+                    currentValue={email}
+                    onValueChange={(next) => {
+                      setEmail(next);
+                      clearFieldError('email');
+                    }}
+                  />
+                  <Input
+                    id="auth-email"
+                    type="email"
+                    autoComplete="email"
+                    aria-invalid={fieldErrors.email ? true : undefined}
+                    value={email}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      clearFieldError('email');
+                    }}
+                    placeholder={tr(lang, 'authEmailPlaceholder')}
+                  />
+                  {fieldErrors.email && (
+                    <p role="alert" className="mt-1 text-xs font-medium text-[var(--danger-ink)]">
+                      {fieldErrors.email}
+                    </p>
+                  )}
+                </div>
+
+                {mode === 'register' && !resetMode && (
+                  <div>
+                    <AssistedFieldHeader
+                      fieldId="mobile"
+                      lang={lang}
+                      htmlFor="auth-mobile"
+                      showMic
+                      currentValue={mobile}
+                      onValueChange={(next) => {
+                        setMobile(next);
+                        clearFieldError('mobile');
+                      }}
+                    />
+                    <Input
+                      id="auth-mobile"
+                      type="tel"
+                      autoComplete="tel"
+                      aria-invalid={fieldErrors.mobile ? true : undefined}
+                      value={mobile}
+                      onChange={(e) => {
+                        setMobile(e.target.value);
+                        clearFieldError('mobile');
+                      }}
+                      placeholder={tr(lang, 'authMobilePlaceholder')}
+                    />
+                    {fieldErrors.mobile && (
+                      <p role="alert" className="mt-1 text-xs font-medium text-[var(--danger-ink)]">
+                        {fieldErrors.mobile}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {!resetMode && (
+                  <div>
+                    <AssistedFieldHeader
+                      fieldId={mode === 'login' ? 'loginPassword' : 'password'}
+                      lang={lang}
+                      htmlFor="auth-password"
+                    />
                     <div className="relative">
                       <Input
-                        {...fp}
+                        id="auth-password"
                         type={showPassword ? 'text' : 'password'}
                         autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                        aria-invalid={fieldErrors.password ? true : undefined}
                         value={password}
                         onChange={(e) => {
                           setPassword(e.target.value);
                           clearFieldError('password');
                         }}
-                        placeholder="Min. 8 characters"
-                        className="pr-11"
+                        placeholder={
+                          mode === 'login'
+                            ? tr(lang, 'authLoginPasswordPlaceholder')
+                            : tr(lang, 'authPasswordHint')
+                        }
+                        className="pe-11"
                       />
                       <button
                         type="button"
                         onClick={() => setShowPassword((v) => !v)}
-                        aria-label={showPassword ? 'Hide password' : 'Show password'}
-                        className="absolute right-0.5 top-0.5 flex h-[40px] w-[40px] items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
+                        aria-label={
+                          showPassword ? tr(lang, 'authHidePassword') : tr(lang, 'authShowPassword')
+                        }
+                        className="absolute end-0.5 top-0.5 flex h-[40px] w-[40px] items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
                       >
-                        {showPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
+                        {showPassword ? (
+                          <EyeOff className="h-4 w-4" aria-hidden="true" />
+                        ) : (
+                          <Eye className="h-4 w-4" aria-hidden="true" />
+                        )}
                       </button>
                     </div>
-                  )}
-                </FormField>
-
-                {mode === 'register' && (
-                  <FormField label="Confirm Password" required error={fieldErrors.confirmPassword}>
-                    {(fp) => (
-                      <Input
-                        {...fp}
-                        type={showPassword ? 'text' : 'password'}
-                        autoComplete="new-password"
-                        value={confirmPassword}
-                        onChange={(e) => {
-                          setConfirmPassword(e.target.value);
-                          clearFieldError('confirmPassword');
-                        }}
-                        placeholder="Re-enter password"
-                      />
+                    {fieldErrors.password && (
+                      <p role="alert" className="mt-1 text-xs font-medium text-[var(--danger-ink)]">
+                        {fieldErrors.password}
+                      </p>
                     )}
-                  </FormField>
+                  </div>
                 )}
 
-                {mode === 'register' && (
-                  <FormField label="Preferred Language">
-                    {(fp) => (
-                      <Select
-                        {...fp}
-                        value={preferredLanguage}
-                        onChange={(e) => setPreferredLanguage(e.target.value)}
-                      >
-                        {SUPPORTED_LANGUAGES.map((l) => (
-                          <option key={l.code} value={l.code}>
-                            {l.nativeLabel} ({l.englishLabel})
-                          </option>
-                        ))}
-                      </Select>
-                    )}
-                  </FormField>
+                {mode === 'login' && !resetMode && (
+                  <div className="sm:col-span-2 flex justify-end -mt-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResetMode(true);
+                        setError('');
+                        setActionRequired('');
+                        setNotice('');
+                      }}
+                      data-testid="forgot-password-btn"
+                      className="inline-flex min-h-[36px] items-center text-xs font-semibold text-[var(--brand)] hover:underline cursor-pointer"
+                    >
+                      {tr(lang, 'authForgotPassword')}
+                    </button>
+                  </div>
                 )}
 
-                {mode === 'register' && (
-                  <FormField
-                    label={role === 'SERVICE_PROFESSIONAL' ? 'Service Operating Locality' : 'Preferred Locality'}
-                    className="sm:col-span-2"
-                  >
-                    {(fp) => (
-                      <Input
-                        {...fp}
-                        type="text"
-                        value={locality}
-                        onChange={(e) => setLocality(e.target.value)}
-                        placeholder="e.g., Indiranagar, Bengaluru"
-                      />
+                {resetMode && (
+                  <div className="sm:col-span-2 flex items-center justify-between gap-2 text-xs text-[var(--muted)]">
+                    <span>{tr(lang, 'authResetPasswordDesc')}</span>
+                    <button
+                      type="button"
+                      onClick={() => setResetMode(false)}
+                      className="shrink-0 font-semibold text-[var(--brand)] hover:underline cursor-pointer"
+                    >
+                      {tr(lang, 'back')}
+                    </button>
+                  </div>
+                )}
+
+                {mode === 'register' && !resetMode && (
+                  <div>
+                    <AssistedFieldHeader
+                      fieldId="confirmPassword"
+                      lang={lang}
+                      htmlFor="auth-confirm-password"
+                    />
+                    <Input
+                      id="auth-confirm-password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      aria-invalid={fieldErrors.confirmPassword ? true : undefined}
+                      value={confirmPassword}
+                      onChange={(e) => {
+                        setConfirmPassword(e.target.value);
+                        clearFieldError('confirmPassword');
+                      }}
+                      placeholder={tr(lang, 'authReenterPassword')}
+                    />
+                    {fieldErrors.confirmPassword && (
+                      <p role="alert" className="mt-1 text-xs font-medium text-[var(--danger-ink)]">
+                        {fieldErrors.confirmPassword}
+                      </p>
                     )}
-                  </FormField>
+                  </div>
+                )}
+
+                {mode === 'register' && !resetMode && (
+                  <div>
+                    <AssistedFieldHeader fieldId="preferredLanguage" lang={lang} />
+                    <button
+                      type="button"
+                      onClick={openLanguagePicker}
+                      className="flex min-h-[42px] w-full items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3 text-sm text-[var(--ink)] hover:border-[var(--brand)] cursor-pointer"
+                    >
+                      <span className="inline-flex min-w-0 items-center gap-2 truncate">
+                        <Globe className="h-4 w-4 shrink-0 text-[var(--brand)]" aria-hidden="true" />
+                        <span dir={langMeta.dir} className="truncate font-medium">
+                          {langMeta.nativeLabel}
+                        </span>
+                        <span className="text-xs text-[var(--muted)]">({langMeta.englishLabel})</span>
+                      </span>
+                      <ChevronDown className="h-4 w-4 shrink-0 text-[var(--muted)]" aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
+
+                {mode === 'register' && !resetMode && (
+                  <div className="sm:col-span-2">
+                    <AssistedFieldHeader
+                      fieldId={
+                        role === 'SERVICE_PROFESSIONAL' ? 'operatingLocality' : 'preferredLocality'
+                      }
+                      lang={lang}
+                    />
+                    <LocationPicker
+                      lang={lang}
+                      value={selectedLocation}
+                      onChange={(next) => {
+                        setSelectedLocation(next);
+                        clearFieldError('locality');
+                      }}
+                      title={
+                        role === 'SERVICE_PROFESSIONAL'
+                          ? tr(lang, 'authOperatingLocality')
+                          : tr(lang, 'authPreferredLocality')
+                      }
+                      showStreetAddress={false}
+                      showConfirmButton
+                      mapHeightClass="h-[220px]"
+                    />
+                    {fieldErrors.locality && (
+                      <p role="alert" className="mt-1.5 text-xs font-medium text-[var(--danger-ink)]">
+                        {fieldErrors.locality}
+                      </p>
+                    )}
+                  </div>
                 )}
               </div>
 
               {/* Service Professional Extra Onboarding */}
-              {mode === 'register' && role === 'SERVICE_PROFESSIONAL' && (
+              {mode === 'register' && !resetMode && role === 'SERVICE_PROFESSIONAL' && (
                 <div className="space-y-5 border-t border-[var(--line)] pt-5">
-                  <h2 className="font-display text-base font-bold text-[var(--ink)]">Professional Profile &amp; Eligibility Details</h2>
+                  <h3 className="font-display text-base font-bold text-[var(--ink)]">
+                    {tr(lang, 'authProSectionHeading')}
+                  </h3>
 
-                  <FormField
-                    label="Residential Address (Private to verification admins)"
-                    required
-                    hint="Never displayed publicly to customers."
-                    error={fieldErrors.residentialAddress}
-                  >
-                    {(fp) => (
-                      <Textarea
-                        {...fp}
-                        rows={2}
-                        value={residentialAddress}
-                        onChange={(e) => {
-                          setResidentialAddress(e.target.value);
-                          clearFieldError('residentialAddress');
-                        }}
-                        placeholder="Enter street address for verification records"
-                      />
+                  <div>
+                    <AssistedFieldHeader
+                      fieldId="residentialAddress"
+                      lang={lang}
+                      htmlFor="pro-res-address"
+                      showMic
+                      currentValue={residentialAddress}
+                      onValueChange={(next) => {
+                        setResidentialAddress(next);
+                        clearFieldError('residentialAddress');
+                      }}
+                    />
+                    <Textarea
+                      id="pro-res-address"
+                      rows={2}
+                      aria-invalid={fieldErrors.residentialAddress ? true : undefined}
+                      value={residentialAddress}
+                      onChange={(e) => {
+                        setResidentialAddress(e.target.value);
+                        clearFieldError('residentialAddress');
+                      }}
+                      placeholder={tr(lang, 'authResidentialAddressPlaceholder')}
+                    />
+                    {fieldErrors.residentialAddress && (
+                      <p role="alert" className="mt-1 text-xs font-medium text-[var(--danger-ink)]">
+                        {fieldErrors.residentialAddress}
+                      </p>
                     )}
-                  </FormField>
-
-                  <div className="grid gap-4 sm:grid-cols-3">
-                    <FormField label="Primary Category">
-                      {(fp) => (
-                        <Select
-                          {...fp}
-                          value={primaryCategory}
-                          onChange={(e) => {
-                            setPrimaryCategory(e.target.value);
-                            setSelectedSubs([]);
-                            clearFieldError('selectedSubs');
-                          }}
-                        >
-                          {SERVICE_CATEGORIES.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.nameEn}
-                            </option>
-                          ))}
-                        </Select>
-                      )}
-                    </FormField>
-                    <FormField label="Years Experience">
-                      {(fp) => (
-                        <Input
-                          {...fp}
-                          type="number"
-                          min={0}
-                          max={60}
-                          value={yearsExperience}
-                          onChange={(e) => setYearsExperience(e.target.value)}
-                          className="font-mono-data tabular-nums"
-                        />
-                      )}
-                    </FormField>
-                    <FormField label="Visit Charge (₹)">
-                      {(fp) => (
-                        <Input
-                          {...fp}
-                          type="number"
-                          min={0}
-                          value={visitCharge}
-                          onChange={(e) => setVisitCharge(e.target.value)}
-                          className="font-mono-data tabular-nums"
-                        />
-                      )}
-                    </FormField>
                   </div>
 
                   <div>
-                    <p className="text-xs font-semibold text-[var(--ink)]">
-                      Qualified Subcategories (select specifically)
-                      <span className="ml-0.5 text-[var(--danger)]" aria-hidden="true">*</span>
-                    </p>
-                    <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="Qualified subcategories">
+                    <AssistedFieldHeader
+                      fieldId="licenseRef"
+                      lang={lang}
+                      htmlFor="pro-license"
+                      showMic
+                      currentValue={licenseRef}
+                      onValueChange={setLicenseRef}
+                    />
+                    <Input
+                      id="pro-license"
+                      type="text"
+                      value={licenseRef}
+                      onChange={(e) => setLicenseRef(e.target.value)}
+                      placeholder={tr(lang, 'authLicensePlaceholder')}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 items-end gap-4 sm:grid-cols-[repeat(3,minmax(0,1fr))] [&>*]:min-w-0">
+                    <div className="min-w-0">
+                      <AssistedFieldHeader
+                        fieldId="primaryCategory"
+                        lang={lang}
+                        htmlFor="pro-category"
+                        showInlineHelp={false}
+                      />
+                      <Select
+                        id="pro-category"
+                        value={primaryCategory}
+                        onChange={(e) => {
+                          setPrimaryCategory(e.target.value);
+                          setSelectedSubs([]);
+                          clearFieldError('selectedSubs');
+                        }}
+                      >
+                        {SERVICE_CATEGORIES.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {getCategoryName(c.id, lang)}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    <div>
+                      <AssistedFieldHeader
+                        fieldId="yearsExperience"
+                        lang={lang}
+                        htmlFor="pro-years"
+                        showInlineHelp={false}
+                      />
+                      <Input
+                        id="pro-years"
+                        type="number"
+                        min={0}
+                        max={60}
+                        value={yearsExperience}
+                        onChange={(e) => setYearsExperience(e.target.value)}
+                        className="font-mono-data tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <AssistedFieldHeader
+                        fieldId="visitCharge"
+                        lang={lang}
+                        htmlFor="pro-charge"
+                        showInlineHelp={false}
+                      />
+                      <Input
+                        id="pro-charge"
+                        type="number"
+                        min={0}
+                        value={visitCharge}
+                        onChange={(e) => setVisitCharge(e.target.value)}
+                        className="font-mono-data tabular-nums"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <AssistedFieldHeader fieldId="subcategories" lang={lang} />
+                    <div
+                      className="mt-2 flex flex-wrap gap-2"
+                      role="group"
+                      aria-label={tr(lang, 'authSubcategoriesLabel')}
+                    >
                       {selectedCatObj.subcategories.map((sub) => {
                         const active = selectedSubs.includes(sub);
                         return (
@@ -586,32 +929,48 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBac
                     )}
                   </div>
 
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <FormField label="Specific Skills (comma separated)">
-                      {(fp) => (
-                        <Input
-                          {...fp}
-                          type="text"
-                          value={skillsText}
-                          onChange={(e) => setSkillsText(e.target.value)}
-                        />
-                      )}
-                    </FormField>
-                    <FormField label="Working Hours">
-                      {(fp) => (
-                        <Input
-                          {...fp}
-                          type="text"
-                          value={workingHours}
-                          onChange={(e) => setWorkingHours(e.target.value)}
-                        />
-                      )}
-                    </FormField>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] [&>*]:min-w-0">
+                    <div className="min-w-0">
+                      <AssistedFieldHeader
+                        fieldId="skills"
+                        lang={lang}
+                        htmlFor="pro-skills"
+                        showMic
+                        currentValue={skillsText}
+                        onValueChange={setSkillsText}
+                      />
+                      <Input
+                        id="pro-skills"
+                        type="text"
+                        value={skillsText}
+                        onChange={(e) => setSkillsText(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <AssistedFieldHeader
+                        fieldId="workingHours"
+                        lang={lang}
+                        htmlFor="pro-hours"
+                        showMic
+                        currentValue={workingHours}
+                        onValueChange={setWorkingHours}
+                      />
+                      <Input
+                        id="pro-hours"
+                        type="text"
+                        value={workingHours}
+                        onChange={(e) => setWorkingHours(e.target.value)}
+                      />
+                    </div>
                   </div>
 
                   <div>
-                    <p className="text-xs font-semibold text-[var(--ink)]">Working Days</p>
-                    <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="Working days">
+                    <AssistedFieldHeader fieldId="workingDays" lang={lang} showInlineHelp={false} />
+                    <div
+                      className="mt-2 flex flex-wrap gap-2"
+                      role="group"
+                      aria-label={tr(lang, 'authWorkingDaysLabel')}
+                    >
                       {WEEK_DAYS.map((day) => {
                         const active = workingDays.includes(day);
                         return (
@@ -633,22 +992,28 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBac
                     </div>
                   </div>
 
-                  <FormField label="Professional Description">
-                    {(fp) => (
-                      <Textarea
-                        {...fp}
-                        rows={2}
-                        value={description}
-                        onChange={(e) => setDescription(e.target.value)}
-                        placeholder="Describe your hands-on experience, tools, and safety practices."
-                      />
-                    )}
-                  </FormField>
+                  <div>
+                    <AssistedFieldHeader
+                      fieldId="proDescription"
+                      lang={lang}
+                      htmlFor="pro-description"
+                      showMic
+                      currentValue={description}
+                      onValueChange={setDescription}
+                    />
+                    <Textarea
+                      id="pro-description"
+                      rows={2}
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                      placeholder={tr(lang, 'authProDescPlaceholder')}
+                    />
+                  </div>
                 </div>
               )}
 
-              {mode === 'register' && (
-                <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] p-4">
+              {mode === 'register' && !resetMode && (
+                <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-4">
                   <div>
                     <label className="flex min-h-[40px] items-start gap-2.5 text-xs text-[var(--ink)] cursor-pointer">
                       <input
@@ -662,7 +1027,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBac
                         className="mt-0.5 h-4 w-4 accent-[var(--brand)] shrink-0"
                       />
                       <span className="leading-relaxed">
-                        <strong className="font-semibold">Required:</strong> I have reviewed and accept the{' '}
+                        <strong className="font-semibold">{tr(lang, 'required')}:</strong>{' '}
+                        {tr(lang, 'authTermsCheckboxPrefix')}{' '}
                         <button
                           type="button"
                           onClick={(e) => {
@@ -671,9 +1037,9 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBac
                           }}
                           className="font-semibold text-[var(--brand)] underline cursor-pointer"
                         >
-                          Terms of Service
+                          {tr(lang, 'termsOfService')}
                         </button>{' '}
-                        and acknowledge the{' '}
+                        {tr(lang, 'authTermsCheckboxAnd')}{' '}
                         <button
                           type="button"
                           onClick={(e) => {
@@ -682,13 +1048,13 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBac
                           }}
                           className="font-semibold text-[var(--brand)] underline cursor-pointer"
                         >
-                          Privacy Policy
+                          {tr(lang, 'privacyPolicy')}
                         </button>
-                        . Raw Aadhaar/PAN numbers are not collected unnecessarily, and Demo actions remain local to this browser.
+                        . {tr(lang, 'authTermsCheckboxSuffixLive')}
                       </span>
                     </label>
                     {fieldErrors.termsAccepted && (
-                      <p role="alert" className="mt-1.5 pl-6 text-xs font-medium text-[var(--danger-ink)]">
+                      <p role="alert" className="mt-1.5 ps-6 text-xs font-medium text-[var(--danger-ink)]">
                         {fieldErrors.termsAccepted}
                       </p>
                     )}
@@ -703,19 +1069,22 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBac
                         className="mt-0.5 h-4 w-4 accent-[var(--brand)] shrink-0"
                       />
                       <span className="leading-relaxed">
-                        <strong className="font-semibold text-[var(--ink)]">Optional (off by default):</strong> Enable automated problem-description assistance to suggest service categories. You can always browse categories manually or change this anytime in Privacy &amp; Rights.
+                        <strong className="font-semibold text-[var(--ink)]">
+                          {tr(lang, 'authOptionalAiPrefix')}
+                        </strong>{' '}
+                        {tr(lang, 'authOptionalAiBody')}
                       </span>
                     </label>
                   )}
 
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--line)] pt-2 text-[11px] text-[var(--muted)]">
-                    <span>Also review:</span>
+                    <span>{tr(lang, 'authAlsoReview')}</span>
                     {(
                       [
-                        { id: 'cookies', label: 'Cookies & Storage' },
-                        { id: 'safety', label: 'Safety Guidelines' },
-                        { id: 'grievance', label: 'Complaints & Grievance' },
-                        { id: 'data-rights', label: 'Data Rights' },
+                        { id: 'cookies', label: tr(lang, 'cookiesAndStorage') },
+                        { id: 'safety', label: tr(lang, 'safetyGuidelines') },
+                        { id: 'grievance', label: tr(lang, 'complaintsAndGrievance') },
+                        { id: 'data-rights', label: tr(lang, 'dataRights') },
                       ] as const
                     ).map((item) => (
                       <button
@@ -734,28 +1103,31 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBac
               <button
                 type="submit"
                 disabled={busyAction !== null}
-                aria-busy={busyAction === 'form' || undefined}
+                aria-busy={busyAction === 'form' || busyAction === 'reset' || undefined}
+                data-testid="auth-primary-submit-btn"
                 className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[var(--ink)] px-5 py-3 text-center text-sm font-semibold leading-snug text-[var(--surface)] transition-opacity duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-55 cursor-pointer"
               >
-                {busyAction === 'form' ? (
+                {busyAction === 'form' || busyAction === 'reset' ? (
                   <Loader2 className="h-4 w-4 animate-spin shrink-0" aria-hidden="true" />
                 ) : (
                   <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                 )}
                 <span>
-                  {mode === 'register'
-                    ? role === 'SERVICE_PROFESSIONAL'
-                      ? 'Submit Demo Application'
-                      : 'Create Demo Account'
-                    : 'Check Sign-In Options'}
+                  {resetMode
+                    ? tr(lang, 'authSendResetLinkCta')
+                    : mode === 'register'
+                      ? role === 'SERVICE_PROFESSIONAL'
+                        ? tr(lang, 'authSubmitApplicationLiveCta')
+                        : tr(lang, 'authCreateAccountLiveCta')
+                      : tr(lang, 'loginCta')}
                 </span>
               </button>
             </form>
           )}
 
-          {/* Quick Role Switch Footer */}
+          {/* Quick Role Switch & Optional Isolated Sample Workspace Footer */}
           <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--line)] pt-5 text-xs text-[var(--muted)]">
-            <span>Wrong portal?</span>
+            <span>{tr(lang, 'authWrongPortal')}</span>
             <div className="flex flex-wrap gap-3">
               {role !== 'USER' && (
                 <button
@@ -763,7 +1135,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBac
                   onClick={() => onSwitchRole('USER', mode)}
                   className="inline-flex min-h-[40px] items-center font-semibold text-[var(--brand)] hover:underline cursor-pointer"
                 >
-                  Switch to User
+                  {tr(lang, 'authSwitchToUser')}
                 </button>
               )}
               {role !== 'SERVICE_PROFESSIONAL' && (
@@ -772,11 +1144,29 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ role, initialMode, onBac
                   onClick={() => onSwitchRole('SERVICE_PROFESSIONAL', mode)}
                   className="inline-flex min-h-[40px] items-center font-semibold text-[var(--brand)] hover:underline cursor-pointer"
                 >
-                  Switch to Service Professional
+                  {tr(lang, 'authSwitchToPro')}
                 </button>
               )}
             </div>
           </div>
+
+          {/* Quiet isolated sample preview link (non-admin dev evaluation only — never available for Admin) */}
+          {!import.meta.env.PROD && role !== 'ADMIN' && (
+            <div className="mt-3 flex justify-center border-t border-dashed border-[var(--line)] pt-3">
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={busyAction !== null}
+                onClick={() => enterSandboxRole(role)}
+              >
+                <span className="text-xs text-[var(--muted)]">
+                  {role === 'SERVICE_PROFESSIONAL'
+                    ? tr(lang, 'authExploreProDemo')
+                    : tr(lang, 'authExploreCustomerDemo')}
+                </span>
+              </Button>
+            </div>
+          )}
         </Card>
       </main>
     </div>

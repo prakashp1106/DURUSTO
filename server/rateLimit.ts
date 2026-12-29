@@ -260,6 +260,13 @@ export function createProductionRateLimiters() {
       message: 'Too many admin security requests. Please try again shortly.',
       redis,
     }),
+    speechLimiter: makeLimiter({
+      scope: 'speech',
+      windowMs: 15 * 60 * 1000,
+      max: 30,
+      message: 'Too many speech requests. Please wait briefly and try again.',
+      redis,
+    }),
   };
 }
 

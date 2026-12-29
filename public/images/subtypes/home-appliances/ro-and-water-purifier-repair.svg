@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="RO and water purifier repair">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f2f5f3"/>
+      <stop offset="100%" stop-color="#e2eae5"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1f625d"/>
+      <stop offset="100%" stop-color="#18312f"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#e2eae5" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#18312f" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <polygon points="340,0 480,0 480,262 210,262" fill="#ffffff" opacity="0.28"/>
+  <rect x="0" y="262" width="480" height="98" fill="#cdd9d2"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#c6d5cd" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="142" ry="16" fill="#18312f" opacity="0.09"/>
+  <circle cx="376" cy="72" r="56" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <rect x="166" y="70" width="148" height="186" rx="20" fill="url(#softGrad)" stroke="#8d9ea1" stroke-width="3"/>
+        <rect x="186" y="102" width="108" height="90" rx="12" fill="#cdeef4"/>
+        <path d="M186 154 Q212 138 240 154 T294 150 V192 H186 Z" fill="#2d93ad" opacity="0.72"/>
+        <rect x="228" y="206" width="24" height="32" rx="6" fill="#18312f"/>
+        <path d="M240 251 C248.1 260.9, 247.2 269, 240 269 C232.8 269, 231.9 260.9, 240 251 Z" fill="#2d93ad"/>
+      </g></svg>

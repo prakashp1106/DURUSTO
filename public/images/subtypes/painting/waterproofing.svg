@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="Waterproofing">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f4f6f1"/>
+      <stop offset="100%" stop-color="#e5ebe0"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3e735c"/>
+      <stop offset="100%" stop-color="#1f332a"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#e5ebe0" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#1f332a" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <rect x="28" y="0" width="6" height="262" rx="3" fill="#cbd6c4" opacity="0.38"/><rect x="44" y="0" width="6" height="262" rx="3" fill="#cbd6c4" opacity="0.38"/><rect x="60" y="0" width="6" height="262" rx="3" fill="#cbd6c4" opacity="0.38"/><rect x="76" y="0" width="6" height="262" rx="3" fill="#cbd6c4" opacity="0.38"/><rect x="92" y="0" width="6" height="262" rx="3" fill="#cbd6c4" opacity="0.38"/>
+  <rect x="0" y="262" width="480" height="98" fill="#d0d9c9"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#cbd6c4" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="154" ry="16" fill="#1f332a" opacity="0.09"/>
+  <circle cx="197" cy="109" r="32" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <rect x="116" y="96" width="248" height="156" rx="12" fill="#cfe6ee" stroke="#3e735c" stroke-width="3"/>
+        <path d="M116 146 Q178 124 240 146 T364 146 V252 H116 Z" fill="#3e735c" opacity="0.22"/>
+        <g transform="translate(240,174) scale(1.15)">
+    <path d="M0 -34 L28 -22 V4 C28 22 14 34 0 40 C-14 34 -28 22 -28 4 V-22 Z" fill="#3e735c"/>
+    <path d="M-11 2 L-3 10 L13 -8" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+        <path d="M150 84 C160.8 97.2, 159.6 108, 150 108 C140.4 108, 139.2 97.2, 150 84 Z" fill="#2d93ad"/>
+        <path d="M330 78 C339 89, 338 98, 330 98 C322 98, 321 89, 330 78 Z" fill="#2d93ad"/>
+      </g></svg>

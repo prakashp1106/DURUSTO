@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { Dialog, Button, Input } from './ui';
 import { useDurusto } from '../context/DurustoContext';
+import { tf, tr, type TranslationKey } from '../data/i18n';
 import {
   HELP_CATEGORIES,
   HELP_FAQ_ITEMS,
@@ -15,6 +16,25 @@ import {
 } from '../data/helpCenterContent';
 import { POLICY_DOCUMENTS } from '../data/policyContent';
 import { ContactUsSection } from './ContactUsSection';
+
+const HELP_CAT_KEY_MAP: Record<HelpCategoryId, TranslationKey> = {
+  'getting-started': 'helpCatGettingStarted',
+  bookings: 'helpCatBookings',
+  pricing: 'helpCatPricing',
+  safety: 'helpCatSafety',
+  'privacy-ai': 'helpCatPrivacyAi',
+  'demo-mode': 'helpCatDemoMode',
+  complaints: 'helpCatComplaints',
+};
+
+const POLICY_KEY_MAP: Record<string, TranslationKey> = {
+  terms: 'termsOfService',
+  privacy: 'privacyPolicy',
+  cookies: 'cookiesAndStorage',
+  safety: 'safetyGuidelines',
+  grievance: 'complaintsAndGrievance',
+  'data-rights': 'dataRights',
+};
 
 /**
  * Searchable, category-filterable Help Centre Dialog.
@@ -29,6 +49,8 @@ export const HelpCenterModal: React.FC = () => {
     openPrivacyPreferences,
     openPolicyViewer,
     openOfficialSupport,
+    openDiagnosticsCoverage,
+    lang,
     activeRole,
   } = useDurusto();
 
@@ -58,42 +80,42 @@ export const HelpCenterModal: React.FC = () => {
     <Dialog
       open={helpCenterOpen}
       onClose={closeHelpCenter}
-      title="Help Centre"
-      description="Find quick answers, manage privacy settings, or reach the official complaint and feedback channels."
+      title={tr(lang, 'helpTitle')}
+      description={tr(lang, 'helpDescription')}
       maxWidthClass="max-w-3xl"
       variant="fullscreen-mobile"
-      closeLabel="Close Help Centre"
+      closeLabel={tr(lang, 'helpCloseLabel')}
     >
-      <div className="space-y-5">
+      <div className="min-w-0 space-y-5">
         {/* Search Input */}
         <div className="relative">
           <Search
-            className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--muted)]"
+            className="pointer-events-none absolute start-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--muted)]"
             aria-hidden="true"
           />
           <Input
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search bookings, privacy, AI controls, Demo mode, complaints..."
-            aria-label="Search Help Centre"
-            className="pl-10"
+            placeholder={tr(lang, 'helpSearchPlaceholder')}
+            aria-label={tr(lang, 'helpSearchPlaceholder')}
+            className="ps-10"
           />
         </div>
 
         {/* Category Filter Tabs */}
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter FAQs by category">
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label={tr(lang, 'helpTitle')}>
           <button
             type="button"
             aria-pressed={selectedCategory === 'all'}
             onClick={() => setSelectedCategory('all')}
-            className={`min-h-[40px] rounded-xl border px-3 text-xs font-semibold transition-colors cursor-pointer ${
+            className={`min-h-[40px] max-w-full rounded-xl border px-3 text-xs font-semibold leading-snug transition-colors [overflow-wrap:anywhere] cursor-pointer ${
               selectedCategory === 'all'
                 ? 'border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-ink)]'
                 : 'border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--brand)] hover:text-[var(--ink)]'
             }`}
           >
-            All ({HELP_FAQ_ITEMS.length})
+            {tf(lang, 'helpAllCount', { count: String(HELP_FAQ_ITEMS.length) })}
           </button>
           {HELP_CATEGORIES.map((cat) => (
             <button
@@ -101,27 +123,31 @@ export const HelpCenterModal: React.FC = () => {
               type="button"
               aria-pressed={selectedCategory === cat.id}
               onClick={() => setSelectedCategory(cat.id)}
-              className={`min-h-[40px] rounded-xl border px-3 text-xs font-semibold transition-colors cursor-pointer ${
+              className={`min-h-[40px] max-w-full rounded-xl border px-3 text-xs font-semibold leading-snug transition-colors [overflow-wrap:anywhere] cursor-pointer ${
                 selectedCategory === cat.id
                   ? 'border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-ink)]'
                   : 'border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--brand)] hover:text-[var(--ink)]'
               }`}
             >
-              {cat.label}
+              {tr(lang, HELP_CAT_KEY_MAP[cat.id])}
             </button>
           ))}
         </div>
 
         {/* Accordion FAQs */}
         {filteredItems.length === 0 ? (
-          <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] p-6 text-center text-sm text-[var(--muted)]">
-            No matching answers found for &ldquo;{query.trim()}&rdquo;. Try another keyword or clear your filter.
+          <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] p-6 text-center text-sm text-[var(--muted)] [overflow-wrap:anywhere]">
+            {tf(lang, 'helpNoResults', { query: query.trim() })}
           </div>
         ) : (
           <div className="divide-y divide-[var(--line)] rounded-2xl border border-[var(--line)] bg-[var(--surface)]">
             {filteredItems.map((item) => {
               const isOpen = expandedId === item.id;
               const panelId = `help-panel-${item.id}`;
+              const policyKey = item.relatedPolicy ? POLICY_KEY_MAP[item.relatedPolicy] : undefined;
+              const policyLabel = policyKey
+                ? tr(lang, policyKey)
+                : POLICY_DOCUMENTS.find((p) => p.id === item.relatedPolicy)?.shortLabel || tr(lang, 'privacyPolicy');
               return (
                 <div key={item.id}>
                   <button
@@ -129,9 +155,9 @@ export const HelpCenterModal: React.FC = () => {
                     aria-expanded={isOpen}
                     aria-controls={panelId}
                     onClick={() => setExpandedId(isOpen ? null : item.id)}
-                    className="flex min-h-[48px] w-full items-center justify-between gap-3 px-4 py-3 text-left text-sm font-semibold text-[var(--ink)] transition-colors hover:bg-[var(--surface-subtle)] cursor-pointer"
+                    className="flex min-h-[48px] w-full items-center justify-between gap-3 px-4 py-3 text-start text-sm font-semibold text-[var(--ink)] transition-colors hover:bg-[var(--surface-subtle)] cursor-pointer"
                   >
-                    <span>{item.question}</span>
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{item.question}</span>
                     <ChevronDown
                       className={`h-4 w-4 shrink-0 text-[var(--muted)] transition-transform ${isOpen ? 'rotate-180' : ''}`}
                       aria-hidden="true"
@@ -140,7 +166,7 @@ export const HelpCenterModal: React.FC = () => {
                   {isOpen && (
                     <div id={panelId} className="space-y-2.5 px-4 pb-4 text-xs leading-relaxed text-[var(--muted)]">
                       {item.answer.map((paragraph, i) => (
-                        <p key={i}>{paragraph}</p>
+                        <p key={i} className="[overflow-wrap:anywhere]">{paragraph}</p>
                       ))}
                       {(item.relatedPolicy || item.action) && (
                         <div className="flex flex-wrap gap-3 pt-1">
@@ -150,7 +176,7 @@ export const HelpCenterModal: React.FC = () => {
                               onClick={() => jumpTo(() => openPolicyViewer(item.relatedPolicy!))}
                               className="inline-flex min-h-[40px] items-center font-semibold text-[var(--brand)] hover:underline cursor-pointer"
                             >
-                              Read {POLICY_DOCUMENTS.find((p) => p.id === item.relatedPolicy)?.shortLabel || 'Policy'}
+                              {tf(lang, 'helpReadPolicy', { policy: policyLabel })}
                             </button>
                           )}
                           {item.action === 'OPEN_PRIVACY_PREFS' && (
@@ -159,7 +185,7 @@ export const HelpCenterModal: React.FC = () => {
                               onClick={() => jumpTo(openPrivacyPreferences)}
                               className="inline-flex min-h-[40px] items-center font-semibold text-[var(--brand)] hover:underline cursor-pointer"
                             >
-                              Open Privacy Preferences
+                              {tr(lang, 'helpOpenPrivacyPrefs')}
                             </button>
                           )}
                           {item.action === 'OPEN_FEEDBACK' && (
@@ -168,7 +194,7 @@ export const HelpCenterModal: React.FC = () => {
                               onClick={() => jumpTo(openFeedbackModal)}
                               className="inline-flex min-h-[40px] items-center font-semibold text-[var(--brand)] hover:underline cursor-pointer"
                             >
-                              Open Product Feedback
+                              {tr(lang, 'helpOpenProductFeedback')}
                             </button>
                           )}
                           {item.action === 'OPEN_SUPPORT' && (
@@ -177,7 +203,7 @@ export const HelpCenterModal: React.FC = () => {
                               onClick={() => jumpTo(openOfficialSupport)}
                               className="inline-flex min-h-[40px] items-center font-semibold text-[var(--brand)] hover:underline cursor-pointer"
                             >
-                              {activeRole ? 'Open Official Complaints' : 'Read Complaints & Grievance Policy'}
+                              {activeRole ? tr(lang, 'helpOpenOfficialComplaints') : tr(lang, 'helpReadGrievancePolicy')}
                             </button>
                           )}
                         </div>
@@ -191,17 +217,15 @@ export const HelpCenterModal: React.FC = () => {
         )}
 
         {/* Action Separation Cards: Official Complaint vs Product Feedback vs Privacy */}
-        <div className="grid gap-3 sm:grid-cols-3">
-          <div className="flex flex-col justify-between rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] p-4">
-            <div className="space-y-1 text-xs">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-[repeat(3,minmax(0,1fr))] [&>*]:min-w-0">
+          <div className="flex min-w-0 flex-col justify-between rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] p-4">
+            <div className="min-w-0 space-y-1 text-xs">
               <p className="flex items-center gap-1.5 font-semibold text-[var(--ink)]">
-                <ShieldCheck className="h-4 w-4 text-[var(--brand)]" aria-hidden="true" />
-                <span>Official Complaint</span>
+                <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--brand)]" aria-hidden="true" />
+                <span className="[overflow-wrap:anywhere]">{tr(lang, 'helpCardComplaintTitle')}</span>
               </p>
-              <p className="leading-relaxed text-[var(--muted)]">
-                {activeRole
-                  ? 'Use the trackable in-app complaint workflow for booking disputes, pricing discrepancies, or appeals.'
-                  : 'Sign in to submit a trackable complaint linked to a booking or Repair Card.'}
+              <p className="leading-relaxed text-[var(--muted)] [overflow-wrap:anywhere]">
+                {activeRole ? tr(lang, 'helpCardComplaintDescAuth') : tr(lang, 'helpCardComplaintDescGuest')}
               </p>
             </div>
             <Button
@@ -210,18 +234,18 @@ export const HelpCenterModal: React.FC = () => {
               className="mt-3"
               onClick={() => jumpTo(openOfficialSupport)}
             >
-              {activeRole ? 'Raise Complaint' : 'Grievance Policy'}
+              {activeRole ? tr(lang, 'helpCardComplaintBtnAuth') : tr(lang, 'helpCardComplaintBtnGuest')}
             </Button>
           </div>
 
-          <div className="flex flex-col justify-between rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] p-4">
-            <div className="space-y-1 text-xs">
+          <div className="flex min-w-0 flex-col justify-between rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] p-4">
+            <div className="min-w-0 space-y-1 text-xs">
               <p className="flex items-center gap-1.5 font-semibold text-[var(--ink)]">
-                <MessageSquarePlus className="h-4 w-4 text-[var(--brand)]" aria-hidden="true" />
-                <span>Product Feedback</span>
+                <MessageSquarePlus className="h-4 w-4 shrink-0 text-[var(--brand)]" aria-hidden="true" />
+                <span className="[overflow-wrap:anywhere]">{tr(lang, 'helpCardFeedbackTitle')}</span>
               </p>
-              <p className="leading-relaxed text-[var(--muted)]">
-                Share UI bugs, feature ideas, or accessibility suggestions separately from booking disputes.
+              <p className="leading-relaxed text-[var(--muted)] [overflow-wrap:anywhere]">
+                {tr(lang, 'helpCardFeedbackDesc')}
               </p>
             </div>
             <Button
@@ -230,18 +254,18 @@ export const HelpCenterModal: React.FC = () => {
               className="mt-3"
               onClick={() => jumpTo(openFeedbackModal)}
             >
-              Send Feedback
+              {tr(lang, 'sendFeedback')}
             </Button>
           </div>
 
-          <div className="flex flex-col justify-between rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] p-4">
-            <div className="space-y-1 text-xs">
+          <div className="flex min-w-0 flex-col justify-between rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] p-4">
+            <div className="min-w-0 space-y-1 text-xs">
               <p className="flex items-center gap-1.5 font-semibold text-[var(--ink)]">
-                <SlidersHorizontal className="h-4 w-4 text-[var(--brand)]" aria-hidden="true" />
-                <span>Privacy Controls</span>
+                <SlidersHorizontal className="h-4 w-4 shrink-0 text-[var(--brand)]" aria-hidden="true" />
+                <span className="[overflow-wrap:anywhere]">{tr(lang, 'helpCardPrivacyTitle')}</span>
               </p>
-              <p className="leading-relaxed text-[var(--muted)]">
-                Review optional problem assistance, cookies, and storage settings at any time.
+              <p className="leading-relaxed text-[var(--muted)] [overflow-wrap:anywhere]">
+                {tr(lang, 'helpCardPrivacyDesc')}
               </p>
             </div>
             <Button
@@ -250,7 +274,7 @@ export const HelpCenterModal: React.FC = () => {
               className="mt-3"
               onClick={() => jumpTo(openPrivacyPreferences)}
             >
-              Preferences
+              {tr(lang, 'helpCardPrivacyBtn')}
             </Button>
           </div>
         </div>
@@ -269,9 +293,17 @@ export const HelpCenterModal: React.FC = () => {
               onClick={() => jumpTo(() => openPolicyViewer(doc.id))}
               className="inline-flex min-h-[40px] items-center font-medium text-[var(--muted)] hover:text-[var(--brand)] hover:underline cursor-pointer"
             >
-              {doc.shortLabel}
+              {POLICY_KEY_MAP[doc.id] ? tr(lang, POLICY_KEY_MAP[doc.id]) : doc.shortLabel}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => jumpTo(openDiagnosticsCoverage)}
+            data-testid="open-diagnostics-matrix-btn"
+            className="inline-flex min-h-[40px] items-center font-medium text-[var(--brand)] hover:underline cursor-pointer"
+          >
+            {tr(lang, 'onbCoverageMatrixBtn')}
+          </button>
         </div>
       </div>
     </Dialog>

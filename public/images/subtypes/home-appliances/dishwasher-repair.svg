@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="Dishwasher repair">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f2f5f3"/>
+      <stop offset="100%" stop-color="#e2eae5"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1f625d"/>
+      <stop offset="100%" stop-color="#18312f"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#e2eae5" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#18312f" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <line x1="60" y1="0" x2="60" y2="262" stroke="#c6d5cd" stroke-width="1" opacity="0.38"/><line x1="120" y1="0" x2="120" y2="262" stroke="#c6d5cd" stroke-width="1" opacity="0.38"/><line x1="180" y1="0" x2="180" y2="262" stroke="#c6d5cd" stroke-width="1" opacity="0.38"/><line x1="240" y1="0" x2="240" y2="262" stroke="#c6d5cd" stroke-width="1" opacity="0.38"/><line x1="300" y1="0" x2="300" y2="262" stroke="#c6d5cd" stroke-width="1" opacity="0.38"/><line x1="360" y1="0" x2="360" y2="262" stroke="#c6d5cd" stroke-width="1" opacity="0.38"/><line x1="420" y1="0" x2="420" y2="262" stroke="#c6d5cd" stroke-width="1" opacity="0.38"/><line x1="0" y1="66" x2="480" y2="66" stroke="#c6d5cd" stroke-width="1" opacity="0.38"/><line x1="0" y1="132" x2="480" y2="132" stroke="#c6d5cd" stroke-width="1" opacity="0.38"/><line x1="0" y1="198" x2="480" y2="198" stroke="#c6d5cd" stroke-width="1" opacity="0.38"/>
+  <rect x="0" y="262" width="480" height="98" fill="#cdd9d2"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#c6d5cd" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="130" ry="16" fill="#18312f" opacity="0.09"/>
+  <circle cx="339" cy="123" r="44" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <rect x="144" y="76" width="192" height="188" rx="16" fill="url(#softGrad)" stroke="#8d9ea1" stroke-width="3"/>
+        <rect x="144" y="76" width="192" height="40" rx="12" fill="#1f625d"/>
+        <rect x="196" y="128" width="88" height="10" rx="5" fill="#8d9ea1"/>
+        <circle cx="240" cy="192" r="40" fill="#ffffff" stroke="#8bc0b9" stroke-width="5"/>
+        <circle cx="206" cy="170" r="16" fill="#8bc0b9" opacity="0.5"/>
+        <circle cx="274" cy="212" r="12" fill="#44a9c2" opacity="0.45"/>
+        <polygon points="284,142 286.8,149.2 294,152 286.8,154.8 284,162 281.2,154.8 274,152 281.2,149.2" fill="#c9883a"/>
+      </g></svg>

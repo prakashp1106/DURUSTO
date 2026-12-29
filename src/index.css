@@ -27,6 +27,22 @@
   --surface-elevated: #ffffff;
   --focus-ring: #b47800;
   --durusto-vv-height: 100vh;
+  /* Reusable typography, spacing, radius & elevation tokens */
+  --text-xs: 0.8125rem;
+  --text-sm: 0.875rem;
+  --text-label: 0.9375rem;
+  --text-base: 1rem;
+  --text-lg: 1.1875rem;
+  --text-xl: 1.5rem;
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-6: 1.5rem;
+  --radius-control: 0.75rem;
+  --radius-card: 1rem;
+  --elev-card: 0 1px 2px rgba(13, 42, 43, 0.04), 0 4px 12px rgba(13, 42, 43, 0.03);
+  --elev-overlay: 0 16px 40px rgba(5, 22, 23, 0.16);
 }
 
 @supports (height: 100dvh) {
@@ -59,16 +75,97 @@
   --info-ink: #bfdbfe;
   --surface-elevated: #162b2e;
   --focus-ring: #ffc233;
+  --elev-card: 0 1px 2px rgba(0, 0, 0, 0.25), 0 6px 18px rgba(0, 0, 0, 0.18);
+  --elev-overlay: 0 20px 48px rgba(0, 0, 0, 0.55);
 }
 
 @layer base {
   html {
     background-color: var(--bg);
     color: var(--ink);
-    font-family: "DM Sans", "Noto Sans Devanagari", "Noto Sans Bengali", "Noto Sans Tamil", "Noto Sans Telugu", "Noto Sans Gujarati", "Noto Sans Kannada", "Noto Sans Malayalam", "Noto Sans Gurmukhi", sans-serif;
+    font-family: var(--durusto-font-active, "DM Sans", "Noto Sans Devanagari", "Noto Sans Bengali", "Noto Sans Oriya", "Noto Sans Tamil", "Noto Sans Telugu", "Noto Sans Gujarati", "Noto Sans Kannada", "Noto Sans Malayalam", "Noto Sans Gurmukhi", "Noto Sans Arabic", "Noto Naskh Arabic", "Noto Nastaliq Urdu", "Noto Sans Ol Chiki", "Noto Sans Meetei Mayek", sans-serif);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
     overflow-x: clip;
+  }
+
+  /* Comfortable line heights and zero tracking for complex Indic and RTL scripts */
+  html[dir="rtl"] {
+    line-height: 1.78;
+  }
+
+  html[dir="rtl"] h1,
+  html[dir="rtl"] h2,
+  html[dir="rtl"] h3,
+  html[dir="rtl"] h4,
+  html[dir="rtl"] button,
+  html[dir="rtl"] label {
+    letter-spacing: 0;
+    line-height: 1.55;
+  }
+
+  html[lang^="ml"],
+  html[lang^="ta"],
+  html[lang^="te"],
+  html[lang^="kn"],
+  html[lang^="bn"],
+  html[lang^="as"],
+  html[lang^="or"],
+  html[lang^="gu"],
+  html[lang^="pa"],
+  html[lang^="hi"],
+  html[lang^="mr"],
+  html[lang^="ne"],
+  html[lang^="sa"],
+  html[lang^="mai"],
+  html[lang^="bho"],
+  html[lang^="kok"],
+  html[lang^="doi"],
+  html[lang^="brx"],
+  html[lang^="sat"],
+  html[lang^="mni"],
+  html[lang^="tcy"],
+  html[lang^="hne"],
+  html[lang^="bgc"],
+  html[lang^="raj"],
+  html[lang^="gbm"],
+  html[lang^="kfy"],
+  html[lang^="bhb"],
+  html[lang^="gon"],
+  html[lang^="kru"],
+  html[lang^="unr"],
+  html[lang^="him"] {
+    line-height: 1.62;
+  }
+
+  html[lang^="ml"] :is(h1, h2, h3, h4, button, label, p, span, a),
+  html[lang^="ta"] :is(h1, h2, h3, h4, button, label, p, span, a),
+  html[lang^="te"] :is(h1, h2, h3, h4, button, label, p, span, a),
+  html[lang^="kn"] :is(h1, h2, h3, h4, button, label, p, span, a),
+  html[lang^="bn"] :is(h1, h2, h3, h4, button, label, p, span, a),
+  html[lang^="as"] :is(h1, h2, h3, h4, button, label, p, span, a),
+  html[lang^="or"] :is(h1, h2, h3, h4, button, label, p, span, a),
+  html[lang^="gu"] :is(h1, h2, h3, h4, button, label, p, span, a),
+  html[lang^="pa"] :is(h1, h2, h3, h4, button, label, p, span, a),
+  html[lang^="hi"] :is(h1, h2, h3, h4, button, label, p, span, a),
+  html[lang^="mr"] :is(h1, h2, h3, h4, button, label, p, span, a),
+  html[lang^="sat"] :is(h1, h2, h3, h4, button, label, p, span, a),
+  html[lang^="mni"] :is(h1, h2, h3, h4, button, label, p, span, a) {
+    letter-spacing: 0;
+  }
+
+  /* Prevent long compound words in Malayalam, Tamil, Telugu, etc. from causing overflow */
+  :is(h1, h2, h3, h4, p, label, li, td, th, span, a, button) {
+    overflow-wrap: anywhere;
+  }
+
+  h1, h2, h3 {
+    text-wrap: balance;
+  }
+
+  /* Ensure flex and grid children can shrink inside tight mobile containers */
+  main, section, article, form, fieldset {
+    min-width: 0;
   }
 
   body {
@@ -78,12 +175,18 @@
   }
 
   h1, h2, h3, h4, .font-display {
-    font-family: "Plus Jakarta Sans", "Noto Sans Devanagari", "Noto Sans Bengali", "Noto Sans Tamil", "Noto Sans Telugu", "Noto Sans Gujarati", "Noto Sans Kannada", "Noto Sans Malayalam", "Noto Sans Gurmukhi", sans-serif;
+    font-family: var(--durusto-font-active, "Plus Jakarta Sans", "Noto Sans Devanagari", "Noto Sans Bengali", "Noto Sans Oriya", "Noto Sans Tamil", "Noto Sans Telugu", "Noto Sans Gujarati", "Noto Sans Kannada", "Noto Sans Malayalam", "Noto Sans Gurmukhi", "Noto Sans Arabic", "Noto Naskh Arabic", "Noto Nastaliq Urdu", "Noto Sans Ol Chiki", "Noto Sans Meetei Mayek", sans-serif);
   }
 
   .font-mono-data {
     font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
     font-variant-numeric: tabular-nums;
+  }
+
+  /* Allow long placeholders to truncate cleanly inside inputs without stretching width */
+  input, select, textarea {
+    min-width: 0;
+    max-width: 100%;
   }
 
   button, a, input, select, textarea, [tabindex] {

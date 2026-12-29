@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="Waterproofing">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f4f2ee"/>
+      <stop offset="100%" stop-color="#e5e0d8"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#59656f"/>
+      <stop offset="100%" stop-color="#22282d"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#e5e0d8" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#22282d" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <line x1="60" y1="0" x2="60" y2="262" stroke="#cbc3b7" stroke-width="1" opacity="0.38"/><line x1="120" y1="0" x2="120" y2="262" stroke="#cbc3b7" stroke-width="1" opacity="0.38"/><line x1="180" y1="0" x2="180" y2="262" stroke="#cbc3b7" stroke-width="1" opacity="0.38"/><line x1="240" y1="0" x2="240" y2="262" stroke="#cbc3b7" stroke-width="1" opacity="0.38"/><line x1="300" y1="0" x2="300" y2="262" stroke="#cbc3b7" stroke-width="1" opacity="0.38"/><line x1="360" y1="0" x2="360" y2="262" stroke="#cbc3b7" stroke-width="1" opacity="0.38"/><line x1="420" y1="0" x2="420" y2="262" stroke="#cbc3b7" stroke-width="1" opacity="0.38"/><line x1="0" y1="66" x2="480" y2="66" stroke="#cbc3b7" stroke-width="1" opacity="0.38"/><line x1="0" y1="132" x2="480" y2="132" stroke="#cbc3b7" stroke-width="1" opacity="0.38"/><line x1="0" y1="198" x2="480" y2="198" stroke="#cbc3b7" stroke-width="1" opacity="0.38"/>
+  <rect x="0" y="262" width="480" height="98" fill="#cfc8bc"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#cbc3b7" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="130" ry="16" fill="#22282d" opacity="0.09"/>
+  <circle cx="203" cy="101" r="32" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <polygon points="96,174 240,122 384,174 240,226" fill="#59656f"/>
+        <polygon points="96,204 240,256 384,204 384,174 240,226 96,174" fill="#22282d"/>
+        <g transform="translate(240,128) scale(0.85)">
+    <path d="M0 -34 L28 -22 V4 C28 22 14 34 0 40 C-14 34 -28 22 -28 4 V-22 Z" fill="#b96f3a"/>
+    <path d="M-11 2 L-3 10 L13 -8" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+      </g></svg>

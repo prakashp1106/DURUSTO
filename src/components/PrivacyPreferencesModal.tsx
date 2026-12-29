@@ -2,12 +2,20 @@ import React, { useEffect, useState } from 'react';
 import { AlertCircle, Lock, ShieldCheck } from 'lucide-react';
 import { Dialog, Button } from './ui';
 import { useDurusto } from '../context/DurustoContext';
+import { tr, type TranslationKey } from '../data/i18n';
 import {
   ALL_ACCEPTED_OPTIONAL_PREFS,
   ALL_REJECTED_OPTIONAL_PREFS,
   OPTIONAL_PURPOSE_MAPPINGS,
 } from '../lib/firstVisitPrefs';
 import type { OptionalPrivacyPrefs } from '../types';
+
+const OPTIONAL_KEY_MAP: Record<keyof OptionalPrivacyPrefs, { title: TranslationKey; summary: TranslationKey }> = {
+  aiAssistance: { title: 'privOptAiTitle', summary: 'privOptAiDesc' },
+  locationEnhancement: { title: 'privOptLocTitle', summary: 'privOptLocDesc' },
+  evidenceMetadata: { title: 'privOptEvidTitle', summary: 'privOptEvidDesc' },
+  productUpdates: { title: 'privOptUpdTitle', summary: 'privOptUpdDesc' },
+};
 
 /**
  * Accessible Customize Privacy Preferences modal (equal-weight Reject All / Accept All / Save).
@@ -25,6 +33,7 @@ export const PrivacyPreferencesModal: React.FC = () => {
     openPolicyViewer,
     firebaseUser,
     isSandboxMode,
+    lang,
   } = useDurusto();
 
   const isLive = !isSandboxMode && Boolean(firebaseUser);
@@ -51,7 +60,7 @@ export const PrivacyPreferencesModal: React.FC = () => {
     try {
       const res = await saveFirstVisitPreferences(decision, optional);
       if (!res.ok) {
-        setErrorMsg(res.error || 'Could not save your preferences right now. Please try again.');
+        setErrorMsg(res.error || tr(lang, 'privModalSaveErr'));
         return;
       }
       closePrivacyPreferences();
@@ -66,35 +75,37 @@ export const PrivacyPreferencesModal: React.FC = () => {
       onClose={() => {
         if (!saving) closePrivacyPreferences();
       }}
-      title="Customize Privacy Preferences"
-      description="Choose which optional features you allow. Essential storage stays active so DURUSTO works reliably."
+      title={tr(lang, 'privModalTitle')}
+      description={tr(lang, 'privModalDesc')}
       maxWidthClass="max-w-xl"
       variant="fullscreen-mobile"
-      closeLabel="Close privacy preferences"
+      closeLabel={tr(lang, 'privModalClose')}
     >
-      <div className="space-y-4">
-        <div className="flex items-start gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] p-3 text-xs text-[var(--muted)]">
+      <div className="min-w-0 space-y-4">
+        <div className="flex min-w-0 items-start gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] p-3 text-xs text-[var(--muted)]">
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--brand)]" aria-hidden="true" />
-          <p className="leading-relaxed">
+          <p className="min-w-0 leading-relaxed [overflow-wrap:anywhere]">
             {isLive
-              ? 'Signed-in live account: saving writes your optional choices to your append-only cloud consent history. Mandatory Terms of Service acceptance stays completely separate.'
+              ? tr(lang, 'privModalNoteLive')
               : isSandboxMode
-                ? 'Demo mode: preferences are saved separately in this browser and never sent to live cloud records.'
-                : 'Visitor preview: preferences saved here apply to this browser only and never silently grant consent after you sign in with Google.'}
+                ? tr(lang, 'privModalNoteDemo')
+                : tr(lang, 'privModalNoteVisitor')}
           </p>
         </div>
 
         {/* Always-on Essential Category */}
-        <div className="flex items-start justify-between gap-4 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-4">
-          <div className="space-y-1 text-xs">
-            <p className="font-semibold text-[var(--ink)]">Essential Cookies &amp; Storage</p>
-            <p className="leading-relaxed text-[var(--muted)]">
-              Required for sign-in sessions, theme, selected language, security checks, and isolated Demo mode.
+        <div className="flex min-w-0 items-start justify-between gap-3 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-4">
+          <div className="min-w-0 flex-1 space-y-1 text-xs">
+            <p className="font-semibold text-[var(--ink)] [overflow-wrap:anywhere]">
+              {tr(lang, 'privEssentialTitle')}
+            </p>
+            <p className="leading-relaxed text-[var(--muted)] [overflow-wrap:anywhere]">
+              {tr(lang, 'privEssentialDesc')}
             </p>
           </div>
           <span className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg bg-[var(--surface-subtle)] px-2.5 text-xs font-semibold text-[var(--muted)]">
-            <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Always on</span>
+            <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{tr(lang, 'privAlwaysOn')}</span>
           </span>
         </div>
 
@@ -102,17 +113,21 @@ export const PrivacyPreferencesModal: React.FC = () => {
         <div className="divide-y divide-[var(--line)] rounded-xl border border-[var(--line)] bg-[var(--surface)]">
           {OPTIONAL_PURPOSE_MAPPINGS.map((item) => {
             const enabled = draft[item.key];
+            const keys = OPTIONAL_KEY_MAP[item.key];
+            const label = tr(lang, keys.title);
             return (
-              <div key={item.key} className="flex items-start justify-between gap-4 p-4">
-                <div className="space-y-1 text-xs">
-                  <p className="font-semibold text-[var(--ink)]">{item.title}</p>
-                  <p className="leading-relaxed text-[var(--muted)]">{item.summary}</p>
+              <div key={item.key} className="flex min-w-0 items-start justify-between gap-3 p-4">
+                <div className="min-w-0 flex-1 space-y-1 text-xs">
+                  <p className="font-semibold text-[var(--ink)] [overflow-wrap:anywhere]">{label}</p>
+                  <p className="leading-relaxed text-[var(--muted)] [overflow-wrap:anywhere]">
+                    {tr(lang, keys.summary)}
+                  </p>
                 </div>
                 <button
                   type="button"
                   role="switch"
                   aria-checked={enabled}
-                  aria-label={item.title}
+                  aria-label={label}
                   onClick={() => handleToggle(item.key)}
                   className={`relative mt-0.5 inline-flex h-[40px] min-w-[68px] shrink-0 items-center justify-center rounded-xl border px-3 text-xs font-semibold transition-colors cursor-pointer ${
                     enabled
@@ -120,7 +135,7 @@ export const PrivacyPreferencesModal: React.FC = () => {
                       : 'border-[var(--line)] bg-[var(--surface-subtle)] text-[var(--muted)] hover:border-[var(--brand)] hover:text-[var(--ink)]'
                   }`}
                 >
-                  {enabled ? 'On' : 'Off'}
+                  {enabled ? tr(lang, 'privToggleOn') : tr(lang, 'privToggleOff')}
                 </button>
               </div>
             );
@@ -130,10 +145,10 @@ export const PrivacyPreferencesModal: React.FC = () => {
         {errorMsg && (
           <div
             role="alert"
-            className="flex items-start gap-2 rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200"
+            className="flex min-w-0 items-start gap-2 rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200"
           >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <p className="leading-relaxed">{errorMsg}</p>
+            <p className="min-w-0 leading-relaxed [overflow-wrap:anywhere]">{errorMsg}</p>
           </div>
         )}
 
@@ -143,14 +158,14 @@ export const PrivacyPreferencesModal: React.FC = () => {
             onClick={() => openPolicyViewer('privacy')}
             className="inline-flex min-h-[40px] items-center font-semibold text-[var(--brand)] hover:underline cursor-pointer"
           >
-            Privacy Policy
+            {tr(lang, 'privacyPolicy')}
           </button>
           <button
             type="button"
             onClick={() => openPolicyViewer('cookies')}
             className="inline-flex min-h-[40px] items-center font-semibold text-[var(--brand)] hover:underline cursor-pointer"
           >
-            Cookies &amp; Storage
+            {tr(lang, 'cookiesAndStorage')}
           </button>
         </div>
 
@@ -162,7 +177,7 @@ export const PrivacyPreferencesModal: React.FC = () => {
             disabled={saving !== null}
             onClick={() => void handleSave('REJECT_ALL', ALL_REJECTED_OPTIONAL_PREFS)}
           >
-            Reject All
+            {tr(lang, 'rejectAll')}
           </Button>
           <Button
             variant="secondary"
@@ -171,7 +186,7 @@ export const PrivacyPreferencesModal: React.FC = () => {
             disabled={saving !== null}
             onClick={() => void handleSave('ACCEPT_ALL', ALL_ACCEPTED_OPTIONAL_PREFS)}
           >
-            Accept All
+            {tr(lang, 'acceptAll')}
           </Button>
           <Button
             variant="primary"
@@ -180,7 +195,7 @@ export const PrivacyPreferencesModal: React.FC = () => {
             disabled={saving !== null}
             onClick={() => void handleSave('CUSTOM', draft)}
           >
-            Save Preferences
+            {tr(lang, 'privSavePrefsBtn')}
           </Button>
         </div>
       </div>

@@ -205,13 +205,13 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
-  if (!isSandboxMode && !isAuthorizedAdmin) {
+  if (isSandboxMode || !isAuthorizedAdmin) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[var(--bg)] p-6 text-center">
         <div className="max-w-md rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-6 space-y-3">
           <h1 className="font-display text-lg font-bold text-[var(--ink)]">Admin access denied</h1>
-          <p className="text-sm text-[var(--muted)]">
-            Live admin operations require a verified administrator account authorized by platform access rules.
+          <p className="text-sm leading-relaxed text-[var(--muted)]">
+            This portal is restricted to verified developer administrator accounts. Demo and standard user sessions are denied by default.
           </p>
           <button type="button" onClick={signOut} className="min-h-[40px] rounded-xl bg-[var(--brand)] px-4 text-xs font-semibold text-[var(--brand-ink)] cursor-pointer">
             Sign out

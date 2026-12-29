@@ -33,18 +33,15 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
-    function isOwnerAdminEmail() {
-      return isEmailVerified()
-        && request.auth.token.get('email', '') is string
-        && request.auth.token.get('email', '').lower() == 'rinapathak470@gmail.com';
-    }
-
-    // Match server/auth.ts and client checkAdminAuthorization():
-    // verified owner email OR server-issued admin custom claim (`admin: true`).
-    // Never trust a client-writable /admins/{uid} document for privilege elevation.
+    // Developer-only admin authorization (deny-by-default):
+    // Requires a server-issued Firebase Auth custom claim (`admin: true` or `developer: true`).
+    // Never hardcodes personal email addresses in rules and never trusts client-writable /admins/{uid} docs.
+    // Operators managing a user-owned Firebase project may additionally restrict rules with:
+    //   request.auth.uid in ['<EXACT_DEVELOPER_FIREBASE_UID>']
     function isAdmin() {
-      return isOwnerAdminEmail()
-        || (isSignedIn() && request.auth.token.get('admin', false) == true);
+      return isSignedIn()
+        && (request.auth.token.get('admin', false) == true
+          || request.auth.token.get('developer', false) == true);
     }
 
     function isAdminVerified() {
@@ -703,10 +700,9 @@ service cloud.firestore {
 
     // ---- Collection Rules ----
     match /admins/{uid} {
-      // Restricted to the document owner or the verified owner-admin email.
-      // Note: isAdmin() evaluates verified owner email and the server-issued `admin`
-      // custom claim only; it does not read or trust /admins/{uid} for authorization.
-      allow get: if isValidId(uid) && (isOwner(uid) || isOwnerAdminEmail());
+      // Restricted strictly to the document owner or verified developer-admin custom claim.
+      // isAdmin() never reads or trusts /admins/{uid} for privilege elevation.
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
       allow list: if isAdmin();
       allow create, update, delete: if false;
     }

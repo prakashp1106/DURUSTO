@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="Shop maintenance">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f1f4f4"/>
+      <stop offset="100%" stop-color="#dfe6e7"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#184e54"/>
+      <stop offset="100%" stop-color="#13282b"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#dfe6e7" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#13282b" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <polygon points="340,0 480,0 480,262 210,262" fill="#ffffff" opacity="0.28"/>
+  <rect x="0" y="262" width="480" height="98" fill="#c8d3d4"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#c2ced0" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="142" ry="16" fill="#13282b" opacity="0.09"/>
+  <circle cx="252" cy="104" r="44" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <rect x="122" y="120" width="236" height="136" rx="8" fill="url(#softGrad)" stroke="#8e9da0" stroke-width="3"/>
+        <path d="M104 120 L126 78 H354 L376 120 Z" fill="#184e54"/>
+        <rect x="148" y="150" width="106" height="76" rx="6" fill="#d9eef0"/>
+        <rect x="278" y="150" width="54" height="106" rx="6" fill="#13282b"/>
+      </g></svg>

@@ -150,6 +150,9 @@ export interface ProfessionalProfile {
   cancellationRate: number;
   disputeCount: number;
   residentialAddress?: string;
+  policeCheckStatus?: string;
+  licenseRef?: string;
+  reviewNotes?: string;
   documents?: VerificationDocumentRecord[];
   isDemo: boolean;
   createdAt: string;

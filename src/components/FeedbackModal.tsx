@@ -1,15 +1,17 @@
 import React, { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Mail, MessageSquarePlus, ShieldCheck } from 'lucide-react';
 import { Button, Dialog, FormField, Input, Select, StatusBadge, Textarea } from './ui';
+import { AssistedFieldHeader } from './VoiceAssistControls';
 import { useDurusto } from '../context/DurustoContext';
+import { tf, tr, type TranslationKey } from '../data/i18n';
 import type { ProductFeedbackCategory } from '../types';
 
-const FEEDBACK_CATEGORIES: Array<{ value: ProductFeedbackCategory; label: string }> = [
-  { value: 'GENERAL', label: 'General Feedback' },
-  { value: 'FEATURE_IDEA', label: 'Suggest an Improvement' },
-  { value: 'BUG_OR_UI', label: 'Report a Technical Issue' },
-  { value: 'ACCESSIBILITY', label: 'Accessibility or Clarity' },
-  { value: 'HELP_OR_POLICY', label: 'Service Experience / Policy' },
+const FEEDBACK_CATEGORIES: Array<{ value: ProductFeedbackCategory; key: TranslationKey }> = [
+  { value: 'GENERAL', key: 'fbCatGeneral' },
+  { value: 'FEATURE_IDEA', key: 'fbCatIdea' },
+  { value: 'BUG_OR_UI', key: 'fbCatBug' },
+  { value: 'ACCESSIBILITY', key: 'fbCatAccessibility' },
+  { value: 'HELP_OR_POLICY', key: 'fbCatHelpPolicy' },
 ];
 
 /**
@@ -30,6 +32,7 @@ export const FeedbackModal: React.FC = () => {
     activeRole,
     firebaseUser,
     isSandboxMode,
+    lang,
   } = useDurusto();
 
   const isLive = !isSandboxMode && Boolean(firebaseUser);
@@ -62,17 +65,13 @@ export const FeedbackModal: React.FC = () => {
         message,
       });
       if (!res.ok) {
-        setErrorMsg(res.error || 'Could not submit feedback. Please check your entries and try again.');
+        setErrorMsg(res.error || tr(lang, 'fbSubmitError'));
         return;
       }
       setSubject('');
       setMessage('');
       setRating(undefined);
-      setSuccessNote(
-        res.isDemo
-          ? 'Saved locally in Demo mode. It was not sent to live cloud records.'
-          : 'Thank you! Your product feedback has been recorded.'
-      );
+      setSuccessNote(res.isDemo ? tr(lang, 'fbSavedDemo') : tr(lang, 'fbSavedLive'));
     } finally {
       setSubmitting(false);
     }
@@ -82,19 +81,19 @@ export const FeedbackModal: React.FC = () => {
     <Dialog
       open={feedbackModalOpen}
       onClose={handleClose}
-      title="Send Product Feedback"
-      description="Help improve DURUSTO with interface bugs, accessibility notes, or ideas."
+      title={tr(lang, 'fbTitle')}
+      description={tr(lang, 'fbDesc')}
       maxWidthClass="max-w-xl"
       variant="fullscreen-mobile"
-      closeLabel="Close product feedback"
+      closeLabel={tr(lang, 'fbClose')}
     >
-      <div className="space-y-4">
+      <div className="min-w-0 space-y-4">
         {/* Clear separation warning: NOT for booking disputes or emergencies */}
-        <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/35 dark:text-amber-100">
+        <div className="flex min-w-0 items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/35 dark:text-amber-100">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-          <div className="space-y-1.5">
-            <p className="leading-relaxed">
-              <strong>Not for booking disputes or safety emergencies.</strong> For pricing issues, missed appointments, conduct concerns, or appeals, use the official trackable complaint workflow.
+          <div className="min-w-0 space-y-1.5">
+            <p className="leading-relaxed [overflow-wrap:anywhere]">
+              <strong>{tr(lang, 'fbWarningStrong')}</strong> {tr(lang, 'fbWarningBody')}
             </p>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
               <button
@@ -105,8 +104,8 @@ export const FeedbackModal: React.FC = () => {
                 }}
                 className="inline-flex min-h-[36px] items-center gap-1.5 font-semibold text-amber-950 underline underline-offset-2 hover:opacity-80 dark:text-amber-100 cursor-pointer"
               >
-                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{activeRole ? 'Go to Official Complaints' : 'Read Complaints & Grievance Policy'}</span>
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{activeRole ? tr(lang, 'fbGoComplaints') : tr(lang, 'helpReadGrievancePolicy')}</span>
               </button>
               <button
                 type="button"
@@ -116,25 +115,26 @@ export const FeedbackModal: React.FC = () => {
                 }}
                 className="inline-flex min-h-[36px] items-center gap-1.5 font-semibold text-amber-950 underline underline-offset-2 hover:opacity-80 dark:text-amber-100 cursor-pointer"
               >
-                <Mail className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Contact Us (Email / LinkedIn)</span>
+                <Mail className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{tr(lang, 'fbContactLink')}</span>
               </button>
             </div>
           </div>
         </div>
 
         {/* Honest Storage Mode Badge */}
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] px-3 py-2 text-xs">
-          <span className="text-[var(--muted)]">
-            {isLive
-              ? 'Stored securely in your signed-in account feedback log.'
-              : 'Stored locally in your browser (Demo / Visitor preview only).'}
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] px-3 py-2 text-xs">
+          <span className="min-w-0 text-[var(--muted)] [overflow-wrap:anywhere]">
+            {isLive ? tr(lang, 'fbStorageLive') : tr(lang, 'fbStorageDemo')}
           </span>
-          <StatusBadge tone={isLive ? 'success' : 'warning'} label={isLive ? 'Live' : 'Demo Only'} />
+          <StatusBadge
+            tone={isLive ? 'success' : 'warning'}
+            label={isLive ? tr(lang, 'navBadgeActive') : tr(lang, 'navBadgeDemo')}
+          />
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4" noValidate>
-          <FormField label="Feedback category">
+        <form onSubmit={handleSubmit} className="min-w-0 space-y-4" noValidate>
+          <FormField label={tr(lang, 'fbCategoryLabel')}>
             {(fp) => (
               <Select
                 {...fp}
@@ -143,7 +143,7 @@ export const FeedbackModal: React.FC = () => {
               >
                 {FEEDBACK_CATEGORIES.map((opt) => (
                   <option key={opt.value} value={opt.value}>
-                    {opt.label}
+                    {tr(lang, opt.key)}
                   </option>
                 ))}
               </Select>
@@ -151,8 +151,8 @@ export const FeedbackModal: React.FC = () => {
           </FormField>
 
           <div className="space-y-1.5">
-            <p className="text-xs font-semibold text-[var(--ink)]">Optional rating</p>
-            <div className="flex flex-wrap gap-2" role="group" aria-label="Rate your experience from 1 to 5">
+            <p className="text-xs font-semibold text-[var(--ink)]">{tr(lang, 'fbRatingLabel')}</p>
+            <div className="flex flex-wrap gap-2" role="group" aria-label={tr(lang, 'fbRatingLabel')}>
               {[1, 2, 3, 4, 5].map((value) => {
                 const active = rating === value;
                 return (
@@ -174,55 +174,64 @@ export const FeedbackModal: React.FC = () => {
             </div>
           </div>
 
-          <FormField label="Short subject" hint="2 to 120 characters">
+          <FormField label={tr(lang, 'fbSubjectLabel')} hint={tr(lang, 'fbSubjectHint')}>
             {(fp) => (
               <Input
                 {...fp}
                 maxLength={120}
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
-                placeholder="e.g. Slot picker wording could be clearer"
+                placeholder={tr(lang, 'fbSubjectPlaceholder')}
                 required
               />
             )}
           </FormField>
 
-          <FormField label="Your feedback" hint="Avoid sharing passwords, IDs, or private booking addresses">
-            {(fp) => (
-              <Textarea
-                {...fp}
-                rows={4}
-                maxLength={2000}
-                value={message}
-                onChange={(e) => setMessage(e.target.value)}
-                placeholder="Share what worked well or what we should improve..."
-                required
-              />
-            )}
-          </FormField>
+          <div className="min-w-0">
+            <AssistedFieldHeader
+              fieldId="feedbackMessage"
+              lang={lang}
+              htmlFor="fb-message-input"
+              labelOverride={tr(lang, 'fbMessageLabel')}
+              required
+              showMic
+              currentValue={message}
+              onValueChange={setMessage}
+            />
+            <Textarea
+              id="fb-message-input"
+              rows={4}
+              maxLength={2000}
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              placeholder={tr(lang, 'fbMessagePlaceholder')}
+              required
+            />
+            <p className="mt-1 text-[11px] text-[var(--muted)]">{tr(lang, 'fbMessageHint')}</p>
+          </div>
 
           {errorMsg && (
-            <p role="alert" className="text-xs font-medium text-[var(--danger-ink)]">
+            <p role="alert" className="text-xs font-medium text-[var(--danger-ink)] [overflow-wrap:anywhere]">
               {errorMsg}
             </p>
           )}
           {successNote && (
             <p
               role="status"
-              className="flex items-start gap-2 rounded-xl border border-emerald-300 bg-emerald-50 p-3 text-xs font-medium text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200"
+              className="flex min-w-0 items-start gap-2 rounded-xl border border-emerald-300 bg-emerald-50 p-3 text-xs font-medium text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200"
             >
               <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>{successNote}</span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">{successNote}</span>
             </p>
           )}
 
           <div className="flex flex-wrap justify-end gap-2 pt-1">
             <Button variant="secondary" size="sm" type="button" onClick={handleClose} disabled={submitting}>
-              Close
+              {tr(lang, 'close')}
             </Button>
             <Button variant="primary" size="sm" type="submit" loading={submitting}>
               <MessageSquarePlus className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>Submit Feedback</span>
+              <span>{tr(lang, 'fbSubmitBtn')}</span>
             </Button>
           </div>
         </form>
@@ -231,23 +240,26 @@ export const FeedbackModal: React.FC = () => {
         {productFeedbackList.length > 0 && (
           <div className="space-y-2 border-t border-[var(--line)] pt-4">
             <p className="text-xs font-semibold text-[var(--ink)]">
-              My Recent Feedback ({productFeedbackList.length})
+              {tf(lang, 'fbRecentHeading', { count: String(productFeedbackList.length) })}
             </p>
             <div className="max-h-40 space-y-2 overflow-y-auto pr-1">
-              {productFeedbackList.slice(0, 5).map((item) => (
-                <div
-                  key={item.id}
-                  className="rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3 py-2.5 text-xs"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-semibold text-[var(--ink)]">{item.subject}</span>
-                    <span className="shrink-0 text-[11px] text-[var(--muted)]">
-                      {FEEDBACK_CATEGORIES.find((c) => c.value === item.category)?.label || item.category}
-                    </span>
+              {productFeedbackList.slice(0, 5).map((item) => {
+                const catEntry = FEEDBACK_CATEGORIES.find((c) => c.value === item.category);
+                return (
+                  <div
+                    key={item.id}
+                    className="min-w-0 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3 py-2.5 text-xs"
+                  >
+                    <div className="flex min-w-0 items-center justify-between gap-2">
+                      <span className="min-w-0 truncate font-semibold text-[var(--ink)]">{item.subject}</span>
+                      <span className="shrink-0 text-[11px] text-[var(--muted)]">
+                        {catEntry ? tr(lang, catEntry.key) : item.category}
+                      </span>
+                    </div>
+                    <p className="mt-1 line-clamp-2 text-[var(--muted)] [overflow-wrap:anywhere]">{item.message}</p>
                   </div>
-                  <p className="mt-1 line-clamp-2 text-[var(--muted)]">{item.message}</p>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}

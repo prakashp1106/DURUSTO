@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="Drain blockage">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#edf5f5"/>
+      <stop offset="100%" stop-color="#dbe9ea"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f5c5a"/>
+      <stop offset="100%" stop-color="#133538"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#dbe9ea" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#133538" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <polygon points="340,0 480,0 480,262 210,262" fill="#ffffff" opacity="0.28"/>
+  <rect x="0" y="262" width="480" height="98" fill="#c7dadb"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#bfd3d4" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="142" ry="16" fill="#133538" opacity="0.09"/>
+  <circle cx="148" cy="106" r="56" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <rect x="128" y="220" width="224" height="32" rx="8" fill="url(#softGrad)" stroke="#94a7ad" stroke-width="2"/>
+        <rect x="172" y="228" width="136" height="16" rx="8" fill="#133538" opacity="0.82"/>
+        <g stroke="#c7dadb" stroke-width="4" stroke-linecap="round">
+          <line x1="196" y1="228" x2="196" y2="244"/>
+          <line x1="218" y1="228" x2="218" y2="244"/>
+          <line x1="240" y1="228" x2="240" y2="244"/>
+          <line x1="262" y1="228" x2="262" y2="244"/>
+          <line x1="284" y1="228" x2="284" y2="244"/>
+        </g>
+        <rect x="231" y="72" width="18" height="122" rx="9" fill="#d48d46"/>
+        <path d="M196 220 C196 184 284 184 284 220 Z" fill="#0f5c5a"/>
+        <rect x="190" y="214" width="100" height="12" rx="6" fill="#133538"/>
+      </g></svg>

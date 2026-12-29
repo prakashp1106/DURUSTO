@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="Short circuits">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#faf5ea"/>
+      <stop offset="100%" stop-color="#efe6d5"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#c27b00"/>
+      <stop offset="100%" stop-color="#2d2618"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#efe6d5" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#2d2618" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <polygon points="340,0 480,0 480,262 210,262" fill="#ffffff" opacity="0.28"/>
+  <rect x="0" y="262" width="480" height="98" fill="#ded3be"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#dfd5c0" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="142" ry="16" fill="#2d2618" opacity="0.09"/>
+  <circle cx="114" cy="118" r="44" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <rect x="148" y="96" width="184" height="148" rx="18" fill="url(#softGrad)" stroke="#858d94" stroke-width="3"/>
+        <circle cx="212" cy="170" r="10" fill="#2d2618"/>
+        <circle cx="268" cy="170" r="10" fill="#2d2618"/>
+        <polygon points="248,74 214,158 242,158 228,238 278,142 246,142" fill="#c27b00" stroke="#ffffff" stroke-width="4" stroke-linejoin="round"/>
+        <polygon points="146,92 150.48,103.52 162,108 150.48,112.48 146,124 141.52,112.48 130,108 141.52,103.52" fill="#c27b00"/>
+        <polygon points="336,104 339.92,114.08 350,118 339.92,121.92 336,132 332.08,121.92 322,118 332.08,114.08" fill="#c2410c"/>
+        <polygon points="328,212 331.36,220.64 340,224 331.36,227.36 328,236 324.64,227.36 316,224 324.64,220.64" fill="#c27b00"/>
+      </g></svg>

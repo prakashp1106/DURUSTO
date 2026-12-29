@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="Vehicle inspection">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f2f4f5"/>
+      <stop offset="100%" stop-color="#e1e6e9"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#244b5a"/>
+      <stop offset="100%" stop-color="#192830"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#e1e6e9" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#192830" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <rect x="28" y="0" width="6" height="262" rx="3" fill="#c3ccd1" opacity="0.38"/><rect x="44" y="0" width="6" height="262" rx="3" fill="#c3ccd1" opacity="0.38"/><rect x="60" y="0" width="6" height="262" rx="3" fill="#c3ccd1" opacity="0.38"/><rect x="76" y="0" width="6" height="262" rx="3" fill="#c3ccd1" opacity="0.38"/><rect x="92" y="0" width="6" height="262" rx="3" fill="#c3ccd1" opacity="0.38"/>
+  <rect x="0" y="262" width="480" height="98" fill="#cbd3d8"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#c3ccd1" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="154" ry="16" fill="#192830" opacity="0.09"/>
+  <circle cx="175" cy="105" r="56" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <rect x="150" y="74" width="180" height="196" rx="18" fill="url(#softGrad)" stroke="#96a2a8" stroke-width="3"/>
+        <rect x="196" y="58" width="88" height="30" rx="10" fill="#244b5a"/>
+        <circle cx="192" cy="128" r="12" fill="#244b5a"/><rect x="220" y="120" width="84" height="16" rx="6" fill="#7da2b0"/><circle cx="192" cy="172" r="12" fill="#244b5a"/><rect x="220" y="164" width="84" height="16" rx="6" fill="#7da2b0"/><circle cx="192" cy="216" r="12" fill="#244b5a"/><rect x="220" y="208" width="84" height="16" rx="6" fill="#7da2b0"/>
+      </g></svg>

@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="Two-wheeler repair">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f2f4f5"/>
+      <stop offset="100%" stop-color="#e1e6e9"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#244b5a"/>
+      <stop offset="100%" stop-color="#192830"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#e1e6e9" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#192830" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <line x1="0" y1="56" x2="480" y2="56" stroke="#c3ccd1" stroke-width="1" opacity="0.55"/><line x1="0" y1="112" x2="480" y2="112" stroke="#c3ccd1" stroke-width="1" opacity="0.55"/><line x1="0" y1="168" x2="480" y2="168" stroke="#c3ccd1" stroke-width="1" opacity="0.55"/><line x1="0" y1="224" x2="480" y2="224" stroke="#c3ccd1" stroke-width="1" opacity="0.55"/>
+  <rect x="0" y="262" width="480" height="98" fill="#cbd3d8"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#c3ccd1" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="118" ry="16" fill="#192830" opacity="0.09"/>
+  <circle cx="394" cy="118" r="56" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <circle cx="150" cy="218" r="34" fill="none" stroke="#192830" stroke-width="14"/>
+        <circle cx="330" cy="218" r="34" fill="none" stroke="#192830" stroke-width="14"/>
+        <path d="M150 218 L212 162 H286 L330 218" fill="none" stroke="#244b5a" stroke-width="14" stroke-linejoin="round" stroke-linecap="round"/>
+        <path d="M276 118 L314 148" stroke="#192830" stroke-width="10" stroke-linecap="round"/>
+        <rect x="192" y="146" width="58" height="16" rx="8" fill="#c85a32"/>
+      </g></svg>

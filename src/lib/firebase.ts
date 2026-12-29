@@ -108,4 +108,3 @@ export async function testFirestoreConnection(): Promise<{ connected: boolean; m
   }
 }
 
-export { ADMIN_EMAIL } from './adminAuth';

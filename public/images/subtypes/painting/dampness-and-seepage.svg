@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="Dampness and seepage">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f4f6f1"/>
+      <stop offset="100%" stop-color="#e5ebe0"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3e735c"/>
+      <stop offset="100%" stop-color="#1f332a"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#e5ebe0" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#1f332a" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <line x1="0" y1="56" x2="480" y2="56" stroke="#cbd6c4" stroke-width="1" opacity="0.55"/><line x1="0" y1="104" x2="480" y2="104" stroke="#cbd6c4" stroke-width="1" opacity="0.55"/><line x1="0" y1="152" x2="480" y2="152" stroke="#cbd6c4" stroke-width="1" opacity="0.55"/><line x1="0" y1="200" x2="480" y2="200" stroke="#cbd6c4" stroke-width="1" opacity="0.55"/><line x1="0" y1="248" x2="480" y2="248" stroke="#cbd6c4" stroke-width="1" opacity="0.55"/>
+  <rect x="0" y="262" width="480" height="98" fill="#d0d9c9"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#cbd6c4" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="118" ry="16" fill="#1f332a" opacity="0.09"/>
+  <circle cx="234" cy="128" r="44" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <rect x="120" y="76" width="240" height="184" rx="14" fill="url(#softGrad)" stroke="#cbd6c4" stroke-width="2"/>
+        <path d="M138 258 C138 196 190 176 238 206 C286 168 338 198 342 258 Z" fill="#5e9bad" opacity="0.45"/>
+        <path d="M168 258 C178 214 214 212 240 232 C266 206 306 216 314 258 Z" fill="#3e735c" opacity="0.32"/>
+        <path d="M194 130 C203 141, 202 150, 194 150 C186 150, 185 141, 194 130 Z" fill="#2d93ad"/>
+        <path d="M278 116 C288.8 129.2, 287.6 140, 278 140 C268.4 140, 267.2 129.2, 278 116 Z" fill="#2d93ad"/>
+      </g></svg>

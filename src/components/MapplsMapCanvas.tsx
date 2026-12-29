@@ -103,7 +103,7 @@ export const MapplsMapCanvas: React.FC<MapplsMapCanvasProps> = ({
     const cfg = getMapplsClientConfig();
     if (!cfg.isConfigured) {
       setEngine('leaflet_fallback');
-      setFallbackNote('Mappls Web SDK key (VITE_MAPPLS_STATIC_KEY) not configured — showing OpenStreetMap fallback.');
+      setFallbackNote('Interactive India map powered by OpenStreetMap contributors.');
       return;
     }
 

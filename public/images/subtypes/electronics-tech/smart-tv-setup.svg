@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="Smart TV setup">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#eff3f7"/>
+      <stop offset="100%" stop-color="#dde5ee"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1d4f7a"/>
+      <stop offset="100%" stop-color="#162738"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#dde5ee" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#162738" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <polygon points="340,0 480,0 480,262 210,262" fill="#ffffff" opacity="0.28"/>
+  <rect x="0" y="262" width="480" height="98" fill="#c7d2df"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#c4d0dd" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="142" ry="16" fill="#162738" opacity="0.09"/>
+  <circle cx="354" cy="68" r="44" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <rect x="96" y="86" width="288" height="162" rx="16" fill="#162738"/>
+        <rect x="114" y="104" width="252" height="126" rx="10" fill="#1d4f7a"/>
+        <rect x="134" y="128" width="90" height="78" rx="10" fill="#ffffff" opacity="0.9"/>
+        <rect x="240" y="128" width="106" height="34" rx="8" fill="#7faad0"/>
+        <rect x="240" y="172" width="106" height="34" rx="8" fill="#ffffff" opacity="0.45"/>
+      </g></svg>

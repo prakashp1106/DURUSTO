@@ -17,6 +17,11 @@
     "test:security": "tsx scripts/verify-security-compliance.ts",
     "test:trust": "tsx scripts/verify-trust-and-complaints.ts",
     "test:ui": "tsx scripts/verify-ui-foundation.ts",
+    "test:i18n": "tsx scripts/verify-i18n-voice-location.ts",
+    "test:auth": "tsx scripts/verify-auth-onboarding.ts",
+    "test:speech": "tsx scripts/verify-speech-engine.ts",
+    "test:admin": "tsx scripts/verify-admin-security.ts",
+    "test:media": "tsx scripts/verify-visual-taxonomy.ts",
     "test:rules": "firebase emulators:exec --only firestore \"npx tsx firestore.rules.test.ts\""
   },
   "dependencies": {

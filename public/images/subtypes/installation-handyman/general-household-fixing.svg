@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="General household fixing">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f6f3ed"/>
+      <stop offset="100%" stop-color="#e8e2d7"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#285c5a"/>
+      <stop offset="100%" stop-color="#1f2d2c"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#e8e2d7" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#1f2d2c" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <polygon points="340,0 480,0 480,262 210,262" fill="#ffffff" opacity="0.28"/>
+  <rect x="0" y="262" width="480" height="98" fill="#d4ccbe"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#cdc5b8" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="142" ry="16" fill="#1f2d2c" opacity="0.09"/>
+  <circle cx="320" cy="80" r="32" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <rect x="148" y="138" width="184" height="114" rx="16" fill="#c97d28"/>
+        <rect x="148" y="138" width="184" height="34" rx="12" fill="#1f2d2c"/>
+        <rect x="200" y="110" width="80" height="28" rx="10" fill="none" stroke="#1f2d2c" stroke-width="10"/>
+        <g transform="translate(190,96) rotate(-40)">
+    <rect x="-42" y="-7" width="76" height="14" rx="7" fill="#8d9497"/>
+    <circle cx="38" cy="0" r="16" fill="#8d9497"/>
+    <rect x="33" y="-6" width="22" height="12" rx="2" fill="#edf5f5"/>
+    <circle cx="-40" cy="0" r="11" fill="#8d9497"/>
+    <circle cx="-40" cy="0" r="4" fill="#ffffff" opacity="0.65"/>
+  </g>
+        <g transform="translate(292,96) rotate(-138)">
+    <rect x="-48" y="-9" width="38" height="18" rx="9" fill="#285c5a"/>
+    <rect x="-10" y="-3" width="52" height="6" rx="3" fill="#8d9497"/>
+    <polygon points="42,-4 52,-2 52,2 42,4" fill="#8d9497"/>
+  </g>
+      </g></svg>

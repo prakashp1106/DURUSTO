@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="Kitchen renovation">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f4f2ee"/>
+      <stop offset="100%" stop-color="#e5e0d8"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#59656f"/>
+      <stop offset="100%" stop-color="#22282d"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#e5e0d8" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#22282d" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <rect x="28" y="0" width="6" height="262" rx="3" fill="#cbc3b7" opacity="0.38"/><rect x="44" y="0" width="6" height="262" rx="3" fill="#cbc3b7" opacity="0.38"/><rect x="60" y="0" width="6" height="262" rx="3" fill="#cbc3b7" opacity="0.38"/><rect x="76" y="0" width="6" height="262" rx="3" fill="#cbc3b7" opacity="0.38"/><rect x="92" y="0" width="6" height="262" rx="3" fill="#cbc3b7" opacity="0.38"/>
+  <rect x="0" y="262" width="480" height="98" fill="#cfc8bc"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#cbc3b7" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="154" ry="16" fill="#22282d" opacity="0.09"/>
+  <circle cx="129" cy="133" r="44" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <rect x="98" y="152" width="284" height="22" rx="6" fill="#22282d"/>
+        <rect x="114" y="174" width="252" height="82" rx="6" fill="url(#softGrad)" stroke="#88929a" stroke-width="3"/>
+        <rect x="114" y="76" width="118" height="58" rx="8" fill="#a7b2ba"/>
+        <rect x="248" y="76" width="118" height="58" rx="8" fill="#b96f3a" opacity="0.72"/>
+        <line x1="240" y1="174" x2="240" y2="256" stroke="#88929a" stroke-width="3"/>
+      </g></svg>

@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="Bathroom and kitchen cleaning">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f0f7f6"/>
+      <stop offset="100%" stop-color="#dcece9"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#186e66"/>
+      <stop offset="100%" stop-color="#12322f"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#dcece9" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#12322f" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <line x1="0" y1="56" x2="480" y2="56" stroke="#bdd7d3" stroke-width="1" opacity="0.55"/><line x1="0" y1="112" x2="480" y2="112" stroke="#bdd7d3" stroke-width="1" opacity="0.55"/><line x1="0" y1="168" x2="480" y2="168" stroke="#bdd7d3" stroke-width="1" opacity="0.55"/><line x1="0" y1="224" x2="480" y2="224" stroke="#bdd7d3" stroke-width="1" opacity="0.55"/>
+  <rect x="0" y="262" width="480" height="98" fill="#c5dcd8"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#bdd7d3" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="118" ry="16" fill="#12322f" opacity="0.09"/>
+  <circle cx="382" cy="134" r="56" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <rect x="172" y="138" width="96" height="118" rx="18" fill="url(#softGrad)" stroke="#91a8a6" stroke-width="3"/>
+        <rect x="196" y="100" width="48" height="40" rx="8" fill="#186e66"/>
+        <rect x="236" y="108" width="46" height="14" rx="7" fill="#12322f"/>
+        <circle cx="312" cy="108" r="7" fill="#80c9c2"/>
+        <circle cx="334" cy="96" r="5" fill="#186e66"/>
+        <circle cx="334" cy="126" r="5" fill="#80c9c2"/>
+        <polygon points="140,97 144.2,107.8 155,112 144.2,116.2 140,127 135.8,116.2 125,112 135.8,107.8" fill="#d18e2b"/>
+      </g></svg>

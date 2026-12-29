@@ -23,6 +23,11 @@ import { authorizedFetch } from './apiClient';
 import { canTransition } from './bookingStateMachine';
 import { buildDeterministicTermsRecordId } from './privacyEngine';
 import {
+  detectRoleMismatch,
+  isClientProStatusTransitionAllowed,
+  type RoleMismatchInfo,
+} from './onboarding';
+import {
   classifySchedulingResponseForIdempotency,
   SchedulingIdempotencyKeyManager,
 } from './scheduling';
@@ -72,16 +77,15 @@ export interface HydratedAccountSession {
   userProfile: UserProfile | null;
   proProfile: ProfessionalProfile | null;
   isAuthorizedAdmin: boolean;
+  roleMismatch: RoleMismatchInfo | null;
 }
 
 /**
- * Checks whether the signed-in Firebase user is authorized as ADMIN using verified
- * Firebase ID token claims only:
- * - Verified owner email (`email_verified === true && email === ADMIN_EMAIL`), OR
- * - Server-issued `admin: true` custom claim.
- *
- * Never trusts client-writable `/admins/{uid}` Firestore documents as an independent
- * admin authority. Pass `options.forceRefresh = true` when refreshing claims on demand.
+ * Checks whether the signed-in Firebase user carries a server-issued
+ * developer/admin custom claim (`admin: true` or `developer: true`).
+ * Client-side check is strictly a UX gate; backend endpoints enforce exact UID
+ * allowlisting + verified token + optional MFA, and firestore.rules enforces claims.
+ * Never trusts client-writable `/admins/{uid}` documents or email addresses.
  */
 export async function checkAdminAuthorization(
   fbUser: FirebaseUser,
@@ -162,12 +166,13 @@ export async function ensureAndHydrateAccount(
         }
       }
 
-      return { role: effectiveRole, userProfile, proProfile, isAuthorizedAdmin: isAdmin };
+      const roleMismatch = detectRoleMismatch(storedRole, intendedRole, isAdmin);
+      return { role: effectiveRole, userProfile, proProfile, isAuthorizedAdmin: isAdmin, roleMismatch };
     }
 
     // No account document yet and no explicit role chosen (boot check only)
     if (!intendedRole) {
-      return { role: isAdmin ? 'ADMIN' : 'USER', userProfile: null, proProfile: null, isAuthorizedAdmin: isAdmin };
+      return { role: isAdmin ? 'ADMIN' : 'USER', userProfile: null, proProfile: null, isAuthorizedAdmin: isAdmin, roleMismatch: null };
     }
 
     // Prevent unauthorized ADMIN self-assignment
@@ -230,7 +235,10 @@ export async function ensureAndHydrateAccount(
       updatedAt: now,
     };
 
-    return { role: finalRole, userProfile, proProfile, isAuthorizedAdmin: isAdmin };
+    const roleMismatch = intendedRole === 'ADMIN' && !isAdmin
+      ? detectRoleMismatch(finalRole, intendedRole, isAdmin)
+      : null;
+    return { role: finalRole, userProfile, proProfile, isAuthorizedAdmin: isAdmin, roleMismatch };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `users/${fbUser.uid}`);
   }
@@ -351,6 +359,14 @@ function mapProDoc(uid: string, d: Record<string, unknown>, priv?: Record<string
     locality: String(d.locality || 'Unspecified'),
     lat: Number(d.lat || 12.9716),
     lng: Number(d.lng || 77.6412),
+    formattedAddress: d.formattedAddress ? String(d.formattedAddress) : undefined,
+    city: d.city ? String(d.city) : undefined,
+    state: d.state ? String(d.state) : undefined,
+    postalCode: d.postalCode ? String(d.postalCode) : undefined,
+    placeId: d.placeId ? String(d.placeId) : undefined,
+    eLoc: d.eLoc ? String(d.eLoc) : undefined,
+    serviceRadiusKm: d.serviceRadiusKm !== undefined ? Number(d.serviceRadiusKm) : undefined,
+    locationUpdatedAt: d.locationUpdatedAt ? String(d.locationUpdatedAt) : undefined,
     distanceKm: Number(d.distanceKm || 1.5),
     visitCharge: Number(d.visitCharge || 150),
     expectedArrivalMin: Number(d.expectedArrivalMin || 35),
@@ -367,6 +383,9 @@ function mapProDoc(uid: string, d: Record<string, unknown>, priv?: Record<string
     cancellationRate: Number(d.cancellationRate || 0),
     disputeCount: Number(d.disputeCount || 0),
     residentialAddress: priv?.residentialAddress ? String(priv.residentialAddress) : undefined,
+    policeCheckStatus: priv?.policeCheckStatus ? String(priv.policeCheckStatus) : undefined,
+    licenseRef: priv?.licenseRef ? String(priv.licenseRef) : undefined,
+    reviewNotes: priv?.reviewNotes ? String(priv.reviewNotes) : undefined,
     documents: Array.isArray(priv?.documents) ? (priv.documents as VerificationDocumentRecord[]) : undefined,
     isDemo: Boolean(d.isDemo),
     createdAt: toIso(d.createdAt),
@@ -451,6 +470,147 @@ export async function updateUserProfileFs(
     await setDoc(doc(db, 'users', uid, 'private', 'info'), privFields, { merge: true });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+/**
+ * Persists a live Customer onboarding profile strictly within owner-allowed Firestore fields.
+ * Never sets role, verificationStatus, or admin flags from the client.
+ */
+export async function saveCustomerOnboardingFs(
+  uid: string,
+  input: {
+    displayName: string;
+    preferredLanguage: string;
+    mobile: string;
+    preferredLocality: string;
+    termsAcceptedAt?: string;
+  },
+  emailFallback: string
+): Promise<void> {
+  const pubFields: Record<string, unknown> = {
+    displayName: input.displayName.trim().slice(0, 120),
+    preferredLanguage: input.preferredLanguage,
+    updatedAt: serverTimestamp(),
+  };
+  const privFields: Record<string, unknown> = {
+    uid,
+    email: emailFallback,
+    mobile: input.mobile.trim().slice(0, 24),
+    preferredLocality: input.preferredLocality.trim().slice(0, 160),
+    updatedAt: serverTimestamp(),
+  };
+  if (input.termsAcceptedAt) {
+    privFields.termsAcceptedAt = input.termsAcceptedAt;
+  }
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', uid), pubFields);
+    batch.set(doc(db, 'users', uid, 'private', 'info'), privFields, { merge: true });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+/**
+ * Persists a live Service Professional onboarding draft or full submission.
+ * Strictly obeys firestore.rules allowlists: NEVER sets `isEligible: true`,
+ * `reviewNotes`, or `policeCheckStatus` from the client.
+ */
+export async function saveProfessionalApplicationFs(
+  uid: string,
+  input: {
+    displayName: string;
+    legalName: string;
+    email: string;
+    mobile: string;
+    residentialAddress: string;
+    licenseRef?: string;
+    primaryCategory: string;
+    subcategories: string[];
+    skills: string[];
+    yearsExperience: number;
+    description: string;
+    locality: string;
+    lat?: number;
+    lng?: number;
+    formattedAddress?: string;
+    city?: string;
+    state?: string;
+    postalCode?: string;
+    placeId?: string;
+    eLoc?: string;
+    serviceRadiusKm?: number;
+    visitCharge: number;
+    workingDays: string[];
+    workingHours: string;
+    currentStatus: ProfessionalVerificationStatus;
+    isCurrentlyEligible: boolean;
+    mode: 'DRAFT' | 'SUBMIT';
+  }
+): Promise<ProfessionalVerificationStatus> {
+  const targetStatus: ProfessionalVerificationStatus =
+    input.mode === 'SUBMIT' ? 'Verification Pending' : input.currentStatus;
+  const shouldAdvanceStatus =
+    input.mode === 'SUBMIT' &&
+    isClientProStatusTransitionAllowed(input.currentStatus, targetStatus, input.isCurrentlyEligible);
+  const nextStatus = shouldAdvanceStatus ? targetStatus : input.currentStatus;
+
+  const publicPatch: Record<string, unknown> = {
+    displayName: (input.displayName.trim() || input.legalName.trim()).slice(0, 120),
+    primaryCategory: input.primaryCategory.slice(0, 64),
+    subcategories: input.subcategories.slice(0, 25),
+    skills: input.skills.slice(0, 25),
+    specializations: input.subcategories.slice(0, 2),
+    yearsExperience: Math.max(0, Math.min(60, Math.round(input.yearsExperience || 0))),
+    description: input.description.trim().slice(0, 1000),
+    serviceAreas: [input.locality.trim().slice(0, 160)].filter(Boolean),
+    locality: input.locality.trim().slice(0, 160),
+    visitCharge: Math.max(0, Math.min(50000, Math.round(input.visitCharge || 0))),
+    workingDays: input.workingDays.slice(0, 7),
+    workingHours: input.workingHours.trim().slice(0, 80),
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof input.lat === 'number' && Number.isFinite(input.lat) && input.lat >= -90 && input.lat <= 90) {
+    publicPatch.lat = input.lat;
+  }
+  if (typeof input.lng === 'number' && Number.isFinite(input.lng) && input.lng >= -180 && input.lng <= 180) {
+    publicPatch.lng = input.lng;
+  }
+  if (input.formattedAddress) publicPatch.formattedAddress = input.formattedAddress.slice(0, 400);
+  if (input.city) publicPatch.city = input.city.slice(0, 120);
+  if (input.state) publicPatch.state = input.state.slice(0, 120);
+  if (input.postalCode) publicPatch.postalCode = input.postalCode.slice(0, 12);
+  if (input.placeId) publicPatch.placeId = input.placeId.slice(0, 64);
+  if (input.eLoc) publicPatch.eLoc = input.eLoc.slice(0, 32);
+  if (typeof input.serviceRadiusKm === 'number' && Number.isFinite(input.serviceRadiusKm)) {
+    publicPatch.serviceRadiusKm = Math.max(1, Math.min(100, Math.round(input.serviceRadiusKm)));
+  }
+  if (input.lat !== undefined || input.formattedAddress) {
+    publicPatch.locationUpdatedAt = new Date().toISOString();
+  }
+  if (shouldAdvanceStatus && nextStatus !== input.currentStatus) {
+    publicPatch.verificationStatus = nextStatus;
+  }
+
+  const privatePatch: Record<string, unknown> = {
+    legalName: input.legalName.trim().slice(0, 160),
+    email: input.email.trim().slice(0, 200),
+    mobile: input.mobile.trim().slice(0, 24),
+    residentialAddress: input.residentialAddress.trim().slice(0, 400),
+    licenseRef: (input.licenseRef || '').trim().slice(0, 120),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'professionals', uid), publicPatch);
+    batch.update(doc(db, 'professionals', uid, 'private', 'verification'), privatePatch);
+    await batch.commit();
+    return nextStatus;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `professionals/${uid}`);
   }
 }
 

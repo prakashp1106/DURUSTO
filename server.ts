@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { GoogleGenAI } from '@google/genai';
 import { createMapplsRouter, getMapplsPublicStatus } from './server/mappls';
 import { createComplianceRouter } from './server/compliance';
+import { createLocationRouter } from './server/location';
 import {
   additionalSecurityHeaders,
   deliverLogBatchToSink,
@@ -25,10 +26,18 @@ import {
 import {
   getAuthSecurityStatus,
   requireAdmin,
+  requireRecentAuth,
   verifyAppCheck,
   verifyFirebaseIdToken,
   type AuthedRequest,
 } from './server/auth';
+import {
+  getServerSpeechCapabilities,
+  SynthesizeRequestSchema,
+  synthesizeWithServerProvider,
+  TranscribeRequestSchema,
+  transcribeWithServerProvider,
+} from './server/speech';
 import {
   getAuthorityStoreStatus,
   requireActiveAccount,
@@ -245,6 +254,7 @@ const {
   complianceLimiter,
   mapplsLimiter,
   securityAdminLimiter,
+  speechLimiter,
 } = createProductionRateLimiters();
 
 // 1. Separate health endpoint policy BEFORE general API limiters & JSON parsing
@@ -265,11 +275,12 @@ const standardJsonParser = express.json({ limit: '100kb' });
 const aiImageJsonParser = express.json({ limit: '8mb' });
 
 app.use('/api', (req, res, next) => {
-  if (req.path === '/ai/classify') {
+  if (req.path === '/ai/classify' || req.path === '/speech/transcribe') {
     return next();
   }
   return standardJsonParser(req, res, next);
 });
+const speechAudioJsonParser = express.json({ limit: '3mb' });
 app.use('/api', prototypePollutionGuard);
 app.use('/api', apiLimiter);
 
@@ -360,13 +371,34 @@ app.get(
   }
 );
 
-// Admin-only verifiable CERT-In log-sink probe (sends one synthetic redacted event)
+// Developer-only admin session verification endpoint (zero secrets, zero email leaked)
+app.get(
+  '/api/admin/session',
+  securityAdminLimiter,
+  verifyFirebaseIdToken,
+  verifyAppCheck,
+  requireAdmin,
+  (req: AuthedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authAgeSec = Math.max(0, Math.floor(Date.now() / 1000) - (req.auth?.authTime || 0));
+    return res.json({
+      authorized: true,
+      uid: req.auth!.uid,
+      mfaVerified: req.auth!.mfaVerified,
+      authAgeSec,
+      revocationCheckEnabled: process.env.FIREBASE_CHECK_REVOKED === 'true',
+    });
+  }
+);
+
+// Admin-only verifiable CERT-In log-sink probe (sends one synthetic redacted event; requires fresh auth)
 app.post(
   '/api/security/log-sink-test',
   securityAdminLimiter,
   verifyFirebaseIdToken,
   verifyAppCheck,
   requireAdmin,
+  requireRecentAuth(),
   async (req: AuthedRequest, res) => {
     const now = new Date();
     const probe = await deliverLogBatchToSink([
@@ -399,6 +431,7 @@ app.post(
 );
 
 app.use('/api/compliance', complianceLimiter, createComplianceRouter());
+app.use('/api/location', createLocationRouter({ limiter: apiLimiter }));
 app.use('/api/mappls', createMapplsRouter({ limiter: mapplsLimiter, preAuthGuard: requireRateLimitStoreIfRequired }));
 
 const ClassifySchema = z.object({
@@ -2065,6 +2098,69 @@ app.use(
       return res.status(400).json({ code: 'INVALID_JSON', error: 'Invalid JSON request body.' });
     }
     return next(err);
+  }
+);
+
+// Unified Multilingual Speech Engine Routes (public capability probe; authenticated & consented proxies)
+app.get('/api/speech/capabilities', healthLimiter, (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  return res.json(getServerSpeechCapabilities());
+});
+
+app.post(
+  '/api/speech/synthesize',
+  requireRateLimitStoreIfRequired,
+  verifyFirebaseIdToken,
+  verifyAppCheck,
+  speechLimiter,
+  requireActiveAccount(),
+  async (req: AuthedRequest, res) => {
+    const parsed = SynthesizeRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        ok: false,
+        code: 'INVALID_SPEECH_REQUEST',
+        error: 'Provide valid lang, non-empty text (<=1200 chars), and explicit consentGranted: true.',
+      });
+    }
+    const result = await synthesizeWithServerProvider({
+      lang: parsed.data.lang,
+      text: parsed.data.text,
+      provider: parsed.data.provider,
+      requestId: req.requestId,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(result.statusCode).json(result);
+  }
+);
+
+app.post(
+  '/api/speech/transcribe',
+  requireRateLimitStoreIfRequired,
+  verifyFirebaseIdToken,
+  verifyAppCheck,
+  speechLimiter,
+  requireActiveAccount(),
+  speechAudioJsonParser,
+  prototypePollutionGuard,
+  async (req: AuthedRequest, res) => {
+    const parsed = TranscribeRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        ok: false,
+        code: 'INVALID_SPEECH_REQUEST',
+        error: 'Provide valid lang, bounded audioBase64, mimeType, and explicit consentGranted: true.',
+      });
+    }
+    const result = await transcribeWithServerProvider({
+      lang: parsed.data.lang,
+      audioBase64: parsed.data.audioBase64,
+      mimeType: parsed.data.mimeType,
+      provider: parsed.data.provider,
+      requestId: req.requestId,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(result.statusCode).json(result);
   }
 );
 

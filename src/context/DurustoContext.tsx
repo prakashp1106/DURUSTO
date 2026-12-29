@@ -1,7 +1,19 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { onAuthStateChanged, onIdTokenChanged, signInWithPopup, signOut as fbSignOut, type User as FirebaseUser } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  onIdTokenChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut as fbSignOut,
+  updateProfile,
+  type User as FirebaseUser,
+} from 'firebase/auth';
 import proAvatarPlumberImg from '../assets/images/pro_avatar_plumber_1798021946113.jpg';
 import { auth, googleProvider, testFirestoreConnection } from '../lib/firebase';
+import { mapFirebaseAuthError } from '../lib/firebaseAuthErrors';
 import { canRevealExactAddress, canTransition } from '../lib/bookingStateMachine';
 import {
   buildDefaultAvailabilitySchedule,
@@ -35,7 +47,9 @@ import {
   respondSlotProposalApi,
   respondToComplaintFs,
   saveConsentRecordFs,
+  saveCustomerOnboardingFs,
   savePrivateAddressFs,
+  saveProfessionalApplicationFs,
   saveRepairCardFs,
   sendChatMessageFs,
   submitProVerificationDocFs,
@@ -58,6 +72,11 @@ import {
   updateProProfileFs,
   updateUserProfileFs,
 } from '../lib/firestoreService';
+import {
+  isCustomerOnboardingComplete,
+  needsProfessionalOnboarding,
+  type RoleMismatchInfo,
+} from '../lib/onboarding';
 import { clearAiConsentHint, setAiConsentHint } from '../lib/apiClient';
 import {
   buildFirstVisitPreferences,
@@ -75,7 +94,15 @@ import {
   type TermsAcceptanceStatus,
 } from '../lib/privacyEngine';
 import { PRIVACY_NOTICE_VERSION, TERMS_VERSION, type PolicyDocId } from '../data/policyContent';
-import { detectSuggestedLanguage } from '../data/i18n';
+import { detectSuggestedLanguage, getLanguageMeta } from '../data/i18n';
+import {
+  getPackLoadError,
+  getPackLoadState,
+  loadLanguagePack,
+  subscribePackChanges,
+  type LanguagePackLoadState,
+} from '../lib/languagePackManager';
+import { stopAllVoiceActivity } from '../lib/voiceAssist';
 import {
   generateDemoOtp,
   generateRepairId,
@@ -167,6 +194,14 @@ interface DurustoContextValue {
   // Environment & theme
   lang: string;
   setLang: (code: string) => void;
+  hasSelectedLanguage: boolean;
+  confirmInitialLanguage: (code: string) => void;
+  languagePickerOpen: boolean;
+  openLanguagePicker: () => void;
+  closeLanguagePicker: () => void;
+  langPackState: LanguagePackLoadState;
+  langPackError: string | null;
+  retryLangPackLoad: () => void;
   isDark: boolean;
   toggleDark: () => void;
   integrations: IntegrationStatus;
@@ -183,7 +218,93 @@ interface DurustoContextValue {
   setActiveRequestId: (id: string | null) => void;
   currentUserProfile: UserProfile | null;
   currentProProfile: ProfessionalProfile | null;
+  roleMismatchNotice: RoleMismatchInfo | null;
+  clearRoleMismatchNotice: () => void;
+  needsOnboarding: boolean;
+  saveCustomerOnboarding: (input: {
+    displayName: string;
+    mobile: string;
+    preferredLanguage: string;
+    preferredLocality: string;
+    termsAccepted: boolean;
+    aiConsentOptIn?: boolean;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  saveProfessionalApplication: (
+    input: {
+      displayName: string;
+      legalName: string;
+      mobile: string;
+      residentialAddress: string;
+      licenseRef?: string;
+      primaryCategory: string;
+      subcategories: string[];
+      skills: string[];
+      yearsExperience: number;
+      description: string;
+      locality: string;
+      lat?: number;
+      lng?: number;
+      formattedAddress?: string;
+      city?: string;
+      state?: string;
+      postalCode?: string;
+      placeId?: string;
+      eLoc?: string;
+      serviceRadiusKm?: number;
+      visitCharge: number;
+      workingDays: string[];
+      workingHours: string;
+      termsAccepted: boolean;
+    },
+    mode: 'DRAFT' | 'SUBMIT'
+  ) => Promise<{ ok: boolean; error?: string; status?: ProfessionalVerificationStatus }>;
   signInWithGoogle: (intendedRole: AccountRole) => Promise<void>;
+  signInWithEmailPassword: (
+    email: string,
+    password: string,
+    intendedRole: AccountRole
+  ) => Promise<{ ok: boolean; error?: string; code?: string; actionRequired?: string }>;
+  signUpCustomerWithEmailPassword: (input: {
+    displayName: string;
+    email: string;
+    password: string;
+    mobile: string;
+    preferredLanguage: string;
+    preferredLocality: string;
+    termsAccepted: boolean;
+    aiConsentOptIn?: boolean;
+  }) => Promise<{ ok: boolean; error?: string; code?: string; actionRequired?: string; verificationEmailSent?: boolean }>;
+  signUpProWithEmailPassword: (input: {
+    legalName: string;
+    displayName: string;
+    email: string;
+    password: string;
+    mobile: string;
+    residentialAddress: string;
+    licenseRef?: string;
+    locality: string;
+    lat?: number;
+    lng?: number;
+    formattedAddress?: string;
+    city?: string;
+    state?: string;
+    postalCode?: string;
+    placeId?: string;
+    eLoc?: string;
+    serviceRadiusKm?: number;
+    primaryCategory: string;
+    subcategories: string[];
+    skills: string[];
+    yearsExperience: number;
+    description: string;
+    visitCharge: number;
+    workingDays: string[];
+    workingHours: string;
+    preferredLanguage: string;
+    termsAccepted: boolean;
+  }) => Promise<{ ok: boolean; error?: string; code?: string; actionRequired?: string; verificationEmailSent?: boolean }>;
+  sendPasswordReset: (email: string) => Promise<{ ok: boolean; error?: string; code?: string }>;
+  resendVerificationEmail: () => Promise<{ ok: boolean; error?: string }>;
   registerUserAccount: (input: RegisterUserInput, useSandbox: boolean) => Promise<void>;
   registerProAccount: (input: RegisterProInput, useSandbox: boolean) => Promise<void>;
   enterSandboxRole: (role: AccountRole) => void;
@@ -243,6 +364,9 @@ interface DurustoContextValue {
   contactUsOpen: boolean;
   openContactUs: () => void;
   closeContactUs: () => void;
+  diagnosticsCoverageOpen: boolean;
+  openDiagnosticsCoverage: () => void;
+  closeDiagnosticsCoverage: () => void;
   openOfficialSupport: () => void;
   productFeedbackList: ProductFeedbackRecord[];
   submitProductFeedback: (input: {
@@ -425,6 +549,18 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return 'en';
     }
   });
+  const [hasSelectedLanguage, setHasSelectedLanguage] = useState<boolean>(() => {
+    try {
+      return (
+        localStorage.getItem('durusto_lang_selected_v1') === '1' &&
+        Boolean(localStorage.getItem('durusto_lang'))
+      );
+    } catch {
+      return false;
+    }
+  });
+  const [languagePickerOpen, setLanguagePickerOpen] = useState<boolean>(false);
+  const [, setLocaleBundleTick] = useState<number>(0);
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
       return localStorage.getItem('durusto_theme') === 'dark';
@@ -490,6 +626,9 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [helpCenterOpen, setHelpCenterOpen] = useState(false);
   const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
   const [contactUsOpen, setContactUsOpen] = useState(false);
+  const [diagnosticsCoverageOpen, setDiagnosticsCoverageOpen] = useState(false);
+  const [roleMismatchNotice, setRoleMismatchNotice] = useState<RoleMismatchInfo | null>(null);
+  const clearRoleMismatchNotice = useCallback(() => setRoleMismatchNotice(null), []);
   const [demoFeedbackList, setDemoFeedbackList] = useState<ProductFeedbackRecord[]>(() => {
     try {
       const raw = localStorage.getItem(DEMO_FEEDBACK_KEY);
@@ -634,16 +773,33 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, [isDark]);
 
-  // Apply language
+  // Subscribe to downloadable language pack state updates for instant app-wide re-rendering
+  useEffect(() => {
+    return subscribePackChanges(() => {
+      setLocaleBundleTick((n) => n + 1);
+    });
+  }, []);
+
+  // Apply language, locale, text direction (RTL/LTR), and script font stack immediately
   useEffect(() => {
     langRef.current = lang;
-    document.documentElement.lang = lang;
+    const meta = getLanguageMeta(lang);
+    document.documentElement.lang = meta.locale || meta.code;
+    document.documentElement.dir = meta.dir;
+    document.documentElement.style.setProperty('--durusto-font-active', meta.fontStack);
+    void loadLanguagePack(lang);
     try {
       localStorage.setItem('durusto_lang', lang);
     } catch {
       // ignore
     }
   }, [lang]);
+
+  const langPackState = getPackLoadState(lang);
+  const langPackError = getPackLoadError(lang);
+  const retryLangPackLoad = () => {
+    void loadLanguagePack(lang);
+  };
 
   // Persist ONLY isolated Demo consent records in localStorage (never live Firestore records)
   useEffect(() => {
@@ -848,7 +1004,22 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setLivePros(pros);
       const mine = pros.find((p) => p.uid === firebaseUser.uid);
       if (mine) {
-        setLiveOwnPro((prev) => (prev ? { ...prev, ...mine, documents: prev.documents, residentialAddress: prev.residentialAddress, legalName: prev.legalName, email: prev.email, mobile: prev.mobile } : mine));
+        setLiveOwnPro((prev) =>
+          prev
+            ? {
+                ...prev,
+                ...mine,
+                documents: prev.documents,
+                residentialAddress: prev.residentialAddress,
+                legalName: prev.legalName,
+                email: prev.email,
+                mobile: prev.mobile,
+                policeCheckStatus: prev.policeCheckStatus,
+                licenseRef: prev.licenseRef,
+                reviewNotes: prev.reviewNotes,
+              }
+            : mine
+        );
       }
     }));
 
@@ -998,7 +1169,22 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     []
   );
 
-  const setLang = (code: string) => setLangState(code);
+  const setLang = (code: string) => {
+    stopAllVoiceActivity();
+    setLangState(code);
+    try {
+      localStorage.setItem('durusto_lang', code);
+      localStorage.setItem('durusto_lang_selected_v1', '1');
+    } catch {
+      // ignore
+    }
+    setHasSelectedLanguage(true);
+  };
+  const confirmInitialLanguage = (code: string) => {
+    setLang(code);
+  };
+  const openLanguagePicker = () => setLanguagePickerOpen(true);
+  const closeLanguagePicker = () => setLanguagePickerOpen(false);
   const toggleDark = () => setIsDark((d) => !d);
 
   // ---- Auth Actions ----
@@ -1023,8 +1209,11 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setLangState(session.userProfile.preferredLanguage);
       }
 
-      if (intendedRole === 'ADMIN' && !session.isAuthorizedAdmin) {
-        setDbError('This Google account is not authorized for ADMIN access. Opened as standard User account.');
+      if (session.roleMismatch) {
+        setRoleMismatchNotice(session.roleMismatch);
+        setDbError(session.roleMismatch.message);
+      } else {
+        setRoleMismatchNotice(null);
       }
 
       appendAuditLogFs({
@@ -1038,15 +1227,377 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
         createdAt: nowIso(),
       }).catch(() => {});
     } catch (err) {
-      reportDbError(err);
-      throw err;
+      const mapped = mapFirebaseAuthError(err);
+      setDbError(mapped.message);
+      throw new Error(mapped.message);
     } finally {
       signingInRef.current = false;
       setDbLoading(false);
     }
   };
 
+  const signInWithEmailPassword = async (
+    email: string,
+    password: string,
+    intendedRole: AccountRole
+  ): Promise<{ ok: boolean; error?: string; code?: string; actionRequired?: string }> => {
+    setDbError(null);
+    signingInRef.current = true;
+    setDbLoading(true);
+    try {
+      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+      const user = cred.user;
+      const session = await ensureAndHydrateAccount(user, intendedRole, lang, {
+        forceTokenRefresh: intendedRole === 'ADMIN',
+      });
+
+      setFirebaseUser(user);
+      setIsAuthorizedAdmin(session.isAuthorizedAdmin);
+      setLiveUser(session.userProfile);
+      setLiveOwnPro(session.proProfile);
+      setActiveRole(session.role);
+      setIsSandboxMode(false);
+      if (session.userProfile?.preferredLanguage) {
+        setLangState(session.userProfile.preferredLanguage);
+      }
+
+      if (session.roleMismatch) {
+        setRoleMismatchNotice(session.roleMismatch);
+        setDbError(session.roleMismatch.message);
+      } else {
+        setRoleMismatchNotice(null);
+      }
+
+      appendAuditLogFs({
+        id: uid('log'),
+        actorId: user.uid,
+        actorRole: session.role,
+        action: 'EMAIL_PASSWORD_SIGN_IN',
+        targetType: 'ACCOUNT',
+        targetId: user.uid,
+        summary: `Authenticated via Email/Password as ${session.role}.`,
+        createdAt: nowIso(),
+      }).catch(() => {});
+      return { ok: true };
+    } catch (err) {
+      const mapped = mapFirebaseAuthError(err);
+      return { ok: false, error: mapped.message, code: mapped.code, actionRequired: mapped.actionRequired };
+    } finally {
+      signingInRef.current = false;
+      setDbLoading(false);
+    }
+  };
+
+  const signUpCustomerWithEmailPassword = async (input: {
+    displayName: string;
+    email: string;
+    password: string;
+    mobile: string;
+    preferredLanguage: string;
+    preferredLocality: string;
+    termsAccepted: boolean;
+    aiConsentOptIn?: boolean;
+  }): Promise<{ ok: boolean; error?: string; code?: string; actionRequired?: string; verificationEmailSent?: boolean }> => {
+    setDbError(null);
+    signingInRef.current = true;
+    setDbLoading(true);
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, input.email.trim(), input.password);
+      const user = cred.user;
+      const cleanName = input.displayName.trim();
+      await updateProfile(user, { displayName: cleanName }).catch(() => {});
+
+      let verificationEmailSent = false;
+      try {
+        await sendEmailVerification(user);
+        verificationEmailSent = true;
+      } catch {
+        verificationEmailSent = false;
+      }
+
+      const session = await ensureAndHydrateAccount(user, 'USER', input.preferredLanguage);
+      const acceptedAt = input.termsAccepted ? nowIso() : undefined;
+
+      await saveCustomerOnboardingFs(
+        user.uid,
+        {
+          displayName: cleanName,
+          preferredLanguage: input.preferredLanguage,
+          mobile: input.mobile.trim(),
+          preferredLocality: input.preferredLocality.trim(),
+          termsAcceptedAt: acceptedAt,
+        },
+        user.email || input.email.trim()
+      );
+
+      if (input.termsAccepted) {
+        await recordTermsAcceptanceFs(user.uid, TERMS_VERSION, 'SIGNUP_NOTICE').catch(() => {});
+      }
+      if (input.aiConsentOptIn) {
+        await saveConsentRecordFs({
+          id: uid('consent'),
+          userId: user.uid,
+          purposeId: 'AI_PROBLEM_CLASSIFICATION',
+          granted: true,
+          noticeVersion: PRIVACY_NOTICE_VERSION,
+          source: 'SIGNUP_NOTICE',
+          recordedAt: nowIso(),
+        }).catch(() => {});
+      }
+
+      const now = nowIso();
+      setFirebaseUser(user);
+      setIsAuthorizedAdmin(session.isAuthorizedAdmin);
+      setLiveUser({
+        ...(session.userProfile || {
+          uid: user.uid,
+          role: 'USER',
+          displayName: cleanName,
+          email: user.email || input.email.trim(),
+          mobile: '',
+          preferredLanguage: input.preferredLanguage,
+          preferredLocality: '',
+          photoUrl: '',
+          verificationStatus: user.emailVerified ? 'Email Verified' : 'Email Verification Pending',
+          savedAddresses: [],
+          savedProfessionalIds: [],
+          isDemo: false,
+          createdAt: now,
+          updatedAt: now,
+        }),
+        displayName: cleanName,
+        mobile: input.mobile.trim(),
+        preferredLanguage: input.preferredLanguage,
+        preferredLocality: input.preferredLocality.trim(),
+        termsAcceptedAt: acceptedAt,
+        updatedAt: now,
+      });
+      setLiveOwnPro(null);
+      setLangState(input.preferredLanguage);
+      setActiveRole('USER');
+      setIsSandboxMode(false);
+      setRoleMismatchNotice(null);
+
+      appendAuditLogFs({
+        id: uid('log'),
+        actorId: user.uid,
+        actorRole: 'USER',
+        action: 'USER_REGISTERED',
+        targetType: 'ACCOUNT',
+        targetId: user.uid,
+        summary: 'Customer account created with Firebase Email/Password and onboarding saved to Firestore.',
+        createdAt: now,
+      }).catch(() => {});
+
+      return { ok: true, verificationEmailSent };
+    } catch (err) {
+      const mapped = mapFirebaseAuthError(err);
+      return { ok: false, error: mapped.message, code: mapped.code, actionRequired: mapped.actionRequired };
+    } finally {
+      signingInRef.current = false;
+      setDbLoading(false);
+    }
+  };
+
+  const signUpProWithEmailPassword = async (input: {
+    legalName: string;
+    displayName: string;
+    email: string;
+    password: string;
+    mobile: string;
+    residentialAddress: string;
+    licenseRef?: string;
+    locality: string;
+    lat?: number;
+    lng?: number;
+    formattedAddress?: string;
+    city?: string;
+    state?: string;
+    postalCode?: string;
+    placeId?: string;
+    eLoc?: string;
+    serviceRadiusKm?: number;
+    primaryCategory: string;
+    subcategories: string[];
+    skills: string[];
+    yearsExperience: number;
+    description: string;
+    visitCharge: number;
+    workingDays: string[];
+    workingHours: string;
+    preferredLanguage: string;
+    termsAccepted: boolean;
+  }): Promise<{ ok: boolean; error?: string; code?: string; actionRequired?: string; verificationEmailSent?: boolean }> => {
+    setDbError(null);
+    signingInRef.current = true;
+    setDbLoading(true);
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, input.email.trim(), input.password);
+      const user = cred.user;
+      const cleanDisplay = (input.displayName || input.legalName).trim();
+      await updateProfile(user, { displayName: cleanDisplay }).catch(() => {});
+
+      let verificationEmailSent = false;
+      try {
+        await sendEmailVerification(user);
+        verificationEmailSent = true;
+      } catch {
+        verificationEmailSent = false;
+      }
+
+      const session = await ensureAndHydrateAccount(user, 'SERVICE_PROFESSIONAL', input.preferredLanguage);
+      const currentStatus = session.proProfile?.verificationStatus || 'Registration Incomplete';
+      const nextStatus = await saveProfessionalApplicationFs(user.uid, {
+        displayName: cleanDisplay,
+        legalName: input.legalName.trim(),
+        email: user.email || input.email.trim(),
+        mobile: input.mobile.trim(),
+        residentialAddress: input.residentialAddress.trim(),
+        licenseRef: input.licenseRef?.trim(),
+        primaryCategory: input.primaryCategory,
+        subcategories: input.subcategories,
+        skills: input.skills,
+        yearsExperience: input.yearsExperience,
+        description: input.description,
+        locality: input.locality.trim(),
+        lat: input.lat,
+        lng: input.lng,
+        formattedAddress: input.formattedAddress,
+        city: input.city,
+        state: input.state,
+        postalCode: input.postalCode,
+        placeId: input.placeId,
+        eLoc: input.eLoc,
+        serviceRadiusKm: input.serviceRadiusKm,
+        visitCharge: input.visitCharge,
+        workingDays: input.workingDays,
+        workingHours: input.workingHours,
+        currentStatus,
+        isCurrentlyEligible: false,
+        mode: 'SUBMIT',
+      });
+
+      const acceptedAt = input.termsAccepted ? nowIso() : undefined;
+      if (input.termsAccepted) {
+        await recordTermsAcceptanceFs(user.uid, TERMS_VERSION, 'SIGNUP_NOTICE').catch(() => {});
+      }
+      await saveCustomerOnboardingFs(
+        user.uid,
+        {
+          displayName: cleanDisplay,
+          preferredLanguage: input.preferredLanguage,
+          mobile: input.mobile.trim(),
+          preferredLocality: input.locality.trim(),
+          termsAcceptedAt: acceptedAt,
+        },
+        user.email || input.email.trim()
+      ).catch(() => {});
+
+      const now = nowIso();
+      setFirebaseUser(user);
+      setIsAuthorizedAdmin(session.isAuthorizedAdmin);
+      setLiveUser(
+        session.userProfile
+          ? {
+              ...session.userProfile,
+              displayName: cleanDisplay,
+              mobile: input.mobile.trim(),
+              preferredLanguage: input.preferredLanguage,
+              preferredLocality: input.locality.trim(),
+              termsAcceptedAt: acceptedAt,
+              updatedAt: now,
+            }
+          : null
+      );
+      setLiveOwnPro(
+        session.proProfile
+          ? {
+              ...session.proProfile,
+              displayName: cleanDisplay,
+              legalName: input.legalName.trim(),
+              mobile: input.mobile.trim(),
+              residentialAddress: input.residentialAddress.trim(),
+              licenseRef: input.licenseRef?.trim(),
+              primaryCategory: input.primaryCategory,
+              subcategories: input.subcategories,
+              skills: input.skills,
+              yearsExperience: input.yearsExperience,
+              description: input.description,
+              locality: input.locality.trim(),
+              lat: input.lat ?? session.proProfile.lat,
+              lng: input.lng ?? session.proProfile.lng,
+              formattedAddress: input.formattedAddress,
+              city: input.city,
+              state: input.state,
+              postalCode: input.postalCode,
+              placeId: input.placeId,
+              eLoc: input.eLoc,
+              serviceRadiusKm: input.serviceRadiusKm,
+              visitCharge: input.visitCharge,
+              workingDays: input.workingDays,
+              workingHours: input.workingHours,
+              verificationStatus: nextStatus,
+              isEligible: false,
+              updatedAt: now,
+            }
+          : null
+      );
+      setLangState(input.preferredLanguage);
+      setActiveRole('SERVICE_PROFESSIONAL');
+      setIsSandboxMode(false);
+      setRoleMismatchNotice(null);
+
+      appendAuditLogFs({
+        id: uid('log'),
+        actorId: user.uid,
+        actorRole: 'SERVICE_PROFESSIONAL',
+        action: 'PRO_REGISTERED_PENDING_VERIFICATION',
+        targetType: 'PROFESSIONAL',
+        targetId: user.uid,
+        summary: 'Professional application created with Firebase Email/Password and held in Verification Pending.',
+        createdAt: now,
+      }).catch(() => {});
+
+      return { ok: true, verificationEmailSent };
+    } catch (err) {
+      const mapped = mapFirebaseAuthError(err);
+      return { ok: false, error: mapped.message, code: mapped.code, actionRequired: mapped.actionRequired };
+    } finally {
+      signingInRef.current = false;
+      setDbLoading(false);
+    }
+  };
+
+  const sendPasswordReset = async (
+    email: string
+  ): Promise<{ ok: boolean; error?: string; code?: string }> => {
+    try {
+      await sendPasswordResetEmail(auth, email.trim());
+      return { ok: true };
+    } catch (err) {
+      const mapped = mapFirebaseAuthError(err);
+      return { ok: false, error: mapped.message, code: mapped.code };
+    }
+  };
+
+  const resendVerificationEmail = async (): Promise<{ ok: boolean; error?: string }> => {
+    if (!auth.currentUser) {
+      return { ok: false, error: 'Please sign in first to request a verification email.' };
+    }
+    try {
+      await sendEmailVerification(auth.currentUser);
+      return { ok: true };
+    } catch (err) {
+      const mapped = mapFirebaseAuthError(err);
+      return { ok: false, error: mapped.message };
+    }
+  };
+
   const enterSandboxRole = (role: AccountRole) => {
+    if (role === 'ADMIN') {
+      setDbError('Administrator portal is restricted to verified developer accounts and cannot be opened in demo mode.');
+      return;
+    }
     setDbError(null);
     setIsSandboxMode(true);
     setActiveRole(role);
@@ -1250,6 +1801,18 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return evaluateTermsAcceptance(scopedConsentRecords, TERMS_VERSION, legacyAcceptedAt).status;
   }, [isLive, consentLoading, consentError, scopedConsentRecords, liveUser?.termsAcceptedAt]);
 
+  const needsOnboarding = useMemo<boolean>(() => {
+    if (!isLive || !firebaseUser || !activeRole || activeRole === 'ADMIN') return false;
+    if (activeRole === 'USER') {
+      if (termsStatus === 'LOADING') return !liveUser?.mobile || !liveUser?.preferredLocality;
+      return !isCustomerOnboardingComplete(liveUser, termsStatus);
+    }
+    if (activeRole === 'SERVICE_PROFESSIONAL') {
+      return needsProfessionalOnboarding(liveOwnPro, termsStatus);
+    }
+    return false;
+  }, [isLive, firebaseUser, activeRole, liveUser, liveOwnPro, termsStatus]);
+
   const grantOrWithdrawConsent = useCallback(
     async (
       purposeId: ConsentPurposeId,
@@ -1367,6 +1930,170 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [activeActorUid, isLive, firebaseUser?.uid, isSandboxMode]
   );
 
+  const saveCustomerOnboarding = useCallback(
+    async (input: {
+      displayName: string;
+      mobile: string;
+      preferredLanguage: string;
+      preferredLocality: string;
+      termsAccepted: boolean;
+      aiConsentOptIn?: boolean;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      if (!isLive || !firebaseUser?.uid) {
+        return { ok: false, error: 'Please sign in with Google before saving your live customer profile.' };
+      }
+      try {
+        const now = nowIso();
+        let acceptedAt = liveUser?.termsAcceptedAt;
+        if (input.termsAccepted && termsStatus !== 'ACCEPTED') {
+          const termsRes = await acceptCurrentTerms('SIGNUP_NOTICE');
+          if (!termsRes.ok) {
+            return { ok: false, error: termsRes.error || 'Could not record Terms of Service acceptance.' };
+          }
+          acceptedAt = now;
+        }
+        await saveCustomerOnboardingFs(
+          firebaseUser.uid,
+          {
+            displayName: input.displayName,
+            mobile: input.mobile,
+            preferredLanguage: input.preferredLanguage,
+            preferredLocality: input.preferredLocality,
+            termsAcceptedAt: acceptedAt,
+          },
+          liveUser?.email || firebaseUser.email || ''
+        );
+        if (input.aiConsentOptIn === true && aiConsentStatus !== 'GRANTED') {
+          await grantOrWithdrawConsent('AI_PROBLEM_CLASSIFICATION', true, 'SIGNUP_NOTICE');
+        }
+        setLangState(input.preferredLanguage);
+        setLiveUser((prev) =>
+          prev
+            ? {
+                ...prev,
+                displayName: input.displayName.trim(),
+                mobile: input.mobile.trim(),
+                preferredLanguage: input.preferredLanguage,
+                preferredLocality: input.preferredLocality.trim(),
+                termsAcceptedAt: acceptedAt,
+                updatedAt: now,
+              }
+            : prev
+        );
+        appendAudit(
+          firebaseUser.uid,
+          'USER',
+          'CUSTOMER_ONBOARDING_COMPLETED',
+          'USER',
+          firebaseUser.uid,
+          'Customer completed persistent live onboarding profile.'
+        );
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: extractErrorMessage(err) || 'Could not save your profile right now.' };
+      }
+    },
+    [isLive, firebaseUser, liveUser, termsStatus, acceptCurrentTerms, aiConsentStatus, grantOrWithdrawConsent, appendAudit]
+  );
+
+  const saveProfessionalApplication = useCallback(
+    async (
+      input: {
+        displayName: string;
+        legalName: string;
+        mobile: string;
+        residentialAddress: string;
+        licenseRef?: string;
+        primaryCategory: string;
+        subcategories: string[];
+        skills: string[];
+        yearsExperience: number;
+        description: string;
+        locality: string;
+        lat?: number;
+        lng?: number;
+        formattedAddress?: string;
+        city?: string;
+        state?: string;
+        postalCode?: string;
+        placeId?: string;
+        eLoc?: string;
+        serviceRadiusKm?: number;
+        visitCharge: number;
+        workingDays: string[];
+        workingHours: string;
+        termsAccepted: boolean;
+      },
+      mode: 'DRAFT' | 'SUBMIT'
+    ): Promise<{ ok: boolean; error?: string; status?: ProfessionalVerificationStatus }> => {
+      if (!isLive || !firebaseUser?.uid || !liveOwnPro) {
+        return { ok: false, error: 'Please sign in with Google before saving your professional application.' };
+      }
+      try {
+        const now = nowIso();
+        if (input.termsAccepted && termsStatus !== 'ACCEPTED') {
+          const termsRes = await acceptCurrentTerms('SIGNUP_NOTICE');
+          if (!termsRes.ok) {
+            return { ok: false, error: termsRes.error || 'Could not record Terms of Service acceptance.' };
+          }
+        }
+        const nextStatus = await saveProfessionalApplicationFs(firebaseUser.uid, {
+          ...input,
+          email: liveOwnPro.email || firebaseUser.email || '',
+          currentStatus: liveOwnPro.verificationStatus,
+          isCurrentlyEligible: liveOwnPro.isEligible,
+          mode,
+        });
+        setLiveOwnPro((prev) =>
+          prev
+            ? {
+                ...prev,
+                displayName: input.displayName.trim() || input.legalName.trim(),
+                legalName: input.legalName.trim(),
+                mobile: input.mobile.trim(),
+                residentialAddress: input.residentialAddress.trim(),
+                licenseRef: (input.licenseRef || '').trim(),
+                primaryCategory: input.primaryCategory,
+                subcategories: input.subcategories,
+                skills: input.skills,
+                specializations: input.subcategories.slice(0, 2),
+                yearsExperience: input.yearsExperience,
+                description: input.description.trim(),
+                locality: input.locality.trim(),
+                serviceAreas: [input.locality.trim()].filter(Boolean),
+                lat: input.lat ?? prev.lat,
+                lng: input.lng ?? prev.lng,
+                formattedAddress: input.formattedAddress ?? prev.formattedAddress,
+                city: input.city ?? prev.city,
+                state: input.state ?? prev.state,
+                postalCode: input.postalCode ?? prev.postalCode,
+                placeId: input.placeId ?? prev.placeId,
+                eLoc: input.eLoc ?? prev.eLoc,
+                serviceRadiusKm: input.serviceRadiusKm ?? prev.serviceRadiusKm,
+                visitCharge: input.visitCharge,
+                workingDays: input.workingDays,
+                workingHours: input.workingHours,
+                verificationStatus: nextStatus,
+                updatedAt: now,
+              }
+            : prev
+        );
+        appendAudit(
+          firebaseUser.uid,
+          'SERVICE_PROFESSIONAL',
+          mode === 'SUBMIT' ? 'PRO_APPLICATION_SUBMITTED' : 'PRO_APPLICATION_DRAFT_SAVED',
+          'PROFESSIONAL',
+          firebaseUser.uid,
+          `Professional application ${mode === 'SUBMIT' ? 'submitted for review' : 'saved as draft'} (status=${nextStatus}, isEligible=${liveOwnPro.isEligible}).`
+        );
+        return { ok: true, status: nextStatus };
+      } catch (err) {
+        return { ok: false, error: extractErrorMessage(err) || 'Could not save your application right now.' };
+      }
+    },
+    [isLive, firebaseUser, liveOwnPro, termsStatus, acceptCurrentTerms, appendAudit]
+  );
+
   const openPolicyViewer = useCallback((docId: PolicyDocId) => {
     setActivePolicyDoc(docId);
   }, []);
@@ -1450,6 +2177,8 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const closeFeedbackModal = useCallback(() => setFeedbackModalOpen(false), []);
   const openContactUs = useCallback(() => setContactUsOpen(true), []);
   const closeContactUs = useCallback(() => setContactUsOpen(false), []);
+  const openDiagnosticsCoverage = useCallback(() => setDiagnosticsCoverageOpen(true), []);
+  const closeDiagnosticsCoverage = useCallback(() => setDiagnosticsCoverageOpen(false), []);
 
   const navigatePortalTab = useCallback(
     (tab: string) => {
@@ -3196,6 +3925,14 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
       value={{
         lang,
         setLang,
+        hasSelectedLanguage,
+        confirmInitialLanguage,
+        languagePickerOpen,
+        openLanguagePicker,
+        closeLanguagePicker,
+        langPackState,
+        langPackError,
+        retryLangPackLoad,
         isDark,
         toggleDark,
         integrations,
@@ -3210,7 +3947,17 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setActiveRequestId,
         currentUserProfile,
         currentProProfile,
+        roleMismatchNotice,
+        clearRoleMismatchNotice,
+        needsOnboarding,
+        saveCustomerOnboarding,
+        saveProfessionalApplication,
         signInWithGoogle,
+        signInWithEmailPassword,
+        signUpCustomerWithEmailPassword,
+        signUpProWithEmailPassword,
+        sendPasswordReset,
+        resendVerificationEmail,
         registerUserAccount,
         registerProAccount,
         enterSandboxRole,
@@ -3253,6 +4000,9 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
         contactUsOpen,
         openContactUs,
         closeContactUs,
+        diagnosticsCoverageOpen,
+        openDiagnosticsCoverage,
+        closeDiagnosticsCoverage,
         openOfficialSupport,
         productFeedbackList,
         submitProductFeedback,

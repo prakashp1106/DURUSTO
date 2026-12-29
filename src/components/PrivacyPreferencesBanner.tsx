@@ -2,17 +2,19 @@ import React, { useState } from 'react';
 import { SlidersHorizontal, ShieldCheck } from 'lucide-react';
 import { Button } from './ui';
 import { useDurusto } from '../context/DurustoContext';
+import { tr } from '../data/i18n';
 
 /**
  * Calm, non-blocking, dark-pattern-free first-visit Privacy Preferences banner.
  *
- * - Shown only when the user has not yet chosen preferences for the current notice version.
+ * - Shown strictly AFTER the first-visit language selection step.
+ * - Localized into the visitor's selected language.
  * - Equal-weight "Accept All", "Reject All", and "Customize Preferences" actions.
  * - Strictly separate from mandatory Terms of Service acceptance.
- * - Pre-login choices save browser preferences only and never silently grant live cloud consent.
  */
 export const PrivacyPreferencesBanner: React.FC = () => {
   const {
+    lang,
     showFirstVisitBanner,
     saveFirstVisitPreferences,
     openPrivacyPreferences,
@@ -26,7 +28,6 @@ export const PrivacyPreferencesBanner: React.FC = () => {
   const [savingAction, setSavingAction] = useState<'accept' | 'reject' | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Do not stack a bottom banner behind the mandatory live Terms acceptance gate.
   const termsGateActive =
     !isSandboxMode &&
     Boolean(firebaseUser) &&
@@ -46,7 +47,7 @@ export const PrivacyPreferencesBanner: React.FC = () => {
     try {
       const res = await saveFirstVisitPreferences(decision);
       if (!res.ok) {
-        setErrorMsg(res.error || 'Could not save your privacy choices right now.');
+        setErrorMsg(res.error || tr(lang, 'privacySaveError'));
       }
     } finally {
       setSavingAction(null);
@@ -57,7 +58,8 @@ export const PrivacyPreferencesBanner: React.FC = () => {
 
   return (
     <aside
-      aria-label="Privacy and cookie preferences"
+      aria-label={tr(lang, 'privacyChoicesTitle')}
+      data-testid="durusto-privacy-banner"
       className={`fixed left-3 right-3 z-40 mx-auto max-w-4xl rounded-2xl border border-[var(--line)] bg-[var(--surface-elevated)] px-4 py-3 text-[var(--ink)] shadow-lg sm:left-4 sm:right-4 ${
         hasMobileBottomNav
           ? 'bottom-[calc(4.25rem+env(safe-area-inset-bottom))] lg:bottom-4'
@@ -69,28 +71,26 @@ export const PrivacyPreferencesBanner: React.FC = () => {
           <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
             <p className="flex items-center gap-1.5 font-display text-sm font-bold text-[var(--ink)]">
               <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--brand)]" aria-hidden="true" />
-              <span>Privacy choices</span>
+              <span>{tr(lang, 'privacyChoicesTitle')}</span>
             </p>
             <button
               type="button"
               onClick={() => openPolicyViewer('privacy')}
               className="inline-flex min-h-[32px] items-center text-xs font-medium text-[var(--brand)] hover:underline cursor-pointer"
             >
-              Privacy Policy
+              {tr(lang, 'privacyPolicy')}
             </button>
             <button
               type="button"
               onClick={() => openPolicyViewer('cookies')}
               className="inline-flex min-h-[32px] items-center text-xs font-medium text-[var(--brand)] hover:underline cursor-pointer"
             >
-              Cookies
+              {tr(lang, 'cookiesLabel')}
             </button>
           </div>
           <p className="text-xs leading-snug text-[var(--muted)]">
-            Essential storage keeps the app working. Optional features stay off unless you allow them.
-            {!isLive
-              ? ' Pre-sign-in choices apply to this browser only and never accept Terms.'
-              : ' Separate from your Terms of Service acceptance.'}
+            {tr(lang, 'privacyBannerBody')}{' '}
+            {!isLive ? tr(lang, 'privacyBannerPreLogin') : tr(lang, 'privacyBannerLive')}
           </p>
           {errorMsg && (
             <p role="alert" className="text-xs font-medium text-[var(--danger-ink)]">
@@ -107,7 +107,7 @@ export const PrivacyPreferencesBanner: React.FC = () => {
             onClick={openPrivacyPreferences}
           >
             <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Customize Preferences</span>
+            <span>{tr(lang, 'customizePreferences')}</span>
           </Button>
           <Button
             variant="secondary"
@@ -116,7 +116,7 @@ export const PrivacyPreferencesBanner: React.FC = () => {
             disabled={savingAction !== null}
             onClick={() => void handleAction('REJECT_ALL')}
           >
-            Reject All
+            {tr(lang, 'rejectAll')}
           </Button>
           <Button
             variant="secondary"
@@ -125,7 +125,7 @@ export const PrivacyPreferencesBanner: React.FC = () => {
             disabled={savingAction !== null}
             onClick={() => void handleAction('ACCEPT_ALL')}
           >
-            Accept All
+            {tr(lang, 'acceptAll')}
           </Button>
         </div>
       </div>

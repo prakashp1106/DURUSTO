@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="Car washing and detailing">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f2f4f5"/>
+      <stop offset="100%" stop-color="#e1e6e9"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#244b5a"/>
+      <stop offset="100%" stop-color="#192830"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#e1e6e9" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#192830" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <line x1="0" y1="56" x2="480" y2="56" stroke="#c3ccd1" stroke-width="1" opacity="0.55"/><line x1="0" y1="96" x2="480" y2="96" stroke="#c3ccd1" stroke-width="1" opacity="0.55"/><line x1="0" y1="136" x2="480" y2="136" stroke="#c3ccd1" stroke-width="1" opacity="0.55"/><line x1="0" y1="176" x2="480" y2="176" stroke="#c3ccd1" stroke-width="1" opacity="0.55"/><line x1="0" y1="216" x2="480" y2="216" stroke="#c3ccd1" stroke-width="1" opacity="0.55"/>
+  <rect x="0" y="262" width="480" height="98" fill="#cbd3d8"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#c3ccd1" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="118" ry="16" fill="#192830" opacity="0.09"/>
+  <circle cx="212" cy="124" r="32" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <path d="M116 208 L142 156 Q154 134 190 134 H290 Q326 134 338 156 L364 208 V232 H116 Z" fill="#244b5a"/>
+        <circle cx="166" cy="232" r="24" fill="#192830"/>
+        <circle cx="314" cy="232" r="24" fill="#192830"/>
+        <circle cx="174" cy="108" r="14" fill="#ffffff" opacity="0.88"/>
+        <circle cx="236" cy="90" r="18" fill="#8fd0da" opacity="0.82"/>
+        <circle cx="300" cy="108" r="12" fill="#ffffff" opacity="0.88"/>
+        <polygon points="346,88 349.92,98.08 360,102 349.92,105.92 346,116 342.08,105.92 332,102 342.08,98.08" fill="#c85a32"/>
+      </g></svg>

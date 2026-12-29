@@ -18,8 +18,13 @@ import { GlobalNavDrawer } from './components/GlobalNavDrawer';
 import { HelpCenterModal } from './components/HelpCenterModal';
 import { FeedbackModal } from './components/FeedbackModal';
 import { ContactUsModal } from './components/ContactUsModal';
+import { DiagnosticsCoverageModal } from './components/DiagnosticsCoverageModal';
 import { BrandIntroSplash, shouldShowBrandIntro } from './components/BrandIntroSplash';
 import { DurustoLogo } from './components/DurustoLogo';
+import {
+  LanguagePickerModal,
+  LanguageSelectionScreen,
+} from './components/LanguageSelectionScreen';
 
 // Role-based lazy code splitting so customers do not download admin/pro bundles upfront
 const EntryScreen = lazy(() =>
@@ -36,6 +41,9 @@ const ProfessionalDashboard = lazy(() =>
 );
 const AdminDashboard = lazy(() =>
   import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+const OnboardingFlow = lazy(() =>
+  import('./components/OnboardingFlow').then((m) => ({ default: m.OnboardingFlow }))
 );
 
 const WorkspaceLoader: React.FC = () => (
@@ -55,7 +63,19 @@ function getInitialAuthSelection(): { role: AccountRole; mode: AuthMode } | null
 }
 
 const DurustoAppShell: React.FC = () => {
-  const { authReady, activeRole } = useDurusto();
+  const {
+    authReady,
+    activeRole,
+    needsOnboarding,
+    lang,
+    setLang,
+    hasSelectedLanguage,
+    confirmInitialLanguage,
+    languagePickerOpen,
+    closeLanguagePicker,
+    isDark,
+    toggleDark,
+  } = useDurusto();
   const [selectedAuth, setSelectedAuth] = useState<{ role: AccountRole; mode: AuthMode } | null>(
     getInitialAuthSelection
   );
@@ -64,8 +84,7 @@ const DurustoAppShell: React.FC = () => {
   const [showBrandIntro, setShowBrandIntro] = useState<boolean>(shouldShowBrandIntro);
   const handleIntroComplete = useCallback(() => setShowBrandIntro(false), []);
 
-  // Trigger deterministic re-alignment on every browser Back/Forward event,
-  // even when selectedAuth was already null (fixes H1 desync).
+  // Trigger deterministic re-alignment on every browser Back/Forward event.
   useEffect(() => {
     const handlePopState = () => {
       setRouteTick((n) => n + 1);
@@ -75,7 +94,6 @@ const DurustoAppShell: React.FC = () => {
   }, []);
 
   // Enforce strict URL-to-role alignment on boot, auth/role changes, sign-out, and popstate.
-  // Manually entered protected URLs (/user, /pro, /admin) never grant unauthorized access.
   useEffect(() => {
     if (!authReady) return;
     const resolution = resolveRouteRedirect({
@@ -107,7 +125,6 @@ const DurustoAppShell: React.FC = () => {
     navigateTo('/');
   }, []);
 
-  // Reset the crashed subtree to a safe default route while preserving auth state inside DurustoProvider.
   const handleShellReset = useCallback(() => {
     if (activeRole) {
       navigateTo(buildPortalPath(activeRole), { replace: true });
@@ -118,6 +135,10 @@ const DurustoAppShell: React.FC = () => {
     setRouteTick((n) => n + 1);
     setShellResetKey((n) => n + 1);
   }, [activeRole]);
+
+  // First-visit flow: Splash -> Language Selection -> Privacy/Consent Banner -> Main App.
+  // Signed-in returning users with activeRole never get blocked by the first-visit language gate.
+  const showLanguageGate = authReady && !hasSelectedLanguage && !activeRole;
 
   return (
     <>
@@ -130,10 +151,19 @@ const DurustoAppShell: React.FC = () => {
         ) : (
           <WorkspaceLoader />
         )
+      ) : showLanguageGate ? (
+        <LanguageSelectionScreen
+          initialLang={lang}
+          isDark={isDark}
+          onToggleDark={toggleDark}
+          onConfirm={confirmInitialLanguage}
+        />
       ) : (
         <ErrorBoundary scope="workspace-shell" onReset={handleShellReset}>
           <Suspense key={shellResetKey} fallback={<WorkspaceLoader />}>
-            {activeRole === 'USER' ? (
+            {activeRole && activeRole !== 'ADMIN' && needsOnboarding ? (
+              <OnboardingFlow />
+            ) : activeRole === 'USER' ? (
               <UserDashboard />
             ) : activeRole === 'SERVICE_PROFESSIONAL' ? (
               <ProfessionalDashboard />
@@ -152,9 +182,16 @@ const DurustoAppShell: React.FC = () => {
           </Suspense>
           <PrivacyPreferencesBanner />
           <GlobalNavDrawer />
+          <LanguagePickerModal
+            open={languagePickerOpen}
+            onClose={closeLanguagePicker}
+            currentLang={lang}
+            onSelectLang={setLang}
+          />
           <HelpCenterModal />
           <FeedbackModal />
           <ContactUsModal />
+          <DiagnosticsCoverageModal />
           <PrivacyPreferencesModal />
           <TermsAcceptanceDialog />
           <PolicyModal />

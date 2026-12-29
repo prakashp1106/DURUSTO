@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="Fan and light installation">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#faf5ea"/>
+      <stop offset="100%" stop-color="#efe6d5"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#c27b00"/>
+      <stop offset="100%" stop-color="#2d2618"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#efe6d5" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#2d2618" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <rect x="28" y="0" width="6" height="262" rx="3" fill="#dfd5c0" opacity="0.38"/><rect x="44" y="0" width="6" height="262" rx="3" fill="#dfd5c0" opacity="0.38"/><rect x="60" y="0" width="6" height="262" rx="3" fill="#dfd5c0" opacity="0.38"/><rect x="76" y="0" width="6" height="262" rx="3" fill="#dfd5c0" opacity="0.38"/><rect x="92" y="0" width="6" height="262" rx="3" fill="#dfd5c0" opacity="0.38"/>
+  <rect x="0" y="262" width="480" height="98" fill="#ded3be"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#dfd5c0" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="154" ry="16" fill="#2d2618" opacity="0.09"/>
+  <circle cx="151" cy="137" r="56" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <rect x="233" y="42" width="14" height="58" rx="5" fill="#858d94"/>
+        <polygon points="240,104 102,124 108,140 240,122" fill="#2d2618"/>
+        <polygon points="240,104 378,124 372,140 240,122" fill="#2d2618"/>
+        <circle cx="240" cy="116" r="24" fill="#c27b00"/>
+        <circle cx="240" cy="116" r="9" fill="#ffffff"/>
+        <path d="M180 206 C180 174 300 174 300 206 Z" fill="#f2ca6e" opacity="0.5"/>
+        <circle cx="240" cy="212" r="26" fill="#fff5cf" stroke="#c27b00" stroke-width="4"/>
+        <rect x="228" y="236" width="24" height="14" rx="5" fill="#858d94"/>
+      </g></svg>

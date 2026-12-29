@@ -18,6 +18,7 @@ export const TermsAcceptanceDialog: React.FC = () => {
     firebaseUser,
     isSandboxMode,
     activeRole,
+    needsOnboarding,
     termsStatus,
     consentError,
     retryConsentSync,
@@ -34,6 +35,7 @@ export const TermsAcceptanceDialog: React.FC = () => {
   const isLiveSignedIn = !isSandboxMode && Boolean(firebaseUser) && Boolean(activeRole);
   const shouldShow =
     isLiveSignedIn &&
+    !needsOnboarding &&
     (termsStatus === 'REQUIRED' ||
       termsStatus === 'UPDATE_REQUIRED' ||
       termsStatus === 'LOADING' ||

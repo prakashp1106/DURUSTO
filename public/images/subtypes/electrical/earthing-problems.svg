@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="Earthing problems">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#faf5ea"/>
+      <stop offset="100%" stop-color="#efe6d5"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#c27b00"/>
+      <stop offset="100%" stop-color="#2d2618"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#efe6d5" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#2d2618" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <polygon points="340,0 480,0 480,262 210,262" fill="#ffffff" opacity="0.28"/>
+  <rect x="0" y="262" width="480" height="98" fill="#ded3be"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#dfd5c0" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="142" ry="16" fill="#2d2618" opacity="0.09"/>
+  <circle cx="262" cy="124" r="56" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <circle cx="240" cy="118" r="48" fill="#f2ca6e" opacity="0.35"/>
+        <line x1="240" y1="68" x2="240" y2="176" stroke="#c27b00" stroke-width="10" stroke-linecap="round"/>
+        <line x1="176" y1="176" x2="304" y2="176" stroke="#2d2618" stroke-width="10" stroke-linecap="round"/>
+        <line x1="198" y1="202" x2="282" y2="202" stroke="#2d2618" stroke-width="10" stroke-linecap="round"/>
+        <line x1="220" y1="228" x2="260" y2="228" stroke="#2d2618" stroke-width="10" stroke-linecap="round"/>
+        <rect x="226" y="250" width="28" height="32" rx="4" fill="#0f5c5a"/>
+      </g></svg>

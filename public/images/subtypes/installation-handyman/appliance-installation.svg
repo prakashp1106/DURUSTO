@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="Appliance installation">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f6f3ed"/>
+      <stop offset="100%" stop-color="#e8e2d7"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#285c5a"/>
+      <stop offset="100%" stop-color="#1f2d2c"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#e8e2d7" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#1f2d2c" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <line x1="0" y1="56" x2="480" y2="56" stroke="#cdc5b8" stroke-width="1" opacity="0.55"/><line x1="0" y1="104" x2="480" y2="104" stroke="#cdc5b8" stroke-width="1" opacity="0.55"/><line x1="0" y1="152" x2="480" y2="152" stroke="#cdc5b8" stroke-width="1" opacity="0.55"/><line x1="0" y1="200" x2="480" y2="200" stroke="#cdc5b8" stroke-width="1" opacity="0.55"/><line x1="0" y1="248" x2="480" y2="248" stroke="#cdc5b8" stroke-width="1" opacity="0.55"/>
+  <rect x="0" y="262" width="480" height="98" fill="#d4ccbe"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#cdc5b8" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="118" ry="16" fill="#1f2d2c" opacity="0.09"/>
+  <circle cx="246" cy="112" r="44" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <rect x="150" y="84" width="180" height="168" rx="18" fill="url(#softGrad)" stroke="#8d9497" stroke-width="3"/>
+        <circle cx="240" cy="168" r="46" fill="#87b2af" opacity="0.5"/>
+        <g transform="translate(240,168) scale(0.9)">
+    <path d="M0 -34 L28 -22 V4 C28 22 14 34 0 40 C-14 34 -28 22 -28 4 V-22 Z" fill="#285c5a"/>
+    <path d="M-11 2 L-3 10 L13 -8" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+      </g></svg>

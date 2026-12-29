@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="Microwave and oven repair">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f2f5f3"/>
+      <stop offset="100%" stop-color="#e2eae5"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1f625d"/>
+      <stop offset="100%" stop-color="#18312f"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#e2eae5" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#18312f" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <line x1="0" y1="56" x2="480" y2="56" stroke="#c6d5cd" stroke-width="1" opacity="0.55"/><line x1="0" y1="96" x2="480" y2="96" stroke="#c6d5cd" stroke-width="1" opacity="0.55"/><line x1="0" y1="136" x2="480" y2="136" stroke="#c6d5cd" stroke-width="1" opacity="0.55"/><line x1="0" y1="176" x2="480" y2="176" stroke="#c6d5cd" stroke-width="1" opacity="0.55"/><line x1="0" y1="216" x2="480" y2="216" stroke="#c6d5cd" stroke-width="1" opacity="0.55"/>
+  <rect x="0" y="262" width="480" height="98" fill="#cdd9d2"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#c6d5cd" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="118" ry="16" fill="#18312f" opacity="0.09"/>
+  <circle cx="302" cy="104" r="32" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <rect x="108" y="102" width="264" height="148" rx="18" fill="url(#softGrad)" stroke="#8d9ea1" stroke-width="3"/>
+        <rect x="130" y="124" width="176" height="104" rx="10" fill="#18312f"/>
+        <rect x="144" y="138" width="148" height="76" rx="6" fill="#c9883a" opacity="0.35"/>
+        <rect x="178" y="182" width="80" height="14" rx="6" fill="#ffffff" opacity="0.7"/>
+        <circle cx="338" cy="140" r="12" fill="#1f625d"/>
+        <circle cx="338" cy="178" r="12" fill="#8bc0b9"/>
+        <rect x="322" y="206" width="32" height="16" rx="6" fill="#1f625d"/>
+      </g></svg>

@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" width="480" height="360" role="img" aria-label="Flooring">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f4f2ee"/>
+      <stop offset="100%" stop-color="#e5e0d8"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#59656f"/>
+      <stop offset="100%" stop-color="#22282d"/>
+    </linearGradient>
+    <linearGradient id="softGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#e5e0d8" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#22282d" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="480" height="360" fill="url(#bg)"/>
+  <line x1="0" y1="56" x2="480" y2="56" stroke="#cbc3b7" stroke-width="1" opacity="0.55"/><line x1="0" y1="104" x2="480" y2="104" stroke="#cbc3b7" stroke-width="1" opacity="0.55"/><line x1="0" y1="152" x2="480" y2="152" stroke="#cbc3b7" stroke-width="1" opacity="0.55"/><line x1="0" y1="200" x2="480" y2="200" stroke="#cbc3b7" stroke-width="1" opacity="0.55"/><line x1="0" y1="248" x2="480" y2="248" stroke="#cbc3b7" stroke-width="1" opacity="0.55"/>
+  <rect x="0" y="262" width="480" height="98" fill="#cfc8bc"/>
+  <line x1="0" y1="262" x2="480" y2="262" stroke="#cbc3b7" stroke-width="1.5"/>
+  <ellipse cx="240" cy="284" rx="118" ry="16" fill="#22282d" opacity="0.09"/>
+  <circle cx="348" cy="76" r="44" fill="#ffffff" opacity="0.34"/>
+  <g filter="url(#sh)">
+        <polygon points="88,248 164,120 316,120 392,248" fill="url(#softGrad)" stroke="#88929a" stroke-width="3"/>
+        <line x1="126" y1="184" x2="354" y2="184" stroke="#59656f" stroke-width="3"/>
+        <line x1="240" y1="120" x2="240" y2="248" stroke="#59656f" stroke-width="3"/>
+        <line x1="196" y1="120" x2="150" y2="248" stroke="#88929a" stroke-width="2"/>
+        <line x1="284" y1="120" x2="330" y2="248" stroke="#88929a" stroke-width="2"/>
+      </g></svg>

@@ -29,7 +29,7 @@ import {
 } from 'lucide-react';
 import { useDurusto } from '../context/DurustoContext';
 import { getCategoryName, PHASE_META, SERVICE_CATEGORIES } from '../data/categories';
-import { SUPPORTED_LANGUAGES, tr } from '../data/i18n';
+import { getLanguageMeta, SUPPORTED_LANGUAGES, tr } from '../data/i18n';
 import { fallbackClassifyProblem } from '../data/sampleData';
 import type { AiClassificationResult, ProfessionalProfile } from '../types';
 import { SafeImage } from './SafeImage';
@@ -42,6 +42,7 @@ import { HelpSupportPanel } from './HelpSupportPanel';
 import { SlotPickerCard } from './SlotPickerCard';
 import { FindProfessionalsPanel } from './FindProfessionalsPanel';
 import { ServiceHistoryPanel } from './ServiceHistoryPanel';
+import { VisualServiceDiscovery } from './VisualServiceDiscovery';
 import { DEFAULT_APP_TIMEZONE, getDefaultAppointmentDate, validateOneHourSlot } from '../lib/scheduling';
 import { fetchProviderAvailabilityApi, MAX_DISPATCH_PROS } from '../lib/firestoreService';
 import { computeFairLocationMatchScore, formatDistanceKm, formatDurationMinutes, isValidLatLng } from '../lib/geo';
@@ -91,7 +92,7 @@ const USER_TABS: readonly UserTab[] = [
 export const UserDashboard: React.FC = () => {
   const {
     lang,
-    setLang,
+    openLanguagePicker,
     isDark,
     toggleDark,
     isSandboxMode,
@@ -1529,51 +1530,21 @@ export const UserDashboard: React.FC = () => {
             );
           })()}
 
-          {/* CATEGORIES TAB (ALL 4 PHASES) */}
+          {/* CATEGORIES TAB (ALL 4 PHASES, 16 CATEGORIES, 100 SUBTYPES) */}
           {tab === 'categories' && (
-            <div className="space-y-8">
-              <div>
-                <h1 className="font-display text-2xl font-bold text-[var(--ink)]">Browse all four service phases</h1>
-                <p className="mt-1 text-sm text-[var(--muted)]">
-                  Select a category and subcategory to discover eligible professionals in your locality.
-                </p>
-              </div>
-              {([1, 2, 3, 4] as const).map((phase) => (
-                <section key={phase} className="space-y-3">
-                  <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--line)] pb-2">
-                    <h2 className="font-display text-lg font-bold text-[var(--ink)]">{PHASE_META[phase].title}</h2>
-                    <span className="text-xs text-[var(--muted)]">{PHASE_META[phase].rollout}</span>
-                  </div>
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    {SERVICE_CATEGORIES.filter((c) => c.phase === phase).map((cat) => (
-                      <Card key={cat.id} variant="default" padding="md">
-                        <div className="flex items-start justify-between gap-3">
-                          <h3 className="font-display text-base font-bold text-[var(--ink)]">{getCategoryName(cat.id, lang)}</h3>
-                          <StatusBadge
-                            tone={cat.pilotActive ? 'brand' : 'neutral'}
-                            label={cat.pilotActive ? 'Pilot active' : 'Expanding'}
-                            showIcon={false}
-                          />
-                        </div>
-                        <p className="mt-1.5 text-xs leading-relaxed text-[var(--muted)]">{cat.shortDesc}</p>
-                        <div className="mt-4 flex flex-wrap gap-2">
-                          {cat.subcategories.slice(0, 5).map((sub) => (
-                            <button
-                              key={sub}
-                              type="button"
-                              onClick={() => handlePickCategoryDirect(cat.id, sub)}
-                              className="min-h-[40px] rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 text-xs font-medium text-[var(--ink)] hover:border-[var(--brand)] transition-colors cursor-pointer"
-                            >
-                              {sub}
-                            </button>
-                          ))}
-                        </div>
-                      </Card>
-                    ))}
-                  </div>
-                </section>
-              ))}
-            </div>
+            <VisualServiceDiscovery
+              lang={lang}
+              mode="picker"
+              selectedCategoryId={confirmedCategory || undefined}
+              selectedSubcategory={confirmedSubcategory || undefined}
+              heading="Browse all service categories"
+              subtitle="Pick a category photo first, then select the exact work you need from visual options below."
+              onSelectService={(catId, sub) => handlePickCategoryDirect(catId, sub)}
+              onExploreCategoryPros={(catId) => {
+                setConfirmedCategory(catId);
+                setTab('find-pros');
+              }}
+            />
           )}
 
           {/* BOOKINGS TAB */}
@@ -1852,22 +1823,34 @@ export const UserDashboard: React.FC = () => {
                       className="mt-1 min-h-[42px] w-full rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm"
                     />
                   </label>
-                  <label className="block text-sm sm:col-span-2">
+                  <div className="block text-sm sm:col-span-2">
                     <span className="flex items-center gap-1.5 font-medium text-[var(--ink)]">
-                      <Globe className="h-4 w-4 text-[var(--brand)]" /> Preferred Language (14-language architecture)
+                      <Globe className="h-4 w-4 text-[var(--brand)]" aria-hidden="true" />{' '}
+                      {tr(lang, 'authPreferredLanguage')} ({SUPPORTED_LANGUAGES.length - 1} Indian languages + English India)
                     </span>
-                    <select
-                      value={lang}
-                      onChange={(e) => setLang(e.target.value)}
-                      className="mt-1 min-h-[42px] w-full rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm"
+                    <button
+                      type="button"
+                      onClick={openLanguagePicker}
+                      className="mt-1 flex min-h-[44px] w-full items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3.5 text-sm text-[var(--ink)] hover:border-[var(--brand)] cursor-pointer"
                     >
-                      {SUPPORTED_LANGUAGES.map((l) => (
-                        <option key={l.code} value={l.code}>
-                          {l.nativeLabel} ({l.englishLabel}) — {l.coverage === 'COMPLETE' ? 'Full' : 'Core UI + EN fallback'}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                      <span className="truncate">
+                        <span dir={getLanguageMeta(lang).dir} className="font-semibold">
+                          {getLanguageMeta(lang).nativeLabel}
+                        </span>{' '}
+                        <span className="text-xs text-[var(--muted)]">
+                          ({getLanguageMeta(lang).englishLabel}) —{' '}
+                          {getLanguageMeta(lang).coverage === 'COMPLETE'
+                            ? tr(lang, 'langCoverageComplete')
+                            : getLanguageMeta(lang).coverage === 'IN_PROGRESS'
+                              ? tr(lang, 'langCoverageInProgress')
+                              : tr(lang, 'langCoverageUnavailable')}
+                        </span>
+                      </span>
+                      <span className="shrink-0 text-xs font-semibold text-[var(--brand)]">
+                        {tr(lang, 'language')}
+                      </span>
+                    </button>
+                  </div>
                 </div>
                 {isSandboxMode && (
                   <div className="border-t border-[var(--line)] pt-4">

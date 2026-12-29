@@ -1,3 +1,5 @@
+import { tr, type TranslationKey } from './i18n';
+
 export interface ServiceCategory {
   id: string;
   phase: 1 | 2 | 3 | 4;
@@ -319,7 +321,28 @@ export function getCategoryById(id: string): ServiceCategory | undefined {
   return SERVICE_CATEGORIES.find((c) => c.id === id);
 }
 
+const CATEGORY_KEY_MAP: Record<string, TranslationKey> = {
+  plumbing: 'cat_plumbing',
+  electrical: 'cat_electrical',
+  'ac-cooling': 'cat_ac_cooling',
+  'home-appliances': 'cat_home_appliances',
+  carpentry: 'cat_carpentry',
+  painting: 'cat_painting',
+  'cleaning-pest': 'cat_cleaning_pest',
+  civil: 'cat_civil',
+  locksmith: 'cat_locksmith',
+  'electronics-tech': 'cat_electronics_tech',
+  'installation-handyman': 'cat_installation_handyman',
+  vehicle: 'cat_vehicle',
+  laundry: 'cat_laundry',
+  gardening: 'cat_gardening',
+  shifting: 'cat_shifting',
+  commercial: 'cat_commercial',
+};
+
 export function getCategoryName(id: string, lang: string): string {
+  const key = CATEGORY_KEY_MAP[id];
+  if (key) return tr(lang, key);
   const cat = getCategoryById(id);
   if (!cat) return id;
   return lang === 'hi' ? cat.nameHi : cat.nameEn;

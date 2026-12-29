@@ -41,13 +41,13 @@ export const CardTitle: React.FC<React.HTMLAttributes<HTMLHeadingElement>> = ({
   className = '',
   ...props
 }) => (
-  <h3 className={`font-display text-base font-bold text-[var(--ink)] ${className}`} {...props} />
+  <h3 className={`font-display text-[17px] font-bold leading-snug text-[var(--ink)] ${className}`} {...props} />
 );
 
 export const CardDescription: React.FC<React.HTMLAttributes<HTMLParagraphElement>> = ({
   className = '',
   ...props
-}) => <p className={`text-sm leading-relaxed text-[var(--muted)] ${className}`} {...props} />;
+}) => <p className={`text-[15px] leading-relaxed text-[var(--muted)] ${className}`} {...props} />;
 
 export const CardContent: React.FC<React.HTMLAttributes<HTMLDivElement>> = ({
   className = '',
