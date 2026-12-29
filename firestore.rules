@@ -867,7 +867,7 @@ service cloud.firestore {
         && (
           isValidNonAdminRequestUpdate(requestId, request.resource.data, resource.data) ||
           (isAdminVerified()
-            && (resource.data.status == request.resource.data.status || request.resource.data.status != 'CONFIRMED')
+            && (resource.data.status == request.resource.data.status || !(request.resource.data.status in ['CONFIRMED', 'MUTUAL_SLOT_ACCEPTED']))
             && !(isConfirmedStatus(resource.data.status) && request.resource.data.status == 'CANCELLED')
             && (!('requestedSlot' in request.resource.data) || isValidTimeSlotWindow(request.resource.data.requestedSlot))
             && (!('scheduledSlot' in request.resource.data) || isValidScheduledSlot(request.resource.data.scheduledSlot))

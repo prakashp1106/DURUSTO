@@ -12,9 +12,11 @@ import {
   assertSucceeds,
 } from '@firebase/rules-unit-testing';
 import {
+  collection,
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   runTransaction,
   serverTimestamp,
   setDoc,
@@ -35,7 +37,7 @@ import {
 import { addDaysToDateString, getLocalDateString } from './src/lib/scheduling';
 
 const PROJECT_ID = 'durusto-rules-test';
-const ADMIN_EMAIL = 'rinapathak470@gmail.com';
+const LEGACY_EMAIL_ONLY_ADDRESS = 'legacy-email-only@example.com';
 
 const RULES_EVAL_ERROR_RE =
   /evaluation error|expression limit|maximum evaluation|too many expressions|evaluation limit|null value error|undefined on object|function not found|index out of bounds|type mismatch|cannot parse|unable to evaluate|runtime error|invalid argument/i;
@@ -46,9 +48,25 @@ function getAssertionLocation(): string {
     (line) =>
       line.includes('firestore.rules.test.ts') &&
       !line.includes('getAssertionLocation') &&
-      !line.includes('assertFails')
+      !line.includes('assertFails') &&
+      !line.includes('assertAllowed')
   );
   return frame ? frame.trim() : 'unknown location';
+}
+
+/**
+ * Strict wrapper around `@firebase/rules-unit-testing`'s `assertSucceeds`.
+ * Ensures failures report the exact test label and operation diagnostics.
+ */
+async function assertAllowed<T>(promise: Promise<T>, label?: string): Promise<T> {
+  const loc = label || getAssertionLocation();
+  try {
+    return await assertSucceeds(promise);
+  } catch (err: unknown) {
+    const code = String((err as { code?: unknown })?.code ?? '');
+    const msg = err instanceof Error ? err.message : String(err);
+    assert.fail(`[${loc}] Expected operation to succeed, but failed (${code}): ${msg}`);
+  }
 }
 
 /**
@@ -153,63 +171,99 @@ async function main() {
     const pro1 = testEnv.authenticatedContext('pro_1', { email: 'p1@example.com', email_verified: true }).firestore();
     const pro2 = testEnv.authenticatedContext('pro_2', { email: 'p2@example.com', email_verified: true }).firestore();
     const proUnv = testEnv.authenticatedContext('pro_unverified', { email: 'p3@example.com', email_verified: true }).firestore();
-    const admin = testEnv.authenticatedContext('admin_uid', { email: ADMIN_EMAIL, email_verified: true }).firestore();
-    const adminMixedCase = testEnv.authenticatedContext('admin_mixed_uid', { email: 'RinaPathak470@GMAIL.COM', email_verified: true }).firestore();
-    const adminUnverified = testEnv.authenticatedContext('admin_unverified_uid', { email: ADMIN_EMAIL, email_verified: false }).firestore();
+    // Positive admin contexts: ONLY server-issued custom claims (`admin: true` or `developer: true`)
+    const admin = testEnv.authenticatedContext('admin_uid', {
+      admin: true, email: 'claim-admin@example.com', email_verified: true,
+    }).firestore();
+    const developerAdmin = testEnv.authenticatedContext('dev_admin_uid', {
+      developer: true, email: 'dev-claim@example.com', email_verified: true,
+    }).firestore();
     const adminClaim = testEnv.authenticatedContext('admin_claim_uid', {
-      admin: true, email: 'claim-admin@example.com', email_verified: false,
+      admin: true, email: 'claim-admin-unv@example.com', email_verified: false,
     }).firestore();
     const adminClaimOnly = testEnv.authenticatedContext('admin_claim_only_uid', {
       admin: true,
+    }).firestore();
+    const developerClaimOnly = testEnv.authenticatedContext('dev_claim_only_uid', {
+      developer: true,
+    }).firestore();
+
+    // Negative non-admin contexts: email-only, mixed-case email, unverified email, missing claims,
+    // boolean false claims, string "true" claims, and forged /admins/{uid} document without claim.
+    const emailOnlyUser = testEnv.authenticatedContext('email_only_uid', {
+      email: LEGACY_EMAIL_ONLY_ADDRESS, email_verified: true,
+    }).firestore();
+    const emailOnlyMixedCaseUser = testEnv.authenticatedContext('email_only_mixed_uid', {
+      email: 'Legacy-Email-Only@EXAMPLE.COM', email_verified: true,
+    }).firestore();
+    const emailOnlyUnverifiedUser = testEnv.authenticatedContext('email_only_unverified_uid', {
+      email: LEGACY_EMAIL_ONLY_ADDRESS, email_verified: false,
     }).firestore();
     const missingFieldsUser = testEnv.authenticatedContext('missing_fields_uid', {}).firestore();
     const falseAdminClaimUser = testEnv.authenticatedContext('false_admin_uid', {
       email: 'false-admin@example.com', email_verified: true, admin: false,
     }).firestore();
+    const falseDeveloperClaimUser = testEnv.authenticatedContext('false_dev_uid', {
+      email: 'false-dev@example.com', email_verified: true, developer: false,
+    }).firestore();
     const stringAdminClaimUser = testEnv.authenticatedContext('string_admin_uid', {
       email: 'str-admin@example.com', email_verified: true, admin: 'true' as unknown as boolean,
+    }).firestore();
+    const stringDeveloperClaimUser = testEnv.authenticatedContext('string_dev_uid', {
+      email: 'str-dev@example.com', email_verified: true, developer: 'true' as unknown as boolean,
     }).firestore();
     const spoofAdminDocUser = testEnv.authenticatedContext('spoof_admin_doc_uid', {
       email: 'spoof@example.com', email_verified: true,
     }).firestore();
 
-    // 1. User-to-user isolation & admin auth matrix (verified owner email, custom claim, missing fields, denied cases)
-    await assertFails(getDoc(doc(userB, 'users', 'user_a')));
-    await assertFails(getDoc(doc(userB, 'users', 'user_a', 'private', 'info')));
-    await assertSucceeds(getDoc(doc(userA, 'users', 'user_a', 'private', 'info')));
+    // 1. User-to-user isolation, owner-only access & custom-claim-only admin auth matrix
+    await assertFails(getDoc(doc(userB, 'users', 'user_a')), 'userB get users/user_a denied');
+    await assertFails(getDoc(doc(userB, 'users', 'user_a', 'private', 'info')), 'userB get users/user_a/private/info denied');
+    await assertAllowed(getDoc(doc(userA, 'users', 'user_a')), 'owner userA get users/user_a');
+    await assertAllowed(getDoc(doc(userA, 'users', 'user_a', 'private', 'info')), 'owner userA get users/user_a/private/info');
 
-    // Owner-email admin (exact and mixed-case)
-    await assertSucceeds(getDoc(doc(admin, 'users', 'user_a')));
-    await assertSucceeds(getDoc(doc(admin, 'admins', 'spoof_admin_doc_uid')));
-    await assertSucceeds(getDoc(doc(adminMixedCase, 'users', 'user_a')));
-    await assertSucceeds(getDoc(doc(adminMixedCase, 'admins', 'spoof_admin_doc_uid')));
+    // Custom-claim admins (`admin: true` and `developer: true`) succeed with verified, unverified, or omitted email
+    await assertAllowed(getDoc(doc(admin, 'users', 'user_a')), 'admin:true get users/user_a');
+    await assertAllowed(getDoc(doc(admin, 'admins', 'spoof_admin_doc_uid')), 'admin:true get admins/spoof_admin_doc_uid');
+    await assertAllowed(getDoc(doc(developerAdmin, 'users', 'user_a')), 'developer:true get users/user_a');
+    await assertAllowed(getDoc(doc(developerAdmin, 'admins', 'spoof_admin_doc_uid')), 'developer:true get admins/spoof_admin_doc_uid');
+    await assertAllowed(getDoc(doc(developerAdmin, 'professionals', 'pro_1', 'private', 'verification')), 'developer:true get pro verification');
+    await assertAllowed(getDoc(doc(adminClaim, 'users', 'user_a')), 'admin:true unverified email get users/user_a');
+    await assertAllowed(getDoc(doc(adminClaim, 'professionals', 'pro_1', 'private', 'verification')), 'admin:true unverified email get pro verification');
+    await assertAllowed(getDoc(doc(adminClaimOnly, 'users', 'user_a')), 'admin:true claim-only get users/user_a');
+    await assertAllowed(getDoc(doc(adminClaimOnly, 'professionals', 'pro_1', 'private', 'verification')), 'admin:true claim-only get pro verification');
+    await assertAllowed(getDoc(doc(developerClaimOnly, 'users', 'user_a')), 'developer:true claim-only get users/user_a');
+    await assertAllowed(getDoc(doc(developerClaimOnly, 'professionals', 'pro_1', 'private', 'verification')), 'developer:true claim-only get pro verification');
 
-    // Custom-claim-only admin (with unverified email AND with email/email_verified omitted)
-    await assertSucceeds(getDoc(doc(adminClaim, 'users', 'user_a')));
-    await assertSucceeds(getDoc(doc(adminClaim, 'professionals', 'pro_1', 'private', 'verification')));
-    await assertSucceeds(getDoc(doc(adminClaimOnly, 'users', 'user_a')));
-    await assertSucceeds(getDoc(doc(adminClaimOnly, 'professionals', 'pro_1', 'private', 'verification')));
-
-    // Denied cases MUST return genuine permission-denied (never rules evaluation errors)
-    await assertFails(getDoc(doc(adminUnverified, 'users', 'user_a')), 'unverified owner email denied');
-    await assertFails(getDoc(doc(adminUnverified, 'admins', 'spoof_admin_doc_uid')), 'unverified owner email /admins get denied');
-    await assertFails(getDoc(doc(missingFieldsUser, 'users', 'user_a')), 'missing token fields admin check denied cleanly');
+    // Negative cases MUST return genuine permission-denied (never rules evaluation errors)
+    await assertFails(getDoc(doc(emailOnlyUser, 'users', 'user_a')), 'email-only matching address get users/user_a denied');
+    await assertFails(getDoc(doc(emailOnlyUser, 'admins', 'spoof_admin_doc_uid')), 'email-only matching address get admins/spoof_admin_doc_uid denied');
+    await assertFails(getDoc(doc(emailOnlyMixedCaseUser, 'users', 'user_a')), 'mixed-case email-only get users/user_a denied');
+    await assertFails(getDoc(doc(emailOnlyMixedCaseUser, 'admins', 'spoof_admin_doc_uid')), 'mixed-case email-only get admins/spoof_admin_doc_uid denied');
+    await assertFails(getDoc(doc(emailOnlyUnverifiedUser, 'users', 'user_a')), 'unverified email-only get users/user_a denied');
+    await assertFails(getDoc(doc(emailOnlyUnverifiedUser, 'admins', 'spoof_admin_doc_uid')), 'unverified email-only get admins/spoof_admin_doc_uid denied');
+    await assertFails(getDoc(doc(missingFieldsUser, 'users', 'user_a')), 'missing token claims get users/user_a denied');
+    await assertFails(getDoc(doc(missingFieldsUser, 'admins', 'spoof_admin_doc_uid')), 'missing token claims get admins/spoof_admin_doc_uid denied');
     await assertFails(setDoc(doc(missingFieldsUser, 'users', 'missing_fields_uid', 'private', 'info'), {
       uid: 'missing_fields_uid', email: '', updatedAt: serverTimestamp(),
     }), 'missing email_verified private/info create denied cleanly');
-    await assertFails(getDoc(doc(falseAdminClaimUser, 'users', 'user_a')), 'admin:false claim denied');
-    await assertFails(getDoc(doc(stringAdminClaimUser, 'users', 'user_a')), 'admin:"true" string claim denied');
-    await assertFails(getDoc(doc(spoofAdminDocUser, 'users', 'user_a')), 'spoofed /admins/{uid} doc does not grant admin access');
-    await assertSucceeds(getDoc(doc(spoofAdminDocUser, 'admins', 'spoof_admin_doc_uid')));
-    console.log('PASS [1] User-to-user isolation, owner-email/custom-claim admin parity & missing-field safe denials');
+    await assertFails(getDoc(doc(falseAdminClaimUser, 'users', 'user_a')), 'admin:false claim get users/user_a denied');
+    await assertFails(getDoc(doc(falseDeveloperClaimUser, 'users', 'user_a')), 'developer:false claim get users/user_a denied');
+    await assertFails(getDoc(doc(stringAdminClaimUser, 'users', 'user_a')), 'admin:"true" string claim get users/user_a denied');
+    await assertFails(getDoc(doc(stringDeveloperClaimUser, 'users', 'user_a')), 'developer:"true" string claim get users/user_a denied');
+    await assertFails(getDoc(doc(spoofAdminDocUser, 'users', 'user_a')), 'forged /admins/{uid} doc without claim denied users/user_a');
+    await assertFails(getDocs(collection(spoofAdminDocUser, 'admins')), 'forged /admins/{uid} doc without claim denied list /admins');
+    await assertAllowed(getDoc(doc(spoofAdminDocUser, 'admins', 'spoof_admin_doc_uid')), 'owner reads own admins/{uid} doc only');
+    console.log('PASS [1] User-to-user isolation, owner-only access, custom-claim-only admin/developer parity & negative denials');
 
     // 2. Pro-to-pro verification document isolation + spoof protection
-    await assertFails(getDoc(doc(pro2, 'professionals', 'pro_1', 'private', 'verification')));
-    await assertSucceeds(getDoc(doc(pro1, 'professionals', 'pro_1', 'private', 'verification')));
-    await assertSucceeds(getDoc(doc(admin, 'professionals', 'pro_1', 'private', 'verification')));
+    await assertFails(getDoc(doc(pro2, 'professionals', 'pro_1', 'private', 'verification')), 'pro2 get pro_1 verification denied');
+    await assertAllowed(getDoc(doc(pro1, 'professionals', 'pro_1', 'private', 'verification')), 'owner pro1 get own verification');
+    await assertAllowed(getDoc(doc(admin, 'professionals', 'pro_1', 'private', 'verification')), 'admin:true get pro_1 verification');
+    await assertAllowed(getDoc(doc(developerAdmin, 'professionals', 'pro_1', 'private', 'verification')), 'developer:true get pro_1 verification');
     await assertFails(setDoc(doc(proUnv, 'professionals', 'pro_unverified', 'private', 'verification'), {
       uid: 'pro_unverified', legalName: 'Spoof', policeCheckStatus: 'CLEARED', updatedAt: new Date(),
-    }));
+    }), 'proUnv spoofed CLEARED policeCheckStatus denied');
 
     await assertSucceeds(getDoc(doc(pro1, 'serviceRequests', 'req_1')));
 
@@ -244,11 +298,15 @@ async function main() {
       id: 'msg_pro_ok', senderId: 'pro_1', senderName: 'Pro One', senderRole: 'SERVICE_PROFESSIONAL',
       body: 'Legitimate pro message', createdAt: serverTimestamp(),
     }));
-    await assertSucceeds(setDoc(doc(admin, 'serviceRequests', 'req_1', 'messages', 'msg_sys_admin'), {
+    await assertAllowed(setDoc(doc(admin, 'serviceRequests', 'req_1', 'messages', 'msg_sys_admin'), {
       id: 'msg_sys_admin', senderId: 'system', senderName: 'DURUSTO', senderRole: 'SYSTEM',
       body: 'Trusted admin system notice', createdAt: serverTimestamp(),
-    }));
-    console.log('PASS [4] Private chat isolation, SYSTEM message spoofing blocked & legitimate/admin messages allowed');
+    }), 'admin:true create SYSTEM message');
+    await assertAllowed(setDoc(doc(developerAdmin, 'serviceRequests', 'req_1', 'messages', 'msg_sys_dev_admin'), {
+      id: 'msg_sys_dev_admin', senderId: 'system', senderName: 'DURUSTO', senderRole: 'SYSTEM',
+      body: 'Trusted developer-admin system notice', createdAt: serverTimestamp(),
+    }), 'developer:true create SYSTEM message');
+    console.log('PASS [4] Private chat isolation, SYSTEM message spoofing blocked & legitimate/custom-claim admin messages allowed');
 
     // 5. Role escalation, self-eligibility, notification scoping & Admin-only protections
     await assertFails(updateDoc(doc(userA, 'users', 'user_a'), { role: 'ADMIN', updatedAt: new Date() }));
@@ -280,11 +338,15 @@ async function main() {
       id: 'ntf_dispatch_req_1_pro_unverified', recipientId: 'pro_unverified', recipientRole: 'SERVICE_PROFESSIONAL',
       refId: 'req_1', title: 'Spam', body: 'Unverified recipient', read: false, createdAt: new Date(),
     }));
-    await assertSucceeds(setDoc(doc(admin, 'notifications', 'ntf_admin_verify_pro1'), {
+    await assertAllowed(setDoc(doc(admin, 'notifications', 'ntf_admin_verify_pro1'), {
       id: 'ntf_admin_verify_pro1', recipientId: 'pro_1', recipientRole: 'SERVICE_PROFESSIONAL',
       title: 'Verification status: Fully Eligible', body: 'Admin approved.', read: false, createdAt: serverTimestamp(),
-    }));
-    console.log('PASS [5] Role escalation blocked, unauthorized notifications blocked & admin notification allowed');
+    }), 'admin:true create verification notification');
+    await assertAllowed(setDoc(doc(developerAdmin, 'notifications', 'ntf_dev_admin_verify_pro1'), {
+      id: 'ntf_dev_admin_verify_pro1', recipientId: 'pro_1', recipientRole: 'SERVICE_PROFESSIONAL',
+      title: 'Verification status: Reviewed', body: 'Developer admin reviewed.', read: false, createdAt: serverTimestamp(),
+    }), 'developer:true create verification notification');
+    console.log('PASS [5] Role escalation blocked, unauthorized notifications blocked & custom-claim admin notifications allowed');
 
     // 6. Invalid booking transitions & unauthorized agreement forgery
     await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_1'), {
@@ -336,8 +398,11 @@ async function main() {
       status: 'CONFIRMED', updatedAt: new Date(),
     }));
     await assertFails(updateDoc(doc(admin, 'serviceRequests', 'req_1'), {
-      status: 'CONFIRMED', updatedAt: new Date(),
-    }));
+      status: 'CONFIRMED', updatedAt: serverTimestamp(),
+    }), 'admin:true direct CONFIRMED bypass blocked');
+    await assertFails(updateDoc(doc(developerAdmin, 'serviceRequests', 'req_1'), {
+      status: 'CONFIRMED', updatedAt: serverTimestamp(),
+    }), 'developer:true direct CONFIRMED bypass blocked');
     await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_1'), {
       status: 'MUTUAL_SLOT_ACCEPTED', updatedAt: new Date(),
     }));
@@ -400,7 +465,7 @@ async function main() {
       read: false, createdAt: new Date(),
     }));
 
-    const raceAccept = (client: ReturnType<typeof testEnv.authenticatedContext>['firestore'], pid: string, name: string, charge: number) =>
+    const raceAccept = (client: typeof pro1, pid: string, name: string, charge: number) =>
       runTransaction(client, async (tx) => {
         const reqRef = doc(client, 'serviceRequests', 'req_race');
         const invRef = doc(client, 'serviceRequests', 'req_race', 'invitations', pid);
@@ -474,10 +539,10 @@ async function main() {
     console.log('PASS [9] Repair Card ownership/relational checks (cross-user, forged owner, missing req, wrong pro, wrong cat, pro create, immutable link blocked; valid create allowed)');
 
     // 10. Admin governance check
-    await assertSucceeds(updateDoc(doc(admin, 'professionals', 'pro_unverified'), {
+    await assertAllowed(updateDoc(doc(admin, 'professionals', 'pro_unverified'), {
       isEligible: true, verificationStatus: 'Fully Eligible', updatedAt: serverTimestamp(),
-    }));
-    console.log('PASS [10] Admin governance update succeeded');
+    }), 'admin:true update pro_unverified eligibility');
+    console.log('PASS [10] Custom-claim admin governance update succeeded');
 
     // 11. Mappls location validation & private coordinate isolation
     await assertFails(updateDoc(doc(pro1, 'professionals', 'pro_1'), {
@@ -567,7 +632,8 @@ async function main() {
       id: 'cns_spoof', userId: 'user_a', purposeId: 'MARKETING_COMMUNICATIONS',
       granted: true, noticeVersion: '2026-12-v1', source: 'PRIVACY_CENTER', recordedAt: new Date(),
     }));
-    await assertSucceeds(getDoc(doc(admin, 'consentRecords', 'cns_1')));
+    await assertAllowed(getDoc(doc(admin, 'consentRecords', 'cns_1')), 'admin:true get consentRecords/cns_1');
+    await assertAllowed(getDoc(doc(developerAdmin, 'consentRecords', 'cns_1')), 'developer:true get consentRecords/cns_1');
 
     // Privacy requests: owner creates RECEIVED only; cannot forge responseNote or COMPLETED
     await assertFails(setDoc(doc(userA, 'privacyRequests', 'prv_spoof'), {
@@ -586,9 +652,12 @@ async function main() {
     await assertFails(updateDoc(doc(userA, 'privacyRequests', 'prv_1'), {
       status: 'COMPLETED', responseNote: 'Self-completed', updatedAt: new Date(),
     }));
-    await assertSucceeds(updateDoc(doc(admin, 'privacyRequests', 'prv_1'), {
+    await assertAllowed(updateDoc(doc(admin, 'privacyRequests', 'prv_1'), {
       status: 'ACKNOWLEDGED', responseNote: 'Acknowledged within 48h SLA.', updatedAt: serverTimestamp(),
-    }));
+    }), 'admin:true acknowledge privacyRequests/prv_1');
+    await assertAllowed(updateDoc(doc(developerAdmin, 'privacyRequests', 'prv_1'), {
+      status: 'IN_REVIEW', responseNote: 'Under review by developer admin.', updatedAt: serverTimestamp(),
+    }), 'developer:true review privacyRequests/prv_1');
 
     // Incident registers & data retention runs: strictly ADMIN-ONLY
     await assertFails(setDoc(doc(userA, 'incidentRegisters', 'inc_spoof'), {
@@ -596,24 +665,37 @@ async function main() {
       category: 'Test', status: 'OPEN', detectedAt: '2026-12-23T06:00:00Z',
       certInRequired: true, dpdpBreachRequired: false, containmentSummary: 'x', evidencePreserved: true,
       createdBy: 'user_a', createdAt: new Date(), updatedAt: new Date(),
-    }));
-    await assertSucceeds(setDoc(doc(admin, 'incidentRegisters', 'inc_1'), {
+    }), 'userA create incidentRegisters denied');
+    await assertAllowed(setDoc(doc(admin, 'incidentRegisters', 'inc_1'), {
       id: 'inc_1', title: 'Drill CERT-In + DPDP test', framework: 'DUAL_TRACK', severity: 'MEDIUM',
       category: 'Drill', status: 'OPEN', detectedAt: '2026-12-23T06:00:00Z',
       certInRequired: true, certInDueAt: '2026-12-23T12:00:00Z',
       dpdpBreachRequired: true, dpdpInitialNoticeStatus: 'PENDING', dpdpDetailedDueAt: '2026-12-26T06:00:00Z',
       containmentSummary: 'Tabletop exercise.', evidencePreserved: true,
       createdBy: 'admin_uid', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
-    }));
-    await assertFails(getDoc(doc(userA, 'incidentRegisters', 'inc_1')));
-    await assertFails(getDoc(doc(pro1, 'incidentRegisters', 'inc_1')));
-    await assertSucceeds(setDoc(doc(admin, 'dataRetentionRuns', 'ret_1'), {
+    }), 'admin:true create incidentRegisters/inc_1');
+    await assertAllowed(setDoc(doc(developerAdmin, 'incidentRegisters', 'inc_dev_1'), {
+      id: 'inc_dev_1', title: 'Developer admin drill test', framework: 'CERT_IN_CYBER', severity: 'LOW',
+      category: 'Drill', status: 'OPEN', detectedAt: '2026-12-23T06:00:00Z',
+      certInRequired: false, dpdpBreachRequired: false,
+      containmentSummary: 'Developer claim verification.', evidencePreserved: true,
+      createdBy: 'dev_admin_uid', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }), 'developer:true create incidentRegisters/inc_dev_1');
+    await assertFails(getDoc(doc(userA, 'incidentRegisters', 'inc_1')), 'userA get incidentRegisters/inc_1 denied');
+    await assertFails(getDoc(doc(pro1, 'incidentRegisters', 'inc_1')), 'pro1 get incidentRegisters/inc_1 denied');
+    await assertAllowed(setDoc(doc(admin, 'dataRetentionRuns', 'ret_1'), {
       id: 'ret_1', runMode: 'DRY_RUN', scope: 'test', evaluatedCount: 2,
       eligibleForAnonymisation: 1, heldForLegalException: 1, summary: 'Dry run',
       executedBy: 'admin_uid', createdAt: serverTimestamp(),
-    }));
-    await assertFails(getDoc(doc(userA, 'dataRetentionRuns', 'ret_1')));
-    await assertFails(updateDoc(doc(admin, 'dataRetentionRuns', 'ret_1'), { summary: 'Tampered' }));
+    }), 'admin:true create dataRetentionRuns/ret_1');
+    await assertAllowed(setDoc(doc(developerAdmin, 'dataRetentionRuns', 'ret_dev_1'), {
+      id: 'ret_dev_1', runMode: 'DRY_RUN', scope: 'dev_test', evaluatedCount: 1,
+      eligibleForAnonymisation: 0, heldForLegalException: 1, summary: 'Developer claim dry run',
+      executedBy: 'dev_admin_uid', createdAt: serverTimestamp(),
+    }), 'developer:true create dataRetentionRuns/ret_dev_1');
+    await assertFails(getDoc(doc(userA, 'dataRetentionRuns', 'ret_1')), 'userA get dataRetentionRuns/ret_1 denied');
+    await assertFails(updateDoc(doc(admin, 'dataRetentionRuns', 'ret_1'), { summary: 'Tampered' }), 'dataRetentionRuns immutable for admin:true');
+    await assertFails(updateDoc(doc(developerAdmin, 'dataRetentionRuns', 'ret_1'), { summary: 'Tampered' }), 'dataRetentionRuns immutable for developer:true');
     console.log('PASS [13] Compliance collections (consent, privacyRequests, incidentRegisters, retentionRuns) locked down');
 
     // 14. Counterparty agreement spoof, role forgery, path/version mismatch & unsafe evidence URLs
@@ -826,18 +908,21 @@ async function main() {
     // verificationChallenges & counters: deny ALL client reads/writes (even admin)
     await assertFails(getDoc(doc(userA, 'verificationChallenges', 'vch_test_1')));
     await assertFails(getDoc(doc(pro1, 'verificationChallenges', 'vch_test_1')));
-    await assertFails(getDoc(doc(admin, 'verificationChallenges', 'vch_test_1')));
-    await assertFails(setDoc(doc(userA, 'verificationChallenges', 'vch_spoof'), { status: 'VERIFIED' }));
-    await assertFails(getDoc(doc(admin, 'counters', 'complaints_2026')));
-    await assertFails(setDoc(doc(userA, 'counters', 'complaints_2026'), { seq: 999 }));
+    await assertFails(getDoc(doc(admin, 'verificationChallenges', 'vch_test_1')), 'verificationChallenges deny-all for admin:true');
+    await assertFails(getDoc(doc(developerAdmin, 'verificationChallenges', 'vch_test_1')), 'verificationChallenges deny-all for developer:true');
+    await assertFails(setDoc(doc(userA, 'verificationChallenges', 'vch_spoof'), { status: 'VERIFIED' }), 'verificationChallenges client write denied');
+    await assertFails(getDoc(doc(admin, 'counters', 'complaints_2026')), 'counters deny-all for admin:true');
+    await assertFails(getDoc(doc(developerAdmin, 'counters', 'complaints_2026')), 'counters deny-all for developer:true');
+    await assertFails(setDoc(doc(userA, 'counters', 'complaints_2026'), { seq: 999 }), 'counters client write denied');
     // complaint messages: participants read PARTICIPANTS only, never INTERNAL_ADMIN; admin reads both; no client writes
-    await assertSucceeds(getDoc(doc(userA, 'complaints', 'cmp_ok', 'messages', 'cm_pub')));
-    await assertSucceeds(getDoc(doc(pro1, 'complaints', 'cmp_ok', 'messages', 'cm_pub')));
-    await assertFails(getDoc(doc(userB, 'complaints', 'cmp_ok', 'messages', 'cm_pub')));
-    await assertFails(getDoc(doc(pro2, 'complaints', 'cmp_ok', 'messages', 'cm_pub')));
-    await assertFails(getDoc(doc(userA, 'complaints', 'cmp_ok', 'messages', 'cm_priv')));
-    await assertFails(getDoc(doc(pro1, 'complaints', 'cmp_ok', 'messages', 'cm_priv')));
-    await assertSucceeds(getDoc(doc(admin, 'complaints', 'cmp_ok', 'messages', 'cm_priv')));
+    await assertAllowed(getDoc(doc(userA, 'complaints', 'cmp_ok', 'messages', 'cm_pub')), 'customer reads PARTICIPANTS complaint msg');
+    await assertAllowed(getDoc(doc(pro1, 'complaints', 'cmp_ok', 'messages', 'cm_pub')), 'pro reads PARTICIPANTS complaint msg');
+    await assertFails(getDoc(doc(userB, 'complaints', 'cmp_ok', 'messages', 'cm_pub')), 'unrelated userB denied PARTICIPANTS complaint msg');
+    await assertFails(getDoc(doc(pro2, 'complaints', 'cmp_ok', 'messages', 'cm_pub')), 'unrelated pro2 denied PARTICIPANTS complaint msg');
+    await assertFails(getDoc(doc(userA, 'complaints', 'cmp_ok', 'messages', 'cm_priv')), 'customer denied INTERNAL_ADMIN complaint msg');
+    await assertFails(getDoc(doc(pro1, 'complaints', 'cmp_ok', 'messages', 'cm_priv')), 'pro denied INTERNAL_ADMIN complaint msg');
+    await assertAllowed(getDoc(doc(admin, 'complaints', 'cmp_ok', 'messages', 'cm_priv')), 'admin:true reads INTERNAL_ADMIN complaint msg');
+    await assertAllowed(getDoc(doc(developerAdmin, 'complaints', 'cmp_ok', 'messages', 'cm_priv')), 'developer:true reads INTERNAL_ADMIN complaint msg');
     await assertFails(setDoc(doc(userA, 'complaints', 'cmp_ok', 'messages', 'cm_write'), {
       id: 'cm_write', body: 'Direct write blocked', visibility: 'PARTICIPANTS',
     }));
@@ -913,7 +998,8 @@ async function main() {
     // providerSlotLocks deny-all for all clients including admin
     await assertFails(getDoc(doc(userA, 'providerSlotLocks', 'lock_test_1')));
     await assertFails(getDoc(doc(pro1, 'providerSlotLocks', 'lock_test_1')));
-    await assertFails(getDoc(doc(admin, 'providerSlotLocks', 'lock_test_1')));
+    await assertFails(getDoc(doc(admin, 'providerSlotLocks', 'lock_test_1')), 'providerSlotLocks deny-all for admin:true');
+    await assertFails(getDoc(doc(developerAdmin, 'providerSlotLocks', 'lock_test_1')), 'providerSlotLocks deny-all for developer:true');
     await assertFails(setDoc(doc(pro1, 'providerSlotLocks', 'lock_spoof'), { status: 'RELEASED' }));
     // slotProposals: participants & admin can read; strangers denied; ALL client writes denied
     await assertSucceeds(getDoc(doc(userA, 'serviceRequests', 'req_sched', 'slotProposals', 'sp_v1')));
@@ -941,8 +1027,12 @@ async function main() {
     }));
     await assertFails(setDoc(doc(admin, 'providerAvailability', 'pro_1'), {
       proId: 'pro_1', timezone: 'Asia/Kolkata', workingDays: ['Mon'],
-      startHour: 9, endHour: 18, blockedDates: [], blockedPeriods: [], updatedAt: new Date(),
-    }));
+      startHour: 9, endHour: 18, blockedDates: [], blockedPeriods: [], updatedAt: serverTimestamp(),
+    }), 'providerAvailability write denied for admin:true');
+    await assertFails(setDoc(doc(developerAdmin, 'providerAvailability', 'pro_1'), {
+      proId: 'pro_1', timezone: 'Asia/Kolkata', workingDays: ['Mon'],
+      startHour: 9, endHour: 18, blockedDates: [], blockedPeriods: [], updatedAt: serverTimestamp(),
+    }), 'providerAvailability write denied for developer:true');
     console.log('PASS [18] Phase 2 Milestone 1 scheduling rules, slotLocks deny-all, slotProposals & providerAvailability server-write-only & address privacy verified');
 
     // 19. Milestone 1 Remediation: Forged scheduledSlot create, SLOT_PROPOSAL message forgery & providerAvailability hardening
@@ -1006,7 +1096,10 @@ async function main() {
     }));
     await assertFails(setDoc(doc(admin, 'serviceRequests', 'req_sched', 'messages', 'msg_forged_sp_a'), {
       ...forgedMsg, id: 'msg_forged_sp_a', senderId: 'system', senderName: 'DURUSTO', senderRole: 'SYSTEM',
-    }));
+    }), 'SLOT_PROPOSAL message forgery denied for admin:true');
+    await assertFails(setDoc(doc(developerAdmin, 'serviceRequests', 'req_sched', 'messages', 'msg_forged_sp_dev'), {
+      ...forgedMsg, id: 'msg_forged_sp_dev', senderId: 'system', senderName: 'DURUSTO', senderRole: 'SYSTEM',
+    }), 'SLOT_PROPOSAL message forgery denied for developer:true');
     // Regular TEXT message still allowed for participants
     await assertSucceeds(setDoc(doc(userA, 'serviceRequests', 'req_sched', 'messages', 'msg_text_ok'), {
       id: 'msg_text_ok', senderId: 'user_a', senderName: 'User A', senderRole: 'USER',
@@ -1062,7 +1155,8 @@ async function main() {
     // Customer, assigned pro, and admin web client CANNOT directly cancel CONFIRMED / PROVIDER_ARRIVED / IN_PROGRESS
     await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_lock_conf'), { status: 'CANCELLED', updatedAt: new Date() }));
     await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_lock_conf'), { status: 'CANCELLED', updatedAt: new Date() }));
-    await assertFails(updateDoc(doc(admin, 'serviceRequests', 'req_lock_conf'), { status: 'CANCELLED', updatedAt: new Date() }));
+    await assertFails(updateDoc(doc(admin, 'serviceRequests', 'req_lock_conf'), { status: 'CANCELLED', updatedAt: serverTimestamp() }), 'admin:true direct CANCELLED on CONFIRMED booking denied');
+    await assertFails(updateDoc(doc(developerAdmin, 'serviceRequests', 'req_lock_conf'), { status: 'CANCELLED', updatedAt: serverTimestamp() }), 'developer:true direct CANCELLED on CONFIRMED booking denied');
     await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_lock_arr'), { status: 'CANCELLED', updatedAt: new Date() }));
     await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_lock_prog'), { status: 'CANCELLED', updatedAt: new Date() }));
     // Pre-confirmation cancellation still succeeds
@@ -1165,8 +1259,11 @@ async function main() {
     })));
     // Admin web client cannot directly transition booking to MUTUAL_SLOT_ACCEPTED either
     await assertFails(updateDoc(doc(admin, 'serviceRequests', 'req_sched'), {
-      status: 'MUTUAL_SLOT_ACCEPTED', updatedAt: new Date(),
-    }));
+      status: 'MUTUAL_SLOT_ACCEPTED', updatedAt: serverTimestamp(),
+    }), 'admin:true direct MUTUAL_SLOT_ACCEPTED transition blocked');
+    await assertFails(updateDoc(doc(developerAdmin, 'serviceRequests', 'req_sched'), {
+      status: 'MUTUAL_SLOT_ACCEPTED', updatedAt: serverTimestamp(),
+    }), 'developer:true direct MUTUAL_SLOT_ACCEPTED transition blocked');
     console.log('PASS [21] Strict leap-year/calendar-date/UTC-ISO validation & admin MUTUAL_SLOT_ACCEPTED block verified on Emulator');
 
     // 22. Critical Issue A: REAL Firestore Emulator Admin SDK transaction regression tests
@@ -1309,7 +1406,8 @@ async function main() {
       });
       await assertFails(getDoc(doc(userA, 'schedulingIdempotency', 'schidem_seed_1')), 'schedulingIdempotency customer read');
       await assertFails(getDoc(doc(pro1, 'schedulingIdempotency', 'schidem_seed_1')), 'schedulingIdempotency pro read');
-      await assertFails(getDoc(doc(admin, 'schedulingIdempotency', 'schidem_seed_1')), 'schedulingIdempotency admin read');
+      await assertFails(getDoc(doc(admin, 'schedulingIdempotency', 'schidem_seed_1')), 'schedulingIdempotency admin:true read denied');
+      await assertFails(getDoc(doc(developerAdmin, 'schedulingIdempotency', 'schidem_seed_1')), 'schedulingIdempotency developer:true read denied');
       await assertFails(setDoc(doc(userA, 'schedulingIdempotency', 'schidem_spoof'), {
         id: 'schidem_spoof', actorUid: 'user_a',
       }), 'schedulingIdempotency client write');
@@ -1465,9 +1563,14 @@ async function main() {
       await assertSucceeds(
         getDoc(doc(userA, 'productFeedback', feedbackId))
       );
-      // admin reads productFeedback
-      await assertSucceeds(
-        getDoc(doc(admin, 'productFeedback', feedbackId))
+      // admin & developer custom-claim reads productFeedback; deletes remain denied
+      await assertAllowed(
+        getDoc(doc(admin, 'productFeedback', feedbackId)),
+        'admin:true read productFeedback'
+      );
+      await assertAllowed(
+        getDoc(doc(developerAdmin, 'productFeedback', feedbackId)),
+        'developer:true read productFeedback'
       );
       await assertFails(
         getDoc(doc(userB, 'productFeedback', feedbackId)),
@@ -1479,7 +1582,11 @@ async function main() {
       );
       await assertFails(
         deleteDoc(doc(admin, 'productFeedback', feedbackId)),
-        'productFeedback is append-only (no delete)'
+        'productFeedback is append-only (no delete for admin:true)'
+      );
+      await assertFails(
+        deleteDoc(doc(developerAdmin, 'productFeedback', feedbackId)),
+        'productFeedback is append-only (no delete for developer:true)'
       );
       await assertFails(
         setDoc(doc(unverifiedUser, 'productFeedback', 'fbk_unverified'), {
@@ -1617,6 +1724,138 @@ async function main() {
       await adminDb.terminate();
       await deleteApp(adminApp);
     }
+
+    // [27] Full-schema custom-claim-only admin authorization matrix
+    // Proves every admin-protected collection & subcollection rejects email-only, mixed-case email,
+    // unverified email, missing claims, false claims, string "true" claims, and forged /admins/{uid} docs,
+    // while allowing verified server-issued `admin: true` and `developer: true` custom claims.
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'auditLogs', 'log_admin_matrix_1'), {
+        id: 'log_admin_matrix_1', actorId: 'admin_uid', actorRole: 'ADMIN', action: 'MATRIX_CHECK',
+        targetType: 'SYSTEM', targetId: 'security_matrix', summary: 'Seeded audit log for admin matrix',
+        createdAt: new Date(),
+      });
+    });
+
+    type RulesClientDb = typeof admin;
+    const negativeContexts: Array<[string, RulesClientDb]> = [
+      ['emailOnlyUser', emailOnlyUser],
+      ['emailOnlyMixedCaseUser', emailOnlyMixedCaseUser],
+      ['emailOnlyUnverifiedUser', emailOnlyUnverifiedUser],
+      ['missingFieldsUser', missingFieldsUser],
+      ['falseAdminClaimUser', falseAdminClaimUser],
+      ['falseDeveloperClaimUser', falseDeveloperClaimUser],
+      ['stringAdminClaimUser', stringAdminClaimUser],
+      ['stringDeveloperClaimUser', stringDeveloperClaimUser],
+      ['spoofAdminDocUser', spoofAdminDocUser],
+    ];
+
+    const protectedPaths: Array<[string, string[]]> = [
+      ['admins/spoof_admin_doc_uid', ['admins', 'spoof_admin_doc_uid']],
+      ['users/user_a', ['users', 'user_a']],
+      ['users/user_a/private/info', ['users', 'user_a', 'private', 'info']],
+      ['professionals/pro_1/private/verification', ['professionals', 'pro_1', 'private', 'verification']],
+      ['serviceRequests/req_1', ['serviceRequests', 'req_1']],
+      ['serviceRequests/req_1/private/address', ['serviceRequests', 'req_1', 'private', 'address']],
+      ['serviceRequests/req_race/invitations/pro_1', ['serviceRequests', 'req_race', 'invitations', 'pro_1']],
+      ['serviceRequests/req_1/agreements/v1', ['serviceRequests', 'req_1', 'agreements', 'v1']],
+      ['serviceRequests/req_sched/slotProposals/sp_v1', ['serviceRequests', 'req_sched', 'slotProposals', 'sp_v1']],
+      ['serviceRequests/req_1/evidence/ev_before_1', ['serviceRequests', 'req_1', 'evidence', 'ev_before_1']],
+      ['repairCards/card_valid_1', ['repairCards', 'card_valid_1']],
+      ['complaints/cmp_ok', ['complaints', 'cmp_ok']],
+      ['complaints/cmp_ok/messages/cm_priv', ['complaints', 'cmp_ok', 'messages', 'cm_priv']],
+      ['complaints/cmp_ok/evidence/cev_1', ['complaints', 'cmp_ok', 'evidence', 'cev_1']],
+      ['notifications/ntf_admin_verify_pro1', ['notifications', 'ntf_admin_verify_pro1']],
+      ['auditLogs/log_admin_matrix_1', ['auditLogs', 'log_admin_matrix_1']],
+      ['consentRecords/cns_1', ['consentRecords', 'cns_1']],
+      ['privacyRequests/prv_1', ['privacyRequests', 'prv_1']],
+      ['incidentRegisters/inc_1', ['incidentRegisters', 'inc_1']],
+      ['dataRetentionRuns/ret_1', ['dataRetentionRuns', 'ret_1']],
+      ['productFeedback/fbk_test_owner_1', ['productFeedback', 'fbk_test_owner_1']],
+    ];
+
+    const docRef = (db: RulesClientDb, segments: string[]) =>
+      doc(db, segments[0], ...segments.slice(1));
+
+    // Positive: admin:true and developer:true read every protected collection/subcollection
+    for (const [label, segments] of protectedPaths) {
+      await assertAllowed(getDoc(docRef(admin, segments)), `[27] admin:true get ${label}`);
+      await assertAllowed(getDoc(docRef(developerAdmin, segments)), `[27] developer:true get ${label}`);
+      await assertAllowed(getDoc(docRef(adminClaimOnly, segments)), `[27] adminClaimOnly get ${label}`);
+      await assertAllowed(getDoc(docRef(developerClaimOnly, segments)), `[27] developerClaimOnly get ${label}`);
+    }
+
+    // List checks on strictly admin-only collections
+    for (const colName of ['admins', 'users', 'auditLogs', 'incidentRegisters', 'dataRetentionRuns']) {
+      await assertAllowed(getDocs(collection(admin, colName)), `[27] admin:true list ${colName}`);
+      await assertAllowed(getDocs(collection(developerAdmin, colName)), `[27] developer:true list ${colName}`);
+    }
+
+    // Negative: every non-admin context denied on every protected path (except spoofAdminDocUser owning admins/spoof_admin_doc_uid)
+    for (const [ctxName, ctxDb] of negativeContexts) {
+      for (const [label, segments] of protectedPaths) {
+        if (ctxName === 'spoofAdminDocUser' && label === 'admins/spoof_admin_doc_uid') {
+          await assertAllowed(getDoc(docRef(ctxDb, segments)), `[27] owner spoofAdminDocUser get own ${label}`);
+          continue;
+        }
+        await assertFails(getDoc(docRef(ctxDb, segments)), `[27] ${ctxName} get ${label} denied`);
+      }
+      for (const colName of ['admins', 'users', 'auditLogs', 'incidentRegisters', 'dataRetentionRuns']) {
+        await assertFails(getDocs(collection(ctxDb, colName)), `[27] ${ctxName} list ${colName} denied`);
+      }
+      await assertFails(getDoc(doc(ctxDb, 'serviceRequests', 'req_1', 'messages', 'msg_1')), `[27] ${ctxName} get serviceRequests/req_1/messages/msg_1 denied`);
+      await assertFails(setDoc(doc(ctxDb, 'serviceRequests', 'req_1', 'messages', `msg_sys_${ctxName}`), {
+        id: `msg_sys_${ctxName}`, senderId: 'system', senderName: 'DURUSTO', senderRole: 'SYSTEM',
+        body: 'Forged system message', createdAt: serverTimestamp(),
+      }), `[27] ${ctxName} create SYSTEM message denied`);
+      await assertFails(updateDoc(doc(ctxDb, 'professionals', 'pro_unverified'), {
+        isEligible: false, verificationStatus: 'Temporarily Suspended', updatedAt: serverTimestamp(),
+      }), `[27] ${ctxName} admin eligibility override denied`);
+      await assertFails(setDoc(doc(ctxDb, 'notifications', `ntf_forged_${ctxName}`), {
+        id: `ntf_forged_${ctxName}`, recipientId: 'pro_1', recipientRole: 'SERVICE_PROFESSIONAL',
+        title: 'Forged admin notice', body: 'Should be denied', read: false, createdAt: serverTimestamp(),
+      }), `[27] ${ctxName} arbitrary notification create denied`);
+      await assertFails(updateDoc(doc(ctxDb, 'privacyRequests', 'prv_1'), {
+        status: 'COMPLETED', responseNote: 'Forged completion', updatedAt: serverTimestamp(),
+      }), `[27] ${ctxName} privacyRequests update denied`);
+      await assertFails(setDoc(doc(ctxDb, 'incidentRegisters', `inc_forged_${ctxName}`), {
+        id: `inc_forged_${ctxName}`, title: 'Forged incident', framework: 'CERT_IN_CYBER', severity: 'HIGH',
+        category: 'Test', status: 'OPEN', detectedAt: '2026-12-23T06:00:00Z',
+        certInRequired: true, dpdpBreachRequired: false, containmentSummary: 'x', evidencePreserved: true,
+        createdBy: ctxName, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      }), `[27] ${ctxName} incidentRegisters create denied`);
+      await assertFails(setDoc(doc(ctxDb, 'dataRetentionRuns', `ret_forged_${ctxName}`), {
+        id: `ret_forged_${ctxName}`, runMode: 'DRY_RUN', scope: 'forged', evaluatedCount: 0,
+        eligibleForAnonymisation: 0, heldForLegalException: 0, summary: 'Forged',
+        executedBy: ctxName, createdAt: serverTimestamp(),
+      }), `[27] ${ctxName} dataRetentionRuns create denied`);
+    }
+
+    // Separate owner-access checks (independent from isAdmin)
+    await assertAllowed(getDoc(doc(userA, 'users', 'user_a')), '[27] owner userA get users/user_a');
+    await assertAllowed(getDoc(doc(userA, 'users', 'user_a', 'private', 'info')), '[27] owner userA get users/user_a/private/info');
+    await assertAllowed(getDoc(doc(pro1, 'professionals', 'pro_1', 'private', 'verification')), '[27] owner pro1 get own verification');
+    await assertAllowed(getDoc(doc(userA, 'serviceRequests', 'req_1', 'private', 'address')), '[27] owner userA get own private/address');
+    await assertFails(getDoc(doc(userA, 'auditLogs', 'log_admin_matrix_1')), '[27] owner userA denied auditLogs');
+    await assertFails(getDoc(doc(userA, 'incidentRegisters', 'inc_1')), '[27] owner userA denied incidentRegisters');
+    await assertFails(getDoc(doc(userA, 'dataRetentionRuns', 'ret_1')), '[27] owner userA denied dataRetentionRuns');
+
+    // Deny-all server-only collections stay denied for BOTH admin:true and developer:true
+    for (const [label, segments] of [
+      ['verificationChallenges/vch_test_1', ['verificationChallenges', 'vch_test_1']],
+      ['counters/complaints_2026', ['counters', 'complaints_2026']],
+      ['providerSlotLocks/lock_test_1', ['providerSlotLocks', 'lock_test_1']],
+      ['schedulingIdempotency/schidem_seed_1', ['schedulingIdempotency', 'schidem_seed_1']],
+    ] as Array<[string, string[]]>) {
+      await assertFails(getDoc(docRef(admin, segments)), `[27] admin:true denied server-only ${label}`);
+      await assertFails(getDoc(docRef(developerAdmin, segments)), `[27] developer:true denied server-only ${label}`);
+      await assertFails(getDoc(docRef(emailOnlyUser, segments)), `[27] emailOnlyUser denied server-only ${label}`);
+    }
+
+    // Default deny on unmatched collection path
+    await assertFails(getDoc(doc(admin, 'unmatchedCollection', 'doc_1')), '[27] admin:true denied unmatched collection (default deny)');
+    await assertFails(getDoc(doc(developerAdmin, 'unmatchedCollection', 'doc_1')), '[27] developer:true denied unmatched collection (default deny)');
+    console.log('PASS [27] Full-schema custom-claim-only admin matrix, negative claim/email denials & owner isolation verified');
 
     console.log('ALL FIRESTORE EMULATOR SECURITY, CONCURRENCY, AGREEMENT & IDEMPOTENCY TESTS PASSED.');
   } finally {
