@@ -24,6 +24,7 @@ import {
   validateStartupConfiguration,
 } from './server/security';
 import {
+  getAdminReauthMaxAgeSec,
   getAuthSecurityStatus,
   requireAdmin,
   requireRecentAuth,
@@ -380,6 +381,29 @@ app.get(
   }
 );
 
+// Minimal verified identity endpoint (zero email, display name, ID token, or allowlist leak).
+// Allows the developer sign-in portal to retrieve the server-verified Firebase UID cleanly.
+app.get(
+  '/api/auth/identity',
+  securityAdminLimiter,
+  verifyFirebaseIdToken,
+  verifyAppCheck,
+  (req: AuthedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const nowSec = Math.floor(Date.now() / 1000);
+    const authAgeSec = Math.max(0, nowSec - (req.auth?.authTime || 0));
+    const reauthMaxAgeSec = getAdminReauthMaxAgeSec();
+    return res.json({
+      uid: req.auth!.uid,
+      emailVerified: req.auth!.emailVerified,
+      mfaVerified: req.auth!.mfaVerified,
+      adminAuthorized: req.auth!.isAdmin,
+      authAgeSec,
+      authFresh: authAgeSec <= reauthMaxAgeSec,
+    });
+  }
+);
+
 // Developer-only admin session verification endpoint (zero secrets, zero email leaked)
 app.get(
   '/api/admin/session',
@@ -389,12 +413,15 @@ app.get(
   requireAdmin,
   (req: AuthedRequest, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    const reauthMaxAgeSec = getAdminReauthMaxAgeSec();
     const authAgeSec = Math.max(0, Math.floor(Date.now() / 1000) - (req.auth?.authTime || 0));
     return res.json({
       authorized: true,
       uid: req.auth!.uid,
       mfaVerified: req.auth!.mfaVerified,
       authAgeSec,
+      reauthMaxAgeSec,
+      authFresh: authAgeSec <= reauthMaxAgeSec,
       revocationCheckEnabled: process.env.FIREBASE_CHECK_REVOKED === 'true',
     });
   }
@@ -1464,12 +1491,13 @@ const RevokeVerificationCodeSchema = z
 async function resolveActorRole(
   req: AuthedRequest
 ): Promise<'USER' | 'SERVICE_PROFESSIONAL' | 'ADMIN'> {
+  // ADMIN authority derives EXCLUSIVELY from verified token allowlist + custom claim + MFA.
+  // Never elevate to ADMIN from a Firestore account document role field.
   if (req.auth?.isAdmin) return 'ADMIN';
   const uid = req.auth?.uid || '';
   if (!uid) return 'USER';
   const acc = await verifyAuthoritativeAccount(uid);
   if (acc.allowed && acc.account?.role === 'SERVICE_PROFESSIONAL') return 'SERVICE_PROFESSIONAL';
-  if (acc.allowed && acc.account?.role === 'ADMIN') return 'ADMIN';
   return 'USER';
 }
 

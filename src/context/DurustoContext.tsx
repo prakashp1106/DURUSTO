@@ -13,6 +13,7 @@ import {
 } from 'firebase/auth';
 import proAvatarPlumberImg from '../assets/images/pro_avatar_plumber_1798021946113.jpg';
 import { auth, googleProvider, testFirestoreConnection } from '../lib/firebase';
+import { authorizedFetch } from '../lib/apiClient';
 import { mapFirebaseAuthError } from '../lib/firebaseAuthErrors';
 import { canRevealExactAddress, canTransition } from '../lib/bookingStateMachine';
 import {
@@ -259,6 +260,17 @@ interface DurustoContextValue {
     mode: 'DRAFT' | 'SUBMIT'
   ) => Promise<{ ok: boolean; error?: string; status?: ProfessionalVerificationStatus }>;
   signInWithGoogle: (intendedRole: AccountRole) => Promise<void>;
+  verifyDeveloperIdentity: () => Promise<{
+    ok: boolean;
+    uid?: string;
+    emailVerified?: boolean;
+    mfaVerified?: boolean;
+    adminAuthorized: boolean;
+    authAgeSec?: number;
+    authFresh?: boolean;
+    error?: string;
+    code?: string;
+  }>;
   signInWithEmailPassword: (
     email: string,
     password: string,
@@ -1232,6 +1244,137 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const mapped = mapFirebaseAuthError(err);
       setDbError(mapped.message);
       throw new Error(mapped.message);
+    } finally {
+      signingInRef.current = false;
+      setDbLoading(false);
+    }
+  };
+
+  /**
+   * Dedicated developer-only identity verification workflow (used on `/auth/admin/login`).
+   * - Retrieves the authenticated Firebase UID from server-verified `GET /api/auth/identity`.
+   * - Never uses email or display name for authorization.
+   * - Never exposes ID tokens.
+   * - Never auto-promotes the first or arbitrary Google account.
+   * - Signs out immediately and creates zero Firestore docs if adminAuthorized is false.
+   */
+  const verifyDeveloperIdentity = async (): Promise<{
+    ok: boolean;
+    uid?: string;
+    emailVerified?: boolean;
+    mfaVerified?: boolean;
+    adminAuthorized: boolean;
+    authAgeSec?: number;
+    authFresh?: boolean;
+    error?: string;
+    code?: string;
+  }> => {
+    setDbError(null);
+    signingInRef.current = true;
+    setDbLoading(true);
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      const user = result.user;
+      // Force refresh so newly issued custom claims are included (never logged or returned).
+      await user.getIdToken(true);
+
+      const res = await authorizedFetch('/api/auth/identity', {
+        method: 'GET',
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        await fbSignOut(auth).catch(() => {});
+        const body = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+        return {
+          ok: false,
+          adminAuthorized: false,
+          code: body.code || 'IDENTITY_VERIFY_FAILED',
+          error: body.error || 'Could not verify developer identity with the server.',
+        };
+      }
+
+      const identity = (await res.json()) as {
+        uid: string;
+        emailVerified: boolean;
+        mfaVerified: boolean;
+        adminAuthorized: boolean;
+        authAgeSec: number;
+        authFresh: boolean;
+      };
+
+      if (!identity.adminAuthorized) {
+        // Deny-by-default: zero privileges granted, zero Firestore docs created, sign out cleanly.
+        await fbSignOut(auth).catch(() => {});
+        setIsAuthorizedAdmin(false);
+        setActiveRole(null);
+        setLiveUser(null);
+        setLiveOwnPro(null);
+        return {
+          ok: true,
+          uid: identity.uid,
+          emailVerified: identity.emailVerified,
+          mfaVerified: identity.mfaVerified,
+          adminAuthorized: false,
+          authAgeSec: identity.authAgeSec,
+          authFresh: identity.authFresh,
+        };
+      }
+
+      // Server verified UID allowlist + custom claim (+ MFA when required): hydrate admin portal.
+      const session = await ensureAndHydrateAccount(user, 'ADMIN', lang, {
+        forceTokenRefresh: false,
+      });
+      if (!session.isAuthorizedAdmin) {
+        await fbSignOut(auth).catch(() => {});
+        return {
+          ok: false,
+          uid: identity.uid,
+          emailVerified: identity.emailVerified,
+          mfaVerified: identity.mfaVerified,
+          adminAuthorized: false,
+          code: 'CLAIM_SYNC_PENDING',
+          error: 'Token claim synchronization is pending. Sign in again to refresh.',
+        };
+      }
+
+      setFirebaseUser(user);
+      setIsAuthorizedAdmin(true);
+      setLiveUser(session.userProfile);
+      setLiveOwnPro(null);
+      setActiveRole('ADMIN');
+      setIsSandboxMode(false);
+      setRoleMismatchNotice(null);
+
+      appendAuditLogFs({
+        id: uid('log'),
+        actorId: user.uid,
+        actorRole: 'ADMIN',
+        action: 'DEVELOPER_ADMIN_SIGN_IN',
+        targetType: 'ACCOUNT',
+        targetId: user.uid,
+        summary: 'Developer administrator authenticated via server-verified UID allowlist + custom claim.',
+        createdAt: nowIso(),
+      }).catch(() => {});
+
+      return {
+        ok: true,
+        uid: identity.uid,
+        emailVerified: identity.emailVerified,
+        mfaVerified: identity.mfaVerified,
+        adminAuthorized: true,
+        authAgeSec: identity.authAgeSec,
+        authFresh: identity.authFresh,
+      };
+    } catch (err) {
+      await fbSignOut(auth).catch(() => {});
+      const mapped = mapFirebaseAuthError(err);
+      setDbError(mapped.message);
+      return {
+        ok: false,
+        adminAuthorized: false,
+        code: mapped.code,
+        error: mapped.message,
+      };
     } finally {
       signingInRef.current = false;
       setDbLoading(false);
@@ -3955,6 +4098,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
         saveCustomerOnboarding,
         saveProfessionalApplication,
         signInWithGoogle,
+        verifyDeveloperIdentity,
         signInWithEmailPassword,
         signUpCustomerWithEmailPassword,
         signUpProWithEmailPassword,

@@ -30,6 +30,12 @@ import {
   isAdminMfaVerified,
   isAuthorizedAdminTokenClaims,
 } from '../src/lib/adminAuth';
+import {
+  buildNextAdminClaims,
+  runProvisionDeveloperAdmin,
+  validateProvisionTargetUid,
+  type ProvisionAdminAdapter,
+} from './provision-developer-admin';
 
 function makeMockRes() {
   const res = {
@@ -260,4 +266,153 @@ const NOW = Math.floor(Date.now() / 1000);
   assert.equal(nextCalled, true);
 }
 
-console.log('ALL 14 DEVELOPER-ONLY ADMIN SECURITY TEST CASES PASSED (unauth, customer, pro, demo blocks, Google, forged flags/storage/headers, stale auth, revocation contract, missing claim, protected routes, email privacy, authorized dev + MFA).');
+// Case 15: resolveActorRole must NEVER elevate to ADMIN via Firestore document role
+{
+  const serverSrc = fs.readFileSync('server.ts', 'utf8');
+  assert.equal(
+    serverSrc.includes("acc.account?.role === 'ADMIN'"),
+    false,
+    'resolveActorRole must never trust Firestore account role === ADMIN'
+  );
+  assert.ok(serverSrc.includes("'/api/auth/identity'"), 'GET /api/auth/identity must exist');
+  const idRouteIdx = serverSrc.indexOf("'/api/auth/identity'");
+  const idRouteSlice = serverSrc.slice(idRouteIdx, idRouteIdx + 700);
+  assert.ok(idRouteSlice.includes('verifyFirebaseIdToken'), '/api/auth/identity must verify ID token');
+  assert.ok(idRouteSlice.includes('verifyAppCheck'), '/api/auth/identity must run App Check middleware');
+  assert.ok(idRouteSlice.includes("'no-store'"), '/api/auth/identity must disable caching');
+  assert.equal(idRouteSlice.includes('email:'), false, '/api/auth/identity must not return email');
+  assert.equal(idRouteSlice.includes('uidAllowlisted'), false, '/api/auth/identity must not leak allowlist membership');
+  assert.equal(idRouteSlice.includes('idToken'), false, '/api/auth/identity must never return ID tokens');
+}
+
+// Case 16: GlobalNavDrawer & AuthPortal developer identity workflow safeguards
+{
+  const drawerSrc = fs.readFileSync('src/components/GlobalNavDrawer.tsx', 'utf8');
+  assert.ok(
+    drawerSrc.includes("activeRole === 'ADMIN' && !isSandboxMode && isAuthorizedAdmin"),
+    'GlobalNavDrawer must never show admin nav in sandbox mode'
+  );
+  const ctxSrc = fs.readFileSync('src/context/DurustoContext.tsx', 'utf8');
+  assert.ok(ctxSrc.includes('verifyDeveloperIdentity'), 'DurustoContext must expose verifyDeveloperIdentity');
+  assert.ok(ctxSrc.includes("authorizedFetch('/api/auth/identity'"), 'verifyDeveloperIdentity must verify UID via backend');
+  const authPortalSrc = fs.readFileSync('src/components/AuthPortal.tsx', 'utf8');
+  assert.ok(authPortalSrc.includes('developer-identity-card'), 'AuthPortal must display copyable verified UID on unauthorized admin attempt');
+  const authErrSrc = fs.readFileSync('src/lib/firebaseAuthErrors.ts', 'utf8');
+  assert.ok(authErrSrc.includes('window.location?.hostname'), 'unauthorized-domain error should name the active hostname');
+}
+
+// Case 17: evaluateDeveloperAdminAccess strictly rejects email-shaped & malformed UIDs
+{
+  for (const badUid of ['', 'short', 'owner@gmail.com', 'uid with space', '../escape']) {
+    const d = evaluateDeveloperAdminAccess({ admin: true, developer: true }, badUid, { allowlistRaw: ALLOWLIST });
+    assert.equal(d.allowed, false, `Malformed UID "${badUid}" must be denied`);
+  }
+}
+
+// Case 18: provision-developer-admin CLI safety, claim preservation, revocation & IAM error guard
+async function runProvisionTests() {
+  assert.equal(validateProvisionTargetUid('owner@gmail.com').ok, false);
+  assert.equal(validateProvisionTargetUid('abc').ok, false);
+  assert.equal(validateProvisionTargetUid(DEV_UID).ok, true);
+
+  assert.deepEqual(buildNextAdminClaims({ tier: 'beta', orgId: 'org_1' }), {
+    tier: 'beta',
+    orgId: 'org_1',
+    admin: true,
+    developer: true,
+  });
+
+  // Dry-run makes zero remote calls
+  let writeCount = 0;
+  let revokeCount = 0;
+  const mockAdapter: ProvisionAdminAdapter = {
+    async getUser(uid) {
+      return {
+        uid,
+        customClaims: { tier: 'founder' },
+        mfaEnrolledCount: 1,
+        disabled: false,
+      };
+    },
+    async setCustomUserClaims() {
+      writeCount += 1;
+    },
+    async revokeRefreshTokens() {
+      revokeCount += 1;
+    },
+  };
+
+  const dry = await runProvisionDeveloperAdmin({
+    uid: DEV_UID,
+    projectId: 'wise-leaf-ljp90',
+    apply: false,
+    adapter: mockAdapter,
+  });
+  assert.equal(dry.ok, true);
+  assert.equal(dry.mode, 'DRY_RUN');
+  assert.equal(writeCount, 0);
+  assert.equal(revokeCount, 0);
+
+  // Status mode is read-only and reports MFA factor count safely
+  const status = await runProvisionDeveloperAdmin({
+    uid: DEV_UID,
+    projectId: 'wise-leaf-ljp90',
+    statusOnly: true,
+    adapter: mockAdapter,
+  });
+  assert.equal(status.ok, true);
+  assert.equal(status.mfaEnrolledCount, 1);
+  assert.deepEqual(status.preservedClaimKeys, ['tier']);
+  assert.equal(writeCount, 0);
+
+  // Apply preserves unrelated claims and revokes refresh tokens by default
+  const applied = await runProvisionDeveloperAdmin({
+    uid: DEV_UID,
+    projectId: 'wise-leaf-ljp90',
+    apply: true,
+    adapter: mockAdapter,
+  });
+  assert.equal(applied.ok, true);
+  assert.equal(applied.mode, 'APPLY');
+  assert.equal(applied.refreshTokensRevoked, true);
+  assert.deepEqual(applied.preservedClaimKeys, ['tier']);
+  assert.equal(writeCount, 1);
+  assert.equal(revokeCount, 1);
+
+  // Disabled user is refused
+  const disabledRes = await runProvisionDeveloperAdmin({
+    uid: DEV_UID,
+    projectId: 'wise-leaf-ljp90',
+    apply: true,
+    adapter: {
+      ...mockAdapter,
+      async getUser(uid) {
+        return { uid, customClaims: {}, mfaEnrolledCount: 0, disabled: true };
+      },
+    },
+  });
+  assert.equal(disabledRes.ok, false);
+  assert.equal(disabledRes.code, 'USER_DISABLED');
+
+  // PERMISSION_DENIED returns clean structured failure without throwing
+  const deniedRes = await runProvisionDeveloperAdmin({
+    uid: DEV_UID,
+    projectId: 'wise-leaf-ljp90',
+    apply: true,
+    adapter: {
+      ...mockAdapter,
+      async getUser() {
+        throw new Error('7 PERMISSION_DENIED: Missing or insufficient permissions.');
+      },
+    },
+  });
+  assert.equal(deniedRes.ok, false);
+  assert.equal(deniedRes.code, 'PERMISSION_DENIED');
+
+  console.log('ALL 18 DEVELOPER-ONLY ADMIN SECURITY & PROVISIONING TEST CASES PASSED (incl. /api/auth/identity, resolveActorRole fix, sandbox guard, claim preservation, revocation & IAM error handling).');
+}
+
+runProvisionTests().catch((err) => {
+  console.error('Admin provisioning tests failed:', err);
+  process.exit(1);
+});

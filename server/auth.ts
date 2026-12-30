@@ -69,7 +69,13 @@ export function evaluateDeveloperAdminAccess(
   uid: string | null | undefined,
   options?: { allowlistRaw?: string; requireMfa?: boolean }
 ): DeveloperAdminDecision {
-  if (!uid || typeof uid !== 'string' || !claims || typeof claims !== 'object') {
+  if (
+    !uid ||
+    typeof uid !== 'string' ||
+    !/^[a-zA-Z0-9_-]{6,128}$/.test(uid) ||
+    !claims ||
+    typeof claims !== 'object'
+  ) {
     return {
       allowed: false,
       reason: 'UNAUTHENTICATED',
@@ -500,6 +506,13 @@ export function requireAdmin(req: AuthedRequest, res: Response, next: NextFuncti
 
 export const requireDeveloperAdmin = requireAdmin;
 
+export function getAdminReauthMaxAgeSec(): number {
+  const configured = Number(process.env.ADMIN_REAUTH_MAX_AGE_SEC);
+  return Number.isFinite(configured) && configured >= 60 && configured <= 86400
+    ? Math.floor(configured)
+    : 900;
+}
+
 /**
  * Requires a fresh authentication (`auth_time` within `maxAgeSec`) for sensitive admin actions.
  */
@@ -512,10 +525,7 @@ export function requireRecentAuth(customMaxAgeSec?: number) {
       });
       return;
     }
-    const configured = Number(process.env.ADMIN_REAUTH_MAX_AGE_SEC);
-    const maxAgeSec =
-      customMaxAgeSec ??
-      (Number.isFinite(configured) && configured >= 60 ? configured : 900);
+    const maxAgeSec = customMaxAgeSec ?? getAdminReauthMaxAgeSec();
     if (!isAdminAuthFresh(req.auth.claims, maxAgeSec)) {
       logSecurityEvent({
         level: 'WARN',
@@ -641,6 +651,7 @@ export function getAuthSecurityStatus() {
     revocationCheckMode: checkRevoked ? 'ENABLED_REQUIRES_IAM' : 'DISABLED_IAM_FREE_DEFAULT',
     developerUidAllowlistCount: getDeveloperAdminUidAllowlist().size,
     developerMfaRequired: process.env.REQUIRE_ADMIN_MFA === 'true',
+    adminReauthMaxAgeSec: getAdminReauthMaxAgeSec(),
     adminEmailFallbackEnabled: false,
     demoAdminAccessAllowed: false,
     devAuthBypassAllowed: false,

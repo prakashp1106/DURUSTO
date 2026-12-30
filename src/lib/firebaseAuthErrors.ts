@@ -87,12 +87,16 @@ export function mapFirebaseAuthError(err: unknown): MappedAuthError {
         code,
         message: 'Your browser blocked the sign-in popup. Please allow popups for this site and try again.',
       };
-    case 'auth/unauthorized-domain':
+    case 'auth/unauthorized-domain': {
+      const host =
+        typeof window !== 'undefined' && window.location?.hostname
+          ? ` "${window.location.hostname}"`
+          : '';
       return {
         code,
-        message:
-          'This domain is not yet allowlisted in Firebase Authentication. Add it under Firebase Console -> Authentication -> Settings -> Authorized domains.',
+        message: `This domain${host} is not yet allowlisted in Firebase Authentication. Add it under Firebase Console -> Authentication -> Settings -> Authorized domains.`,
       };
+    }
     case 'auth/account-exists-with-different-credential':
       return {
         code,

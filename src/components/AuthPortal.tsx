@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   CheckCircle2,
   ChevronDown,
+  Copy,
   Eye,
   EyeOff,
   Globe,
@@ -45,6 +46,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
     lang,
     openLanguagePicker,
     signInWithGoogle,
+    verifyDeveloperIdentity,
     signInWithEmailPassword,
     signUpCustomerWithEmailPassword,
     signUpProWithEmailPassword,
@@ -67,6 +69,12 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [resetMode, setResetMode] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [verifiedDevIdentity, setVerifiedDevIdentity] = useState<{
+    uid: string;
+    mfaVerified: boolean;
+    adminAuthorized: boolean;
+  } | null>(null);
+  const [uidCopied, setUidCopied] = useState(false);
 
   const clearFieldError = (key: string) => {
     setFieldErrors((prev) => {
@@ -128,8 +136,23 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
     setError('');
     setActionRequired('');
     setNotice('');
+    setVerifiedDevIdentity(null);
+    setUidCopied(false);
     setBusyAction('google');
     try {
+      if (role === 'ADMIN') {
+        const res = await verifyDeveloperIdentity();
+        if (!res.ok) {
+          setError(res.error || tr(lang, 'errGoogleSignIn'));
+        } else if (!res.adminAuthorized && res.uid) {
+          setVerifiedDevIdentity({
+            uid: res.uid,
+            mfaVerified: Boolean(res.mfaVerified),
+            adminAuthorized: false,
+          });
+        }
+        return;
+      }
       await signInWithGoogle(role);
     } catch (err) {
       setError(err instanceof Error ? err.message : tr(lang, 'errGoogleSignIn'));
@@ -482,6 +505,49 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
               <span>{tr(lang, 'authContinueGoogle')}</span>
             </button>
           </div>
+
+          {role === 'ADMIN' && verifiedDevIdentity && !verifiedDevIdentity.adminAuthorized && (
+            <div
+              role="status"
+              data-testid="developer-identity-card"
+              className="mt-4 rounded-xl border border-[var(--amber)]/50 bg-[var(--amber-soft)] p-4 text-xs text-[var(--amber-ink)] space-y-2.5"
+            >
+              <p className="font-semibold">
+                Developer admin access denied (deny-by-default)
+              </p>
+              <p className="leading-relaxed">
+                Your identity was verified by the server, but this account is not provisioned as an authorized developer administrator. No privileges were granted and you have been signed out.
+              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-current/20 bg-[var(--surface)] px-3 py-2 text-[var(--ink)]">
+                <div className="min-w-0">
+                  <span className="block text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                    Verified Firebase UID
+                  </span>
+                  <code className="font-mono-data text-xs break-all select-all">
+                    {verifiedDevIdentity.uid}
+                  </code>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(verifiedDevIdentity.uid);
+                      setUidCopied(true);
+                    } catch {
+                      setUidCopied(false);
+                    }
+                  }}
+                  className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface-subtle)] px-2.5 text-xs font-semibold text-[var(--ink)] hover:border-[var(--brand)] cursor-pointer"
+                >
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{uidCopied ? 'Copied' : 'Copy UID'}</span>
+                </button>
+              </div>
+              <p className="text-[11px] leading-relaxed">
+                MFA status: {verifiedDevIdentity.mfaVerified ? 'Verified on this sign-in' : 'Not enrolled / not verified on this sign-in'}. Provision this exact UID with server-issued claims and add it to DEVELOPER_ADMIN_UIDS on Render.
+              </p>
+            </div>
+          )}
 
           {roleMismatchNotice && (
             <div

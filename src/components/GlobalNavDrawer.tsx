@@ -180,7 +180,7 @@ export const GlobalNavDrawer: React.FC = () => {
 
   const isAuthenticated = Boolean(activeRole);
   const isLive = !isSandboxMode && Boolean(firebaseUser);
-  const canShowAdminNav = activeRole === 'ADMIN' && (isAuthorizedAdmin || isSandboxMode);
+  const canShowAdminNav = activeRole === 'ADMIN' && !isSandboxMode && isAuthorizedAdmin;
 
   const parsedRoute =
     typeof window !== 'undefined'
