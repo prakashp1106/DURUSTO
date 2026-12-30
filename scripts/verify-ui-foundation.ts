@@ -1192,7 +1192,7 @@ function testCi117SplashAndGlobalOverlayContracts(): void {
     'firestore.rules.test.ts must declare unverifiedUser context used in tests [24] and [25]'
   );
   const ciSrc = readSource('.github/workflows/firestore-rules-ci.yml');
-  assert.ok(ciSrc.includes('PASS [1]-[26]'), 'CI workflow step description must match tests [1]-[26]');
+  assert.ok(ciSrc.includes('PASS [1]-[29]'), 'CI workflow step description must match tests [1]-[29]');
   assert.equal(ciSrc.includes('PASS [1]-[23]'), false, 'CI workflow must not retain stale [1]-[23] description');
 
   // 2. Single-mount BrandIntroSplash lifecycle (prevents double appearance on authReady flip)

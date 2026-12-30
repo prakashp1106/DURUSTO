@@ -103,6 +103,15 @@ import {
   type SchedulingResult,
   updateProviderAvailability,
 } from './server/scheduling';
+import {
+  discloseBookingAddress,
+  discoverNearbyProfessionals,
+  discoverNearbyRequests,
+  getPrivateCustomerAddress,
+  saveBookingAddressSnapshot,
+  savePrivateCustomerAddress,
+  setBookingAddressShareConsent,
+} from './server/addressPrivacy';
 
 dotenv.config();
 
@@ -2063,6 +2072,140 @@ app.post(
       idempotencyKey: idem.key,
     });
     return sendSchedulingResult(res, result);
+  }
+);
+
+// ---- Mission 04: Private Customer Address, Consent-Gated Disclosure & Strict 5–7 km Discovery ----
+app.get(
+  '/api/address/private',
+  requireRateLimitStoreIfRequired,
+  verifyFirebaseIdToken,
+  verifyAppCheck,
+  apiLimiter,
+  requireActiveAccount(),
+  async (req: AuthedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = await getPrivateCustomerAddress({ actorUid: req.auth!.uid });
+    return res.status(result.statusCode).json(result);
+  }
+);
+
+app.put(
+  '/api/address/private',
+  requireRateLimitStoreIfRequired,
+  verifyFirebaseIdToken,
+  verifyAppCheck,
+  apiLimiter,
+  requireActiveAccount(),
+  async (req: AuthedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = await savePrivateCustomerAddress({
+      actorUid: req.auth!.uid,
+      payload: req.body,
+    });
+    return res.status(result.statusCode).json(result);
+  }
+);
+
+app.put(
+  '/api/address/requests/:requestId/snapshot',
+  requireRateLimitStoreIfRequired,
+  verifyFirebaseIdToken,
+  verifyAppCheck,
+  apiLimiter,
+  requireActiveAccount(),
+  async (req: AuthedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = await saveBookingAddressSnapshot({
+      actorUid: req.auth!.uid,
+      requestId: req.params.requestId,
+      payload: req.body,
+    });
+    return res.status(result.statusCode).json(result);
+  }
+);
+
+app.post(
+  '/api/address/requests/:requestId/consent',
+  requireRateLimitStoreIfRequired,
+  verifyFirebaseIdToken,
+  verifyAppCheck,
+  apiLimiter,
+  requireActiveAccount(),
+  async (req: AuthedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = await setBookingAddressShareConsent({
+      actorUid: req.auth!.uid,
+      isAdmin: req.auth!.isAdmin,
+      requestId: req.params.requestId,
+      payload: req.body,
+    });
+    return res.status(result.statusCode).json(result);
+  }
+);
+
+app.post(
+  '/api/address/requests/:requestId/disclose',
+  requireRateLimitStoreIfRequired,
+  verifyFirebaseIdToken,
+  verifyAppCheck,
+  apiLimiter,
+  requireActiveAccount(),
+  async (req: AuthedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const actorRole = await resolveActorRole(req);
+    if (actorRole !== 'SERVICE_PROFESSIONAL') {
+      return res.status(403).json({
+        ok: false,
+        code: 'SERVICE_PROFESSIONAL_REQUIRED',
+        message: 'Only the assigned service professional can request the authorized service address.',
+      });
+    }
+    const result = await discloseBookingAddress({
+      actorUid: req.auth!.uid,
+      requestId: req.params.requestId,
+    });
+    return res.status(result.statusCode).json(result);
+  }
+);
+
+app.post(
+  '/api/discovery/professionals',
+  requireRateLimitStoreIfRequired,
+  verifyFirebaseIdToken,
+  verifyAppCheck,
+  apiLimiter,
+  requireActiveAccount(),
+  async (req: AuthedRequest, res) => {
+    const result = await discoverNearbyProfessionals({
+      actorUid: req.auth!.uid,
+      payload: req.body,
+    });
+    return res.status(result.statusCode).json(result);
+  }
+);
+
+app.post(
+  '/api/discovery/requests',
+  requireRateLimitStoreIfRequired,
+  verifyFirebaseIdToken,
+  verifyAppCheck,
+  apiLimiter,
+  requireActiveAccount(),
+  async (req: AuthedRequest, res) => {
+    const actorRole = await resolveActorRole(req);
+    if (actorRole !== 'SERVICE_PROFESSIONAL') {
+      return res.status(403).json({
+        ok: false,
+        code: 'SERVICE_PROFESSIONAL_REQUIRED',
+        message: 'Only verified service professionals can browse nearby service requests.',
+      });
+    }
+    const result = await discoverNearbyRequests({
+      actorUid: req.auth!.uid,
+      payload: req.body,
+    });
+    return res.status(result.statusCode).json(result);
   }
 );
 

@@ -23,8 +23,10 @@ import {
   isSchedulingEligibleStatus,
 } from '../lib/scheduling';
 import { getCategoryName } from '../data/categories';
+import { tr } from '../data/i18n';
 import { formatDistanceKm, formatDurationMinutes, haversineAerialKm, isValidLatLng } from '../lib/geo';
 import { mapplsApi, type MapplsPlaceSuggestion, type MapplsRouteResult } from '../lib/mapplsClient';
+import { addressPrivacyApi, type DisclosedAddressData } from '../lib/addressPrivacyClient';
 import { authorizedFetch } from '../lib/apiClient';
 import { fetchProviderAvailabilityApi } from '../lib/firestoreService';
 import { LocationPicker, type LocationPickerValue } from './LocationPicker';
@@ -161,6 +163,17 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
     longitude: request.privateAddress?.longitude,
     fullAddress: request.privateAddress?.fullAddress || '',
   });
+  const [consentBusy, setConsentBusy] = useState(false);
+  const [consentNotice, setConsentNotice] = useState('');
+  const [disclosedAddress, setDisclosedAddress] = useState<DisclosedAddressData | null>(null);
+  const [disclosureLoading, setDisclosureLoading] = useState(false);
+  const [disclosureError, setDisclosureError] = useState('');
+
+  // Clear disclosed address whenever booking slot/agreement version or status changes
+  useEffect(() => {
+    setDisclosedAddress(null);
+    setDisclosureError('');
+  }, [request.id, request.status, request.scheduledSlot?.version, request.agreementVersion, request.addressShareConsent?.status]);
 
   // Post-CONFIRMED Route & POI Along Route state
   const [routeTrafficEta, setRouteTrafficEta] = useState(true);
@@ -252,7 +265,7 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
         else setProCompletionHint(hint);
       }
     } catch {
-      setCodeStatusNote('Network error while checking verification code status. Retry when online.');
+      setCodeStatusNote(tr(lang, 'addrCodeStatusRetry'));
     }
   };
 
@@ -378,24 +391,32 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
 
   const assignedPro = professionals.find((p) => p.uid === request.assignedProId) || null;
   const hasProCoords = Boolean(assignedPro && isValidLatLng(assignedPro.lat, assignedPro.lng));
-  const hasCustomerCoords = isValidLatLng(request.privateAddress?.latitude, request.privateAddress?.longitude);
+  const authorizedCustomerCoords = isAssignedPro
+    ? isValidLatLng(disclosedAddress?.latitude, disclosedAddress?.longitude)
+      ? { latitude: disclosedAddress!.latitude!, longitude: disclosedAddress!.longitude! }
+      : null
+    : isValidLatLng(request.privateAddress?.latitude, request.privateAddress?.longitude)
+      ? { latitude: request.privateAddress!.latitude!, longitude: request.privateAddress!.longitude! }
+      : null;
+  const hasCustomerCoords = Boolean(authorizedCustomerCoords);
+  const canShowAuthorizedRoute = isAssignedPro ? Boolean(disclosedAddress && hasCustomerCoords) : addressVisible && hasCustomerCoords;
   const aerialDistanceKm =
-    addressVisible && hasProCoords && hasCustomerCoords
+    canShowAuthorizedRoute && hasProCoords && authorizedCustomerCoords
       ? haversineAerialKm(
           { latitude: assignedPro!.lat!, longitude: assignedPro!.lng! },
-          { latitude: request.privateAddress!.latitude!, longitude: request.privateAddress!.longitude! }
+          authorizedCustomerCoords
         )
       : null;
 
   const handleLoadRoute = async (useTrafficEta: boolean) => {
-    if (!addressVisible || !hasProCoords || !hasCustomerCoords) return;
+    if (!canShowAuthorizedRoute || !hasProCoords || !authorizedCustomerCoords) return;
     setRouteLoading(true);
     setRouteNote('');
     setPoiNote('');
     setRoutePois([]);
     const res = await mapplsApi.getRoute(
       { latitude: assignedPro!.lat!, longitude: assignedPro!.lng! },
-      { latitude: request.privateAddress!.latitude!, longitude: request.privateAddress!.longitude! },
+      authorizedCustomerCoords,
       useTrafficEta
     );
     setRouteLoading(false);
@@ -440,7 +461,7 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
   };
 
   const routeMarkers: MapMarkerItem[] = [];
-  if (addressVisible && hasProCoords) {
+  if (canShowAuthorizedRoute && hasProCoords) {
     routeMarkers.push({
       id: 'assigned-pro',
       lat: assignedPro!.lat!,
@@ -451,15 +472,17 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
       eLoc: assignedPro!.eLoc,
     });
   }
-  if (addressVisible && hasCustomerCoords) {
+  if (canShowAuthorizedRoute && authorizedCustomerCoords) {
     routeMarkers.push({
       id: 'customer-exact',
-      lat: request.privateAddress!.latitude!,
-      lng: request.privateAddress!.longitude!,
+      lat: authorizedCustomerCoords.latitude,
+      lng: authorizedCustomerCoords.longitude,
       label: 'Confirmed service address',
-      sublabel: request.privateAddress?.locality || request.privateAddress?.city,
+      sublabel: isAssignedPro
+        ? disclosedAddress?.locality || disclosedAddress?.city
+        : request.privateAddress?.locality || request.privateAddress?.city,
       color: '#0D9488',
-      eLoc: request.privateAddress?.eLoc,
+      eLoc: isAssignedPro ? undefined : request.privateAddress?.eLoc,
       selected: true,
     });
   }
@@ -1362,9 +1385,42 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        const finalAddress = addrInput.trim() || addrPicker.fullAddress?.trim() || '';
+                      onClick={async () => {
+                        const finalAddress = addrInput.trim() || addrPicker.completeAddress?.trim() || addrPicker.fullAddress?.trim() || '';
                         if (!finalAddress) return setErrorMsg('Enter an address to save.');
+                        // Prefer immutable versioned booking address snapshot when 8 detailed fields are present
+                        if (
+                          addrPicker.locality?.trim() &&
+                          addrPicker.city?.trim() &&
+                          addrPicker.state?.trim() &&
+                          /^[1-9][0-9]{5}$/.test((addrPicker.postalCode || '').trim()) &&
+                          addrPicker.buildingNumber?.trim() &&
+                          addrPicker.streetRoad?.trim() &&
+                          (landmarkInput.trim() || addrPicker.landmark?.trim())
+                        ) {
+                          const snapRes = await addressPrivacyApi.saveBookingAddressSnapshot(request.id, {
+                            locality: addrPicker.locality.trim(),
+                            city: addrPicker.city.trim(),
+                            state: addrPicker.state.trim(),
+                            postalCode: (addrPicker.postalCode || '').trim(),
+                            buildingNumber: addrPicker.buildingNumber.trim(),
+                            streetRoad: addrPicker.streetRoad.trim(),
+                            landmark: (landmarkInput.trim() || addrPicker.landmark || '').trim(),
+                            completeAddress: finalAddress,
+                            latitude: addrPicker.latitude,
+                            longitude: addrPicker.longitude,
+                            eLoc: addrPicker.eLoc,
+                            placeId: addrPicker.placeId,
+                            localityVerified: addrPicker.localityVerified,
+                            locationSource: addrPicker.locationSource,
+                          });
+                          if (!snapRes.ok) {
+                            setErrorMsg(snapRes.message);
+                            return;
+                          }
+                          setFeedbackMsg(snapRes.message);
+                          return;
+                        }
                         savePrivateAddress(request.id, {
                           fullAddress: finalAddress,
                           landmark: landmarkInput.trim(),
@@ -1387,7 +1443,8 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
 
                   {showAddrMapPicker && (
                     <LocationPicker
-                      title="Confirmed service address pin (Mappls)"
+                      title="Confirmed service address pin"
+                      showDetailedAddressFields
                       value={{ ...addrPicker, fullAddress: addrInput || addrPicker.fullAddress }}
                       onChange={(next) => {
                         setAddrPicker(next);
@@ -1395,28 +1452,140 @@ export const BookingWorkspace: React.FC<BookingWorkspaceProps> = ({
                           setAddrInput(next.fullAddress);
                         }
                       }}
-                      privacyNote="Saved strictly inside the post-CONFIRMED private address document — never shared before mutual agreement."
+                      privacyNote={tr(lang, 'addrPrivacyNotice')}
                       mapHeightClass="h-[220px]"
                     />
                   )}
+
+                  {/* Separate explicit customer consent control bound to current slot + agreement version */}
+                  <div className="space-y-2.5 rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-bold text-[var(--ink)]">
+                          {tr(lang, 'addrConsentHeading')}
+                        </p>
+                        <p className="mt-0.5 text-xs text-[var(--muted)]">
+                          {request.addressShareConsent?.status === 'GRANTED' &&
+                          request.addressShareConsent.slotVersion === request.scheduledSlot?.version &&
+                          request.addressShareConsent.agreementVersion === request.agreementVersion
+                            ? `Active for ${request.assignedProName || 'your assigned professional'} (slot v${request.addressShareConsent.slotVersion}, agreement v${request.addressShareConsent.agreementVersion}).`
+                            : 'Not shared yet. Only your approximate locality is visible until you explicitly consent for this confirmed slot.'}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {request.addressShareConsent?.status === 'GRANTED' ? (
+                          <button
+                            type="button"
+                            disabled={consentBusy}
+                            onClick={async () => {
+                              setConsentBusy(true);
+                              setConsentNotice('');
+                              setErrorMsg('');
+                              const res = await addressPrivacyApi.setBookingAddressConsent(request.id, {
+                                action: 'REVOKE',
+                              });
+                              setConsentBusy(false);
+                              if (!res.ok) setErrorMsg(res.message);
+                              else setConsentNotice('Address sharing revoked immediately.');
+                            }}
+                            className="min-h-[38px] rounded-xl border border-[var(--danger)] px-3.5 text-xs font-semibold text-[var(--danger-ink)] hover:bg-[var(--danger-soft)] disabled:opacity-60 cursor-pointer"
+                          >
+                            {consentBusy ? tr(lang, 'addrConsentUpdating') : tr(lang, 'addrConsentRevokeBtn')}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={consentBusy}
+                            onClick={async () => {
+                              setConsentBusy(true);
+                              setConsentNotice('');
+                              setErrorMsg('');
+                              const res = await addressPrivacyApi.setBookingAddressConsent(request.id, {
+                                action: 'GRANT',
+                                expectedSlotVersion: request.scheduledSlot?.version,
+                                expectedAgreementVersion: request.agreementVersion,
+                              });
+                              setConsentBusy(false);
+                              if (!res.ok) setErrorMsg(res.message);
+                              else setConsentNotice('Address sharing authorized for this confirmed booking.');
+                            }}
+                            className="min-h-[38px] rounded-xl bg-[var(--brand)] px-3.5 text-xs font-semibold text-[var(--brand-ink)] hover:bg-[var(--brand-hover)] disabled:opacity-60 cursor-pointer"
+                          >
+                            {consentBusy ? tr(lang, 'addrConsentAuthorizing') : tr(lang, 'addrConsentShareBtn')}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {consentNotice && (
+                      <p className="text-xs font-medium text-[var(--success)]" role="status">
+                        {consentNotice}
+                      </p>
+                    )}
+                  </div>
                 </div>
               ) : (
-                <div className="space-y-1 text-sm text-[var(--ink)]">
-                  <p>
-                    {request.privateAddress?.fullAddress || 'Booking confirmed. Waiting for customer to enter exact address.'}
-                    {request.privateAddress?.landmark ? ` · Landmark: ${request.privateAddress.landmark}` : ''}
-                  </p>
-                  {request.privateAddress?.eLoc && (
-                    <p className="font-mono-data text-xs text-[var(--muted)]">
-                      eLoc: {request.privateAddress.eLoc}
-                      {request.privateAddress.postalCode ? ` · PIN ${request.privateAddress.postalCode}` : ''}
-                    </p>
+                <div className="space-y-3 text-sm text-[var(--ink)]">
+                  {disclosedAddress ? (
+                    <div className="space-y-1.5 rounded-xl border border-[var(--success)]/40 bg-[var(--surface-subtle)] p-4">
+                      <p className="font-semibold text-[var(--ink)]">
+                        {disclosedAddress.completeAddress}
+                      </p>
+                      <p className="text-xs text-[var(--muted)]">
+                        {[
+                          disclosedAddress.buildingNumber,
+                          disclosedAddress.streetRoad,
+                          disclosedAddress.landmark ? `Near ${disclosedAddress.landmark}` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
+                      <p className="text-xs text-[var(--muted)]">
+                        {[disclosedAddress.locality, disclosedAddress.city, disclosedAddress.state, disclosedAddress.postalCode]
+                          .filter(Boolean)
+                          .join(', ')}
+                      </p>
+                      <p className="text-[11px] text-[var(--muted)]">
+                        Authorized for this booking only (slot v{disclosedAddress.slotVersion}, agreement v{disclosedAddress.agreementVersion}).
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2 rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] p-4">
+                      <p className="text-xs text-[var(--muted)]">
+                        {request.approxLocality || request.approxCity
+                          ? `Approximate area: ${[request.approxLocality, request.approxCity, request.approxState].filter(Boolean).join(', ')}. `
+                          : ''}
+                        Complete address is released only after mutual confirmation and explicit customer consent.
+                      </p>
+                      {disclosureError && (
+                        <p className="text-xs font-medium text-[var(--amber-ink)]" role="alert">
+                          {disclosureError}
+                        </p>
+                      )}
+                      <button
+                        type="button"
+                        disabled={disclosureLoading}
+                        onClick={async () => {
+                          setDisclosureLoading(true);
+                          setDisclosureError('');
+                          const res = await addressPrivacyApi.discloseBookingAddress(request.id);
+                          setDisclosureLoading(false);
+                          if (res.ok && res.data) {
+                            setDisclosedAddress(res.data);
+                          } else {
+                            setDisclosureError(res.message);
+                          }
+                        }}
+                        className="min-h-[38px] rounded-xl bg-[var(--brand)] px-4 text-xs font-semibold text-[var(--brand-ink)] hover:bg-[var(--brand-hover)] disabled:opacity-60 cursor-pointer"
+                      >
+                        {disclosureLoading ? tr(lang, 'addrDiscloseChecking') : tr(lang, 'addrDiscloseCheckBtn')}
+                      </button>
+                    </div>
                   )}
                 </div>
               )}
 
-              {/* Post-CONFIRMED Route & POI Along Route */}
-              {hasProCoords && hasCustomerCoords && (
+              {/* Post-CONFIRMED Route & POI Along Route (authorized disclosure coords only for pros) */}
+              {canShowAuthorizedRoute && hasProCoords && authorizedCustomerCoords && (
                 <div className="space-y-3 border-t border-[var(--line)] pt-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>

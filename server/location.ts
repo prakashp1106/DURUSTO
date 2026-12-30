@@ -1,4 +1,11 @@
 import express, { type Router } from 'express';
+import { validateLocationConsistency } from '../src/lib/geo';
+import {
+  getMapplsPublicStatus,
+  serverReverseGeocodeMappls,
+  serverSearchMapplsPlaces,
+} from './mappls';
+import { logSecurityEvent } from './security';
 
 export interface IndiaPostOfficeResult {
   name: string;
@@ -24,9 +31,12 @@ export interface IndiaLocalitySearchResult {
   postalCode: string;
   latitude: number;
   longitude: number;
+  eLoc?: string;
   placeType?: string;
   country: 'India';
-  source: 'PHOTON_OSM' | 'NOMINATIM_OSM';
+  source: 'MAPPLS' | 'PHOTON_OSM' | 'NOMINATIM_OSM';
+  attributionRequired?: boolean;
+  attributionText?: string;
 }
 
 export interface IndiaReverseGeocodeResult {
@@ -38,8 +48,11 @@ export interface IndiaReverseGeocodeResult {
   postalCode: string;
   latitude: number;
   longitude: number;
+  eLoc?: string;
   country: 'India';
-  source: 'PHOTON_OSM' | 'NOMINATIM_OSM';
+  source: 'MAPPLS' | 'PHOTON_OSM' | 'NOMINATIM_OSM';
+  attributionRequired?: boolean;
+  attributionText?: string;
 }
 
 interface CacheEntry<T> {
@@ -47,11 +60,70 @@ interface CacheEntry<T> {
   value: T;
 }
 
+interface ProviderAttemptDiagnostic {
+  provider: 'MAPPLS' | 'PHOTON_OSM' | 'NOMINATIM_OSM' | 'INDIA_POST_PIN_API';
+  outcome: 'OK' | 'EMPTY' | 'SKIPPED' | 'ERROR';
+  reasonCode?: string;
+  httpStatus?: number;
+  elapsedMs: number;
+}
+
 const PIN_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const GEO_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 1000;
 const NOMINATIM_MIN_INTERVAL_MS = 1050;
-const NOMINATIM_USER_AGENT = 'DURUSTO-App/1.0 (contact: durusto00@gmail.com)';
+const OSM_ATTRIBUTION = '© OpenStreetMap contributors';
+
+function getConfiguredContactEmail(): string | null {
+  const contact = (process.env.LOCATION_CONTACT_EMAIL || '').trim();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact) ? contact : null;
+}
+
+function getNominatimUserAgent(): string | null {
+  const contact = getConfiguredContactEmail();
+  if (!contact) return null;
+  return `DURUSTO-App/1.0 (contact: ${contact})`;
+}
+
+function getPhotonUserAgent(): string {
+  const contact = getConfiguredContactEmail();
+  return contact ? `DURUSTO-App/1.0 (contact: ${contact})` : 'DURUSTO-App/1.0';
+}
+
+function classifyFetchError(err: unknown): string {
+  if (err && typeof err === 'object') {
+    const name = 'name' in err ? String((err as { name?: unknown }).name) : '';
+    if (name === 'AbortError' || name === 'TimeoutError') return 'UPSTREAM_TIMEOUT';
+    const cause = 'cause' in err ? (err as { cause?: { code?: unknown } }).cause : undefined;
+    if (cause && typeof cause.code === 'string') return `NET_${cause.code}`;
+    if (err instanceof SyntaxError) return 'INVALID_JSON';
+  }
+  return 'UPSTREAM_NETWORK_ERROR';
+}
+
+function logRedactedLocationDiagnostic(
+  operation: 'SEARCH' | 'REVERSE' | 'PIN',
+  attempts: ProviderAttemptDiagnostic[],
+  statusCode: number
+): void {
+  const hasErrors = attempts.some((a) => a.outcome === 'ERROR');
+  if (!hasErrors) return;
+  // NEVER log raw query strings, addresses, coordinates, or provider credentials.
+  logSecurityEvent({
+    level: statusCode >= 500 ? 'WARN' : 'INFO',
+    code: `LOCATION_${operation}_DIAGNOSTIC`,
+    statusCode,
+    meta: {
+      attempts: attempts.map((a) => ({
+        p: a.provider,
+        o: a.outcome,
+        ...(a.reasonCode ? { r: a.reasonCode } : {}),
+        ...(a.httpStatus ? { s: a.httpStatus } : {}),
+        ms: a.elapsedMs,
+      })),
+    },
+  });
+}
 
 // Bounding box covering India (approx. lonMin,latMin,lonMax,latMax)
 const INDIA_BBOX = '68.1,6.5,97.4,35.6';
@@ -61,6 +133,7 @@ const searchCache = new Map<string, CacheEntry<IndiaLocalitySearchResult[]>>();
 const reverseCache = new Map<string, CacheEntry<IndiaReverseGeocodeResult>>();
 
 let lastNominatimCallAt = 0;
+let nominatimQueue: Promise<void> = Promise.resolve();
 
 export function isValidIndianPinCode(pin: string): boolean {
   return /^[1-9][0-9]{5}$/.test(pin.trim());
@@ -267,13 +340,27 @@ async function fetchJsonWithTimeout(
   }
 }
 
+/**
+ * Concurrency-safe serialized throttle enforcing Nominatim's strict 1 req/sec policy.
+ * Prevents parallel bursts from passing the timestamp check simultaneously.
+ */
 async function throttleNominatim(): Promise<void> {
-  const now = Date.now();
-  const wait = NOMINATIM_MIN_INTERVAL_MS - (now - lastNominatimCallAt);
-  if (wait > 0 && wait <= 1500) {
-    await new Promise((resolve) => setTimeout(resolve, wait));
+  let release!: () => void;
+  const previous = nominatimQueue;
+  nominatimQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await previous;
+  try {
+    const now = Date.now();
+    const wait = NOMINATIM_MIN_INTERVAL_MS - (now - lastNominatimCallAt);
+    if (wait > 0) {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(wait, 2000)));
+    }
+    lastNominatimCallAt = Date.now();
+  } finally {
+    release();
   }
-  lastNominatimCallAt = Date.now();
 }
 
 function dedupeResults(results: IndiaLocalitySearchResult[]): IndiaLocalitySearchResult[] {
@@ -302,7 +389,38 @@ export function createLocationRouter(opts?: { limiter?: express.RequestHandler }
     router.use(opts.limiter);
   }
 
-  // 1. Free real-time India locality & address search (works for registering guests & signed-in users)
+  // Non-sensitive location provider health summary (never exposes keys or endpoints)
+  router.get('/status', (_req, res) => {
+    const mappls = getMapplsPublicStatus();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      primaryProvider: mappls.configured ? 'MAPPLS' : 'OSM_FALLBACK',
+      mapplsConfigured: mappls.configured,
+      fallbackProviders: ['PHOTON_OSM', 'NOMINATIM_OSM'],
+      pinLookupProvider: 'INDIA_POST_PIN_API',
+      manualEntrySupported: true,
+      mapPinFallbackSupported: true,
+    });
+  });
+
+  // Deterministic PIN/state/coordinate consistency check (does not fabricate coords)
+  router.post('/validate-consistency', (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const lat = body.latitude === undefined || body.latitude === null ? undefined : Number(body.latitude);
+    const lng = body.longitude === undefined || body.longitude === null ? undefined : Number(body.longitude);
+    const result = validateLocationConsistency({
+      locality: typeof body.locality === 'string' ? body.locality.slice(0, 160) : undefined,
+      city: typeof body.city === 'string' ? body.city.slice(0, 120) : undefined,
+      state: typeof body.state === 'string' ? body.state.slice(0, 120) : undefined,
+      postalCode: typeof body.postalCode === 'string' ? body.postalCode.slice(0, 12) : undefined,
+      latitude: lat,
+      longitude: lng,
+      localityVerified: body.localityVerified === true,
+    });
+    res.json(result);
+  });
+
+  // 1. Real-time India locality search: Mappls primary (when configured) -> Photon OSM -> Nominatim OSM
   router.get('/search', async (req, res) => {
     const rawQ = String(req.query.q || '').trim().replace(/\s+/g, ' ');
     if (rawQ.length < 2 || rawQ.length > 120) {
@@ -321,72 +439,136 @@ export function createLocationRouter(opts?: { limiter?: express.RequestHandler }
         cached: true,
         query: rawQ,
         results: cached,
+        attributionText: cached[0]?.attributionText,
       });
     }
 
+    const attempts: ProviderAttemptDiagnostic[] = [];
     let results: IndiaLocalitySearchResult[] = [];
+    let mapplsFailed = false;
     let photonFailed = false;
     let nominatimFailed = false;
 
-    // Primary: Photon (OpenStreetMap typeahead geocoder, India-bounded)
-    try {
-      const photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(rawQ)}&limit=10&lang=en&lat=20.5937&lon=78.9629&bbox=${INDIA_BBOX}`;
-      const upstream = await fetchJsonWithTimeout(photonUrl, 5500, {
-        Accept: 'application/json',
-        'User-Agent': NOMINATIM_USER_AGENT,
+    // Provider 1 (Primary when configured & entitled): Mappls server-side search
+    const tMappls = Date.now();
+    const mapplsRes = await serverSearchMapplsPlaces(rawQ);
+    if (!mapplsRes.configured) {
+      attempts.push({ provider: 'MAPPLS', outcome: 'SKIPPED', reasonCode: 'MAPPLS_NOT_CONFIGURED', elapsedMs: Date.now() - tMappls });
+    } else if (mapplsRes.ok && Array.isArray(mapplsRes.data) && mapplsRes.data.length > 0) {
+      results = dedupeResults(
+        mapplsRes.data.map((m) => ({
+          ...m,
+          country: 'India' as const,
+          source: 'MAPPLS' as const,
+          attributionRequired: true,
+          attributionText: 'Powered by Mappls',
+        }))
+      );
+      attempts.push({ provider: 'MAPPLS', outcome: 'OK', elapsedMs: Date.now() - tMappls });
+    } else if (mapplsRes.ok) {
+      attempts.push({ provider: 'MAPPLS', outcome: 'EMPTY', elapsedMs: Date.now() - tMappls });
+    } else {
+      mapplsFailed = true;
+      attempts.push({
+        provider: 'MAPPLS',
+        outcome: 'ERROR',
+        reasonCode: mapplsRes.reasonCode,
+        httpStatus: mapplsRes.httpStatus,
+        elapsedMs: Date.now() - tMappls,
       });
-      if (upstream.status === 429) {
-        photonFailed = true;
-      } else if (upstream.ok) {
-        const data = (await upstream.json()) as { features?: PhotonFeature[] };
-        if (Array.isArray(data.features)) {
-          results = dedupeResults(
-            data.features
-              .map(mapPhotonFeature)
-              .filter((item): item is IndiaLocalitySearchResult => item !== null)
-          );
-        }
-      } else {
-        photonFailed = true;
-      }
-    } catch {
-      photonFailed = true;
     }
 
-    // Fallback: Nominatim (OpenStreetMap geocoder, India-restricted, throttled 1 req/s)
+    // Provider 2 (Compliant fallback): Photon (OpenStreetMap typeahead geocoder, India-bounded)
     if (results.length === 0) {
+      const tPhoton = Date.now();
       try {
-        await throttleNominatim();
-        const nomUrl = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(rawQ)}&countrycodes=in&format=jsonv2&addressdetails=1&limit=6`;
-        const upstream = await fetchJsonWithTimeout(nomUrl, 6000, {
+        const photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(rawQ)}&limit=10&lang=en&lat=20.5937&lon=78.9629&bbox=${INDIA_BBOX}`;
+        const upstream = await fetchJsonWithTimeout(photonUrl, 5500, {
           Accept: 'application/json',
-          'Accept-Language': 'en-IN,en',
-          'User-Agent': NOMINATIM_USER_AGENT,
+          'User-Agent': getPhotonUserAgent(),
         });
-        if (upstream.ok) {
-          const data = (await upstream.json()) as NominatimItem[];
-          if (Array.isArray(data)) {
+        if (upstream.status === 429) {
+          photonFailed = true;
+          attempts.push({ provider: 'PHOTON_OSM', outcome: 'ERROR', reasonCode: 'RATE_LIMITED', httpStatus: 429, elapsedMs: Date.now() - tPhoton });
+        } else if (upstream.ok) {
+          const data = (await upstream.json()) as { features?: PhotonFeature[] };
+          if (Array.isArray(data.features)) {
             results = dedupeResults(
-              data
-                .map(mapNominatimItem)
+              data.features
+                .map(mapPhotonFeature)
                 .filter((item): item is IndiaLocalitySearchResult => item !== null)
+                .map((item) => ({ ...item, attributionRequired: true, attributionText: OSM_ATTRIBUTION }))
             );
           }
+          attempts.push({ provider: 'PHOTON_OSM', outcome: results.length > 0 ? 'OK' : 'EMPTY', elapsedMs: Date.now() - tPhoton });
         } else {
-          nominatimFailed = true;
+          photonFailed = true;
+          attempts.push({ provider: 'PHOTON_OSM', outcome: 'ERROR', reasonCode: `HTTP_${upstream.status}`, httpStatus: upstream.status, elapsedMs: Date.now() - tPhoton });
         }
-      } catch {
-        nominatimFailed = true;
+      } catch (err) {
+        photonFailed = true;
+        attempts.push({ provider: 'PHOTON_OSM', outcome: 'ERROR', reasonCode: classifyFetchError(err), elapsedMs: Date.now() - tPhoton });
+      }
+    }
+
+    // Provider 3 (Policy-compliant secondary fallback): Nominatim requires a real contact email & 1 req/s max
+    if (results.length === 0) {
+      const tNom = Date.now();
+      const nomUserAgent = getNominatimUserAgent();
+      if (!nomUserAgent) {
+        attempts.push({
+          provider: 'NOMINATIM_OSM',
+          outcome: 'SKIPPED',
+          reasonCode: 'CONTACT_EMAIL_MISSING',
+          elapsedMs: Date.now() - tNom,
+        });
+      } else {
+        try {
+          await throttleNominatim();
+          const nomUrl = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(rawQ)}&countrycodes=in&format=jsonv2&addressdetails=1&limit=6`;
+          const upstream = await fetchJsonWithTimeout(nomUrl, 6000, {
+            Accept: 'application/json',
+            'Accept-Language': 'en-IN,en',
+            'User-Agent': nomUserAgent,
+          });
+          if (upstream.ok) {
+            const data = (await upstream.json()) as NominatimItem[];
+            if (Array.isArray(data)) {
+              results = dedupeResults(
+                data
+                  .map(mapNominatimItem)
+                  .filter((item): item is IndiaLocalitySearchResult => item !== null)
+                  .map((item) => ({ ...item, attributionRequired: true, attributionText: OSM_ATTRIBUTION }))
+              );
+            }
+            attempts.push({ provider: 'NOMINATIM_OSM', outcome: results.length > 0 ? 'OK' : 'EMPTY', elapsedMs: Date.now() - tNom });
+          } else {
+            nominatimFailed = true;
+            attempts.push({ provider: 'NOMINATIM_OSM', outcome: 'ERROR', reasonCode: `HTTP_${upstream.status}`, httpStatus: upstream.status, elapsedMs: Date.now() - tNom });
+          }
+        } catch (err) {
+          nominatimFailed = true;
+          attempts.push({ provider: 'NOMINATIM_OSM', outcome: 'ERROR', reasonCode: classifyFetchError(err), elapsedMs: Date.now() - tNom });
+        }
       }
     }
 
     if (results.length === 0 && photonFailed && nominatimFailed) {
+      logRedactedLocationDiagnostic('SEARCH', attempts, 503);
       return res.status(503).json({
         code: 'GEOCODING_UNAVAILABLE',
-        error: 'Locality search service is temporarily unavailable. Try a 6-digit PIN code or click on the map.',
+        error: 'Locality search service is temporarily unavailable. Try a 6-digit PIN code, click on the map, or enter your address manually.',
         results: [],
+        degraded: true,
+        providersChecked: {
+          mappls: mapplsRes.configured ? (mapplsFailed ? 'ERROR' : 'EMPTY') : 'NOT_CONFIGURED',
+          photon: 'ERROR',
+          nominatim: 'ERROR',
+        },
       });
     }
+
+    logRedactedLocationDiagnostic('SEARCH', attempts, 200);
 
     // Cache positive results (and brief miss cache to protect upstream rate limits)
     setBoundedCache(
@@ -401,10 +583,12 @@ export function createLocationRouter(opts?: { limiter?: express.RequestHandler }
       cached: false,
       query: rawQ,
       results,
+      attributionText: results[0]?.attributionText,
+      fallbackUsed: results.length > 0 && results[0]?.source !== 'MAPPLS',
     });
   });
 
-  // 2. Real India reverse geocoding (for map click/drag & explicit GPS)
+  // 2. Real India reverse geocoding: Mappls primary -> Photon OSM -> Nominatim OSM
   router.get('/reverse', async (req, res) => {
     const lat = Number(req.query.lat);
     const lng = Number(req.query.lng);
@@ -421,79 +605,138 @@ export function createLocationRouter(opts?: { limiter?: express.RequestHandler }
       return res.json({ source: cached.source, cached: true, result: cached });
     }
 
+    const attempts: ProviderAttemptDiagnostic[] = [];
     let mapped: IndiaReverseGeocodeResult | null = null;
 
-    // Primary: Photon reverse
-    try {
-      const photonUrl = `https://photon.komoot.io/reverse?lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lng))}&lang=en`;
-      const upstream = await fetchJsonWithTimeout(photonUrl, 5000, {
-        Accept: 'application/json',
-        'User-Agent': NOMINATIM_USER_AGENT,
+    // Provider 1 (Primary when configured): Mappls reverse geocode
+    const tMappls = Date.now();
+    const mapplsRev = await serverReverseGeocodeMappls(lat, lng);
+    if (!mapplsRev.configured) {
+      attempts.push({ provider: 'MAPPLS', outcome: 'SKIPPED', reasonCode: 'MAPPLS_NOT_CONFIGURED', elapsedMs: Date.now() - tMappls });
+    } else if (mapplsRev.ok && mapplsRev.data) {
+      mapped = {
+        formattedAddress: mapplsRev.data.formattedAddress,
+        locality: mapplsRev.data.locality,
+        city: mapplsRev.data.city,
+        district: mapplsRev.data.district,
+        state: mapplsRev.data.state,
+        postalCode: mapplsRev.data.postalCode,
+        latitude: lat,
+        longitude: lng,
+        eLoc: mapplsRev.data.eLoc,
+        country: 'India',
+        source: 'MAPPLS',
+        attributionRequired: true,
+        attributionText: 'Powered by Mappls',
+      };
+      attempts.push({ provider: 'MAPPLS', outcome: 'OK', elapsedMs: Date.now() - tMappls });
+    } else {
+      attempts.push({
+        provider: 'MAPPLS',
+        outcome: mapplsRev.ok ? 'EMPTY' : 'ERROR',
+        reasonCode: mapplsRev.reasonCode,
+        httpStatus: mapplsRev.httpStatus,
+        elapsedMs: Date.now() - tMappls,
       });
-      if (upstream.ok) {
-        const data = (await upstream.json()) as { features?: PhotonFeature[] };
-        const first = Array.isArray(data.features) ? mapPhotonFeature(data.features[0] || {}) : null;
-        if (first) {
-          mapped = {
-            formattedAddress: first.formattedAddress,
-            locality: first.locality,
-            city: first.city,
-            district: first.district,
-            state: first.state,
-            postalCode: first.postalCode,
-            latitude: lat,
-            longitude: lng,
-            country: 'India',
-            source: 'PHOTON_OSM',
-          };
-        }
-      }
-    } catch {
-      // Fall through to Nominatim reverse
     }
 
-    // Fallback: Nominatim reverse
+    // Provider 2 (Fallback): Photon reverse
     if (!mapped) {
+      const tPhoton = Date.now();
       try {
-        await throttleNominatim();
-        const nomUrl = `https://nominatim.openstreetmap.org/reverse?lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lng))}&format=jsonv2&addressdetails=1`;
-        const upstream = await fetchJsonWithTimeout(nomUrl, 5500, {
+        const photonUrl = `https://photon.komoot.io/reverse?lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lng))}&lang=en`;
+        const upstream = await fetchJsonWithTimeout(photonUrl, 5000, {
           Accept: 'application/json',
-          'Accept-Language': 'en-IN,en',
-          'User-Agent': NOMINATIM_USER_AGENT,
+          'User-Agent': getPhotonUserAgent(),
         });
         if (upstream.ok) {
-          const item = (await upstream.json()) as NominatimItem;
-          const parsed = mapNominatimItem(item);
-          if (parsed) {
+          const data = (await upstream.json()) as { features?: PhotonFeature[] };
+          const first = Array.isArray(data.features) ? mapPhotonFeature(data.features[0] || {}) : null;
+          if (first) {
             mapped = {
-              formattedAddress: parsed.formattedAddress,
-              locality: parsed.locality,
-              city: parsed.city,
-              district: parsed.district,
-              state: parsed.state,
-              postalCode: parsed.postalCode,
+              formattedAddress: first.formattedAddress,
+              locality: first.locality,
+              city: first.city,
+              district: first.district,
+              state: first.state,
+              postalCode: first.postalCode,
               latitude: lat,
               longitude: lng,
               country: 'India',
-              source: 'NOMINATIM_OSM',
+              source: 'PHOTON_OSM',
+              attributionRequired: true,
+              attributionText: OSM_ATTRIBUTION,
             };
           }
+          attempts.push({ provider: 'PHOTON_OSM', outcome: mapped ? 'OK' : 'EMPTY', elapsedMs: Date.now() - tPhoton });
+        } else {
+          attempts.push({ provider: 'PHOTON_OSM', outcome: 'ERROR', reasonCode: `HTTP_${upstream.status}`, httpStatus: upstream.status, elapsedMs: Date.now() - tPhoton });
         }
-      } catch {
-        // Handled honestly below
+      } catch (err) {
+        attempts.push({ provider: 'PHOTON_OSM', outcome: 'ERROR', reasonCode: classifyFetchError(err), elapsedMs: Date.now() - tPhoton });
+      }
+    }
+
+    // Provider 3 (Policy-compliant fallback): Nominatim reverse (requires real contact email & 1 req/s)
+    if (!mapped) {
+      const tNom = Date.now();
+      const nomUserAgent = getNominatimUserAgent();
+      if (!nomUserAgent) {
+        attempts.push({
+          provider: 'NOMINATIM_OSM',
+          outcome: 'SKIPPED',
+          reasonCode: 'CONTACT_EMAIL_MISSING',
+          elapsedMs: Date.now() - tNom,
+        });
+      } else {
+        try {
+          await throttleNominatim();
+          const nomUrl = `https://nominatim.openstreetmap.org/reverse?lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lng))}&format=jsonv2&addressdetails=1`;
+          const upstream = await fetchJsonWithTimeout(nomUrl, 5500, {
+            Accept: 'application/json',
+            'Accept-Language': 'en-IN,en',
+            'User-Agent': nomUserAgent,
+          });
+          if (upstream.ok) {
+            const item = (await upstream.json()) as NominatimItem;
+            const parsed = mapNominatimItem(item);
+            if (parsed) {
+              mapped = {
+                formattedAddress: parsed.formattedAddress,
+                locality: parsed.locality,
+                city: parsed.city,
+                district: parsed.district,
+                state: parsed.state,
+                postalCode: parsed.postalCode,
+                latitude: lat,
+                longitude: lng,
+                country: 'India',
+                source: 'NOMINATIM_OSM',
+                attributionRequired: true,
+                attributionText: OSM_ATTRIBUTION,
+              };
+            }
+            attempts.push({ provider: 'NOMINATIM_OSM', outcome: mapped ? 'OK' : 'EMPTY', elapsedMs: Date.now() - tNom });
+          } else {
+            attempts.push({ provider: 'NOMINATIM_OSM', outcome: 'ERROR', reasonCode: `HTTP_${upstream.status}`, httpStatus: upstream.status, elapsedMs: Date.now() - tNom });
+          }
+        } catch (err) {
+          attempts.push({ provider: 'NOMINATIM_OSM', outcome: 'ERROR', reasonCode: classifyFetchError(err), elapsedMs: Date.now() - tNom });
+        }
       }
     }
 
     if (!mapped) {
+      logRedactedLocationDiagnostic('REVERSE', attempts, 503);
       return res.status(503).json({
         code: 'REVERSE_GEOCODE_UNAVAILABLE',
-        error: 'Could not look up the street address for this pin right now.',
+        error: 'Could not look up the street address for this pin right now. You can enter your locality and address manually.',
       });
     }
 
+    logRedactedLocationDiagnostic('REVERSE', attempts, 200);
     setBoundedCache(reverseCache, cacheKey, mapped, GEO_CACHE_TTL_MS);
-    return res.json({ source: mapped.source, cached: false, result: mapped });
+    return res.json({ source: mapped.source, cached: false, result: mapped, attributionText: mapped.attributionText });
   });
 
   // 3. Official India Post 6-digit PIN code lookup

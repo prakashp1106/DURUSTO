@@ -90,3 +90,11 @@ services:
         value: "false"
       - key: DATA_RETENTION_DRY_RUN
         value: "true"
+      - key: DEVELOPER_ADMIN_UIDS
+        sync: false
+      - key: REQUIRE_ADMIN_MFA
+        sync: false
+      - key: ADMIN_REAUTH_MAX_AGE_SEC
+        sync: false
+      - key: LOCATION_CONTACT_EMAIL
+        sync: false

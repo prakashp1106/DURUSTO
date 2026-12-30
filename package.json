@@ -22,6 +22,7 @@
     "test:speech": "tsx scripts/verify-speech-engine.ts",
     "test:admin": "tsx scripts/verify-admin-security.ts",
     "test:media": "tsx scripts/verify-visual-taxonomy.ts",
+    "test:mission04": "tsx scripts/verify-mission04.ts",
     "test:rules": "firebase emulators:exec --only firestore \"npx tsx firestore.rules.test.ts\""
   },
   "dependencies": {

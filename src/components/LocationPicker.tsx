@@ -1,10 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
   Crosshair,
   Loader2,
+  Lock,
   MapPin,
+  RefreshCw,
   Search,
 } from 'lucide-react';
 import { mapplsApi, type MapplsPlaceSuggestion } from '../lib/mapplsClient';
@@ -19,7 +21,13 @@ import {
   type IndianLocalityPlaceResult,
   type IndianPinPlaceResult,
 } from '../lib/locationSearch';
-import { DEFAULT_INDIA_CENTER, isValidLatLng } from '../lib/geo';
+import {
+  DEFAULT_INDIA_CENTER,
+  encodeGeohash,
+  isValidLatLng,
+  MAX_DISCOVERY_RADIUS_KM,
+  validateLocationConsistency,
+} from '../lib/geo';
 import { tf, tr } from '../data/i18n';
 import type { StructuredLocation } from '../types';
 import { MapplsMapCanvas } from './MapplsMapCanvas';
@@ -37,7 +45,10 @@ interface LocationPickerProps {
   radiusKm?: number;
   showAddressFields?: boolean;
   showStreetAddress?: boolean;
+  /** Shows all 8 required customer address fields (locality, city, state, PIN, building, street, landmark, complete address). */
+  showDetailedAddressFields?: boolean;
   showConfirmButton?: boolean;
+  hideExactCoords?: boolean;
   onConfirm?: (confirmed: LocationPickerValue) => void;
   mapHeightClass?: string;
   privacyNote?: string;
@@ -51,7 +62,9 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
   radiusKm,
   showAddressFields = true,
   showStreetAddress = true,
+  showDetailedAddressFields = false,
   showConfirmButton = false,
+  hideExactCoords = false,
   onConfirm,
   mapHeightClass = 'h-[240px]',
   privacyNote,
@@ -66,15 +79,38 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
   const [confirmed, setConfirmed] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [attributionText, setAttributionText] = useState('');
+  const [retryCount, setRetryCount] = useState(0);
+
   const valueRef = useRef(value);
   valueRef.current = value;
   const abortRef = useRef<AbortController | null>(null);
   const suppressNextSearchRef = useRef(false);
+  // Monotonic guards so stale async responses can never overwrite newer user selections.
+  const searchReqIdRef = useRef(0);
+  const revReqIdRef = useRef(0);
+  // Track fields the user manually typed so reverse geocoding never blindly overwrites them.
+  const manualFieldsRef = useRef<Set<string>>(new Set());
 
   const hasCoords = isValidLatLng(value.latitude, value.longitude);
+  const cappedRadius =
+    typeof radiusKm === 'number' && Number.isFinite(radiusKm)
+      ? Math.min(Math.max(radiusKm, 1), MAX_DISCOVERY_RADIUS_KM)
+      : undefined;
   const mapCenter: [number, number] = hasCoords
     ? [value.latitude!, value.longitude!]
     : [DEFAULT_INDIA_CENTER.latitude, DEFAULT_INDIA_CENTER.longitude];
+
+  const consistency = useMemo(
+    () =>
+      validateLocationConsistency({
+        postalCode: value.postalCode,
+        state: value.state,
+        latitude: value.latitude,
+        longitude: value.longitude,
+      }),
+    [value.postalCode, value.state, value.latitude, value.longitude]
+  );
 
   // Clear confirmation banner if user modifies address after confirming.
   const updateValue = (next: LocationPickerValue) => {
@@ -82,10 +118,31 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
     onChange(next);
   };
 
+  // Manual edits to locality/city/state/PIN clear stale coordinates/placeId/eLoc/geohash
+  // so old map pins are never silently paired with a different edited locality.
+  const handleManualLocationField = (
+    field: 'locality' | 'city' | 'state' | 'postalCode',
+    nextVal: string
+  ) => {
+    manualFieldsRef.current.add(field);
+    const current = valueRef.current;
+    updateValue({
+      ...current,
+      [field]: nextVal,
+      latitude: undefined,
+      longitude: undefined,
+      eLoc: undefined,
+      placeId: undefined,
+      geohash: undefined,
+      localityVerified: false,
+      locationSource: 'MANUAL',
+      locationUpdatedAt: new Date().toISOString(),
+    });
+  };
+
   // Debounced search:
   // - 6-digit Indian PIN -> official India Post API
-  // - Locality/city text (e.g. "Panvel, Maharashtra") -> real OpenStreetMap Photon/Nominatim proxy
-  //   (falls back cleanly to Mappls when authenticated & configured)
+  // - Locality/city text (e.g. "Karanjade, Panvel") -> server proxy (Mappls primary -> Photon/Nominatim fallback)
   useEffect(() => {
     if (suppressNextSearchRef.current) {
       suppressNextSearchRef.current = false;
@@ -99,6 +156,7 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
       return;
     }
 
+    const reqId = ++searchReqIdRef.current;
     const timer = window.setTimeout(async () => {
       abortRef.current?.abort();
       const ctrl = new AbortController();
@@ -111,7 +169,7 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
         setSuggestions([]);
         setOsmResults([]);
         const pinRes = await lookupIndianPinCode(pin, ctrl.signal);
-        if (ctrl.signal.aborted) return;
+        if (ctrl.signal.aborted || reqId !== searchReqIdRef.current) return;
         setSearching(false);
         if (pinRes.ok && pinRes.results.length > 0) {
           setPinResults(pinRes.results);
@@ -127,44 +185,36 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
       }
 
       setPinResults([]);
-      const osmRes = await searchIndianLocalities(q, ctrl.signal);
-      if (ctrl.signal.aborted) return;
+      const locRes = await searchIndianLocalities(q, ctrl.signal);
+      if (ctrl.signal.aborted || reqId !== searchReqIdRef.current) return;
 
-      if (osmRes.ok && osmRes.results.length > 0) {
+      if (locRes.ok && locRes.results.length > 0) {
         setSearching(false);
-        setOsmResults(osmRes.results);
+        setOsmResults(locRes.results);
         setSuggestions([]);
+        setAttributionText(locRes.results[0]?.attributionText || '');
         setNotice('');
         return;
       }
 
-      if (osmRes.code === 'HTTP_429') {
+      if (locRes.code === 'HTTP_429') {
         setSearching(false);
         setOsmResults([]);
         setSuggestions([]);
-        setError(osmRes.error || tr(lang, 'locTooManySearches'));
+        setError(locRes.error || tr(lang, 'locTooManySearches'));
         return;
       }
 
-      // Secondary: Mappls live autosuggest if user is authenticated & server configured
-      const res = await mapplsApi.autosuggest(
-        q,
-        hasCoords ? { latitude: value.latitude!, longitude: value.longitude! } : null
-      );
-      if (ctrl.signal.aborted) return;
       setSearching(false);
-      if (res.ok && res.data?.results && res.data.results.length > 0) {
-        setOsmResults([]);
-        setSuggestions(res.data.results);
-        setNotice('');
-      } else {
-        setOsmResults([]);
-        setSuggestions([]);
-        if (osmRes.ok && osmRes.results.length === 0) {
-          setNotice(tr(lang, 'locNoPlacesFound'));
-        } else if (!osmRes.ok && osmRes.code !== 'ABORTED') {
-          setError(osmRes.error || tr(lang, 'locNoPlacesFound'));
-        }
+      setOsmResults([]);
+      setSuggestions([]);
+      if (locRes.ok && locRes.results.length === 0) {
+        setNotice(tr(lang, 'locNoPlacesFound'));
+      } else if (!locRes.ok && locRes.code !== 'ABORTED') {
+        setError(
+          locRes.error ||
+            'Locality search is temporarily unavailable. You can enter your locality and address manually below.'
+        );
       }
     }, 350);
 
@@ -172,66 +222,71 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
       window.clearTimeout(timer);
       abortRef.current?.abort();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lang, searchQuery]);
+  }, [lang, searchQuery, retryCount]);
 
   const reverseGeocodeCoords = async (lat: number, lng: number, labelPrefix?: string) => {
+    const reqId = ++revReqIdRef.current;
     setRevLoading(true);
     setError('');
     setNotice(labelPrefix || tr(lang, 'locLookingUpDetails'));
 
-    // Primary: works for registering guests and authenticated users alike
-    const osmRev = await reverseGeocodeIndianCoords(lat, lng);
-    if (osmRev.ok && osmRev.result) {
-      setRevLoading(false);
-      const latest = valueRef.current;
-      updateValue({
-        ...latest,
-        latitude: lat,
-        longitude: lng,
-        formattedAddress: osmRev.result.formattedAddress || latest.formattedAddress,
-        fullAddress: osmRev.result.formattedAddress || latest.fullAddress,
-        locality: osmRev.result.locality || latest.locality || `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
-        city: osmRev.result.city || latest.city,
-        state: osmRev.result.state || latest.state,
-        postalCode: osmRev.result.postalCode || latest.postalCode,
-        locationUpdatedAt: new Date().toISOString(),
-      });
-      setNotice(tr(lang, 'locSelectedNotice'));
-      return;
-    }
-
-    // Secondary: Mappls reverse geocode if authenticated & configured
-    const res = await mapplsApi.reverseGeocode(lat, lng);
+    const rev = await reverseGeocodeIndianCoords(lat, lng);
+    if (reqId !== revReqIdRef.current) return;
     setRevLoading(false);
 
     const latest = valueRef.current;
-    if (res.ok && res.data) {
+    const geohash = encodeGeohash(lat, lng, 7);
+
+    if (rev.ok && rev.result) {
+      if (rev.result.attributionText) {
+        setAttributionText(rev.result.attributionText);
+      }
+      const keepManualLocality =
+        manualFieldsRef.current.has('locality') && Boolean(latest.locality?.trim());
+      const keepManualCity =
+        manualFieldsRef.current.has('city') && Boolean(latest.city?.trim());
+      const keepManualState =
+        manualFieldsRef.current.has('state') && Boolean(latest.state?.trim());
+      const keepManualPin =
+        manualFieldsRef.current.has('postalCode') && Boolean(latest.postalCode?.trim());
+
       updateValue({
         ...latest,
         latitude: lat,
         longitude: lng,
-        formattedAddress: res.data.formattedAddress || latest.formattedAddress,
-        fullAddress: res.data.formattedAddress || latest.fullAddress,
-        locality: res.data.locality || latest.locality || `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
-        city: res.data.city || latest.city,
-        state: res.data.state || latest.state,
-        postalCode: res.data.postalCode || latest.postalCode,
-        eLoc: res.data.eLoc || latest.eLoc,
+        geohash,
+        formattedAddress: latest.formattedAddress || rev.result.formattedAddress,
+        fullAddress: latest.fullAddress || rev.result.formattedAddress,
+        locality: keepManualLocality
+          ? latest.locality
+          : rev.result.locality || latest.locality || '',
+        city: keepManualCity ? latest.city : rev.result.city || latest.city,
+        state: keepManualState ? latest.state : rev.result.state || latest.state,
+        postalCode: keepManualPin ? latest.postalCode : rev.result.postalCode || latest.postalCode,
+        eLoc: rev.result.eLoc || latest.eLoc,
+        localityVerified: !keepManualLocality,
+        locationSource: rev.result.source === 'MAPPLS' ? 'MAPPLS' : 'MAP_PIN',
         locationUpdatedAt: new Date().toISOString(),
       });
-      setNotice(tr(lang, 'locSelectedNotice'));
-    } else {
-      // Keep real user-selected coordinates honestly without fabricating an address.
-      updateValue({
-        ...latest,
-        latitude: lat,
-        longitude: lng,
-        locality: latest.locality || tr(lang, 'locPinnedOnMap'),
-        locationUpdatedAt: new Date().toISOString(),
-      });
-      setNotice(tr(lang, 'locPinSavedReview'));
+      setNotice(
+        keepManualLocality
+          ? 'Map pin updated. Your manually entered locality was preserved.'
+          : tr(lang, 'locSelectedNotice')
+      );
+      return;
     }
+
+    // Keep user-pinned coordinates honestly without overwriting typed text or claiming verification.
+    updateValue({
+      ...latest,
+      latitude: lat,
+      longitude: lng,
+      geohash,
+      localityVerified: false,
+      locationSource: 'MAP_PIN',
+      locationUpdatedAt: new Date().toISOString(),
+    });
+    setNotice(tr(lang, 'locPinSavedReview'));
   };
 
   const handleDetectGps = () => {
@@ -270,10 +325,18 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
   };
 
   const handlePickOsmResult = (place: IndianLocalityPlaceResult) => {
+    // Selecting an explicit search result clears manual-override flags for area fields.
+    manualFieldsRef.current.delete('locality');
+    manualFieldsRef.current.delete('city');
+    manualFieldsRef.current.delete('state');
+    if (place.postalCode) manualFieldsRef.current.delete('postalCode');
+
     setOsmResults([]);
     setPinResults([]);
     setSuggestions([]);
     setError('');
+    if (place.attributionText) setAttributionText(place.attributionText);
+
     const label = formatVerifiedLocationLabel({
       locality: place.locality,
       city: place.city,
@@ -283,55 +346,81 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
     suppressNextSearchRef.current = true;
     setSearchQuery(label || place.name);
     updateValue({
-      ...value,
+      ...valueRef.current,
       latitude: place.latitude,
       longitude: place.longitude,
+      geohash: encodeGeohash(place.latitude, place.longitude, 7),
       locality: place.locality || place.name,
       city: place.city,
       state: place.state,
-      postalCode: place.postalCode || value.postalCode,
+      postalCode: place.postalCode || valueRef.current.postalCode,
+      eLoc: place.eLoc,
+      placeId: place.eLoc || place.id,
       formattedAddress: place.formattedAddress || label,
-      fullAddress: showStreetAddress
-        ? value.fullAddress || place.formattedAddress || label
-        : place.formattedAddress || label,
+      fullAddress:
+        showStreetAddress || showDetailedAddressFields
+          ? valueRef.current.fullAddress || place.formattedAddress || label
+          : place.formattedAddress || label,
+      localityVerified: true,
+      locationSource: place.source,
       locationUpdatedAt: new Date().toISOString(),
     });
     setNotice(tr(lang, 'locSelectedNotice'));
   };
 
   const handlePickPinResult = async (p: IndianPinPlaceResult) => {
+    manualFieldsRef.current.delete('locality');
+    manualFieldsRef.current.delete('city');
+    manualFieldsRef.current.delete('state');
+    manualFieldsRef.current.delete('postalCode');
+
     setPinResults([]);
     setOsmResults([]);
     suppressNextSearchRef.current = true;
     setSearchQuery(`${p.locality}, ${p.city} ${p.postalCode}`);
     setError('');
+    const reqId = ++revReqIdRef.current;
+
     const formatted = formatVerifiedLocationLabel({
       locality: p.locality,
       city: p.city,
       state: p.state,
       postalCode: p.postalCode,
     });
-    const baseNext: LocationPickerValue = {
-      ...value,
+    updateValue({
+      ...valueRef.current,
       locality: p.locality,
       city: p.city,
       state: p.state,
       postalCode: p.postalCode,
+      latitude: undefined,
+      longitude: undefined,
+      geohash: undefined,
+      eLoc: undefined,
+      placeId: undefined,
       formattedAddress: formatted,
-      fullAddress: showStreetAddress ? value.fullAddress || formatted : formatted,
+      fullAddress:
+        showStreetAddress || showDetailedAddressFields
+          ? valueRef.current.fullAddress || formatted
+          : formatted,
+      localityVerified: false,
+      locationSource: 'MANUAL',
       locationUpdatedAt: new Date().toISOString(),
-    };
-    updateValue(baseNext);
+    });
     setNotice(tr(lang, 'locPinLoadedLocating'));
 
-    // Attempt real geocoding for the picked PIN locality so the map pin lands accurately
-    const geoRes = await searchIndianLocalities(`${p.locality}, ${p.district}, ${p.state}, ${p.postalCode}`);
+    const geoRes = await searchIndianLocalities(
+      `${p.locality}, ${p.district}, ${p.state}, ${p.postalCode}`
+    );
+    if (reqId !== revReqIdRef.current) return;
     const match =
       geoRes.ok && geoRes.results.length > 0
         ? geoRes.results[0]
         : (await searchIndianLocalities(`${p.city}, ${p.state}`)).results[0];
+    if (reqId !== revReqIdRef.current) return;
 
     if (match && isValidLatLng(match.latitude, match.longitude)) {
+      if (match.attributionText) setAttributionText(match.attributionText);
       updateValue({
         ...valueRef.current,
         locality: p.locality,
@@ -340,8 +429,15 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
         postalCode: p.postalCode,
         latitude: match.latitude,
         longitude: match.longitude,
+        geohash: encodeGeohash(match.latitude, match.longitude, 7),
+        eLoc: match.eLoc,
+        localityVerified: true,
+        locationSource: match.source,
         formattedAddress: formatted,
-        fullAddress: showStreetAddress ? valueRef.current.fullAddress || formatted : formatted,
+        fullAddress:
+          showStreetAddress || showDetailedAddressFields
+            ? valueRef.current.fullAddress || formatted
+            : formatted,
         locationUpdatedAt: new Date().toISOString(),
       });
       setNotice(tr(lang, 'locSelectedNotice'));
@@ -351,6 +447,10 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
   };
 
   const handlePickSuggestion = async (s: MapplsPlaceSuggestion) => {
+    manualFieldsRef.current.delete('locality');
+    manualFieldsRef.current.delete('city');
+    manualFieldsRef.current.delete('state');
+
     setSuggestions([]);
     suppressNextSearchRef.current = true;
     setSearchQuery(s.placeName || s.placeAddress);
@@ -369,30 +469,24 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
         lng = place.longitude;
       }
     }
-    if (!isValidLatLng(lat, lng) && (s.placeAddress || s.placeName)) {
-      setSearching(true);
-      const geo = await mapplsApi.geocode(s.placeAddress || s.placeName);
-      setSearching(false);
-      const first = geo.data?.results?.[0];
-      if (first && isValidLatLng(first.latitude, first.longitude)) {
-        lat = first.latitude;
-        lng = first.longitude;
-        place = { ...place, ...first };
-      }
-    }
 
+    const validCoords = isValidLatLng(lat, lng);
+    setAttributionText('Powered by Mappls');
     updateValue({
-      ...value,
-      latitude: isValidLatLng(lat, lng) ? lat : value.latitude,
-      longitude: isValidLatLng(lat, lng) ? lng : value.longitude,
+      ...valueRef.current,
+      latitude: validCoords ? lat : undefined,
+      longitude: validCoords ? lng : undefined,
+      geohash: validCoords ? encodeGeohash(lat!, lng!, 7) : undefined,
       formattedAddress: place.placeAddress || place.placeName,
       fullAddress: place.placeAddress || place.placeName,
-      locality: place.locality || place.placeName || value.locality,
-      city: place.city || value.city,
-      state: place.state || value.state,
-      postalCode: place.postalCode || value.postalCode,
-      eLoc: place.eLoc || value.eLoc,
-      placeId: place.placeId || place.eLoc || value.placeId,
+      locality: place.locality || place.placeName || valueRef.current.locality,
+      city: place.city || valueRef.current.city,
+      state: place.state || valueRef.current.state,
+      postalCode: place.postalCode || valueRef.current.postalCode,
+      eLoc: place.eLoc || undefined,
+      placeId: place.placeId || place.eLoc || undefined,
+      localityVerified: validCoords,
+      locationSource: 'MAPPLS',
       locationUpdatedAt: new Date().toISOString(),
     });
     setNotice(tr(lang, 'locSelectedNotice'));
@@ -401,6 +495,7 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
   const handleTextSearchSubmit = async () => {
     const q = searchQuery.trim();
     if (q.length < 2) return;
+    const reqId = ++searchReqIdRef.current;
     setError('');
     setNotice('');
 
@@ -411,6 +506,7 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
       setOsmResults([]);
       const pinCode = pin || q;
       const pinRes = await lookupIndianPinCode(pinCode);
+      if (reqId !== searchReqIdRef.current) return;
       setSearching(false);
       if (pinRes.ok && pinRes.results.length > 0) {
         setPinResults(pinRes.results);
@@ -427,28 +523,24 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
 
     setSearching(true);
     setPinResults([]);
-    const osmRes = await searchIndianLocalities(q);
-    if (osmRes.ok && osmRes.results.length > 0) {
-      setSearching(false);
-      setOsmResults(osmRes.results);
+    const locRes = await searchIndianLocalities(q);
+    if (reqId !== searchReqIdRef.current) return;
+    setSearching(false);
+    if (locRes.ok && locRes.results.length > 0) {
+      setOsmResults(locRes.results);
       setSuggestions([]);
+      setAttributionText(locRes.results[0]?.attributionText || '');
       return;
     }
-
-    const res = await mapplsApi.textSearch(
-      q,
-      hasCoords ? { latitude: value.latitude!, longitude: value.longitude! } : null
-    );
-    setSearching(false);
-    if (res.ok && res.data?.results?.length) {
-      setOsmResults([]);
-      setSuggestions(res.data.results);
-    } else if (osmRes.ok && osmRes.results.length === 0) {
+    if (locRes.ok && locRes.results.length === 0) {
       setOsmResults([]);
       setSuggestions([]);
       setNotice(tr(lang, 'locNoPlacesFound'));
     } else {
-      setError(osmRes.error || res.error || tr(lang, 'locNoPlacesFound'));
+      setError(
+        locRes.error ||
+          'Locality search is temporarily unavailable. You can enter your locality and address manually below.'
+      );
     }
   };
 
@@ -465,7 +557,11 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
           </h3>
         </div>
         <div className="flex items-center gap-1.5">
-          <VoiceInstructionButton lang={lang} fieldId="locationSearch" onNotice={(msg) => setNotice(msg || '')} />
+          <VoiceInstructionButton
+            lang={lang}
+            fieldId="locationSearch"
+            onNotice={(msg) => setNotice(msg || '')}
+          />
           <button
             type="button"
             disabled={gpsLoading}
@@ -482,7 +578,7 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
         </div>
       </div>
 
-      {/* Search bar with Voice Input + PIN lookup + Mappls */}
+      {/* Search bar with Voice Input + PIN lookup + Mappls/OSM fallback */}
       <div className="relative">
         <div className="flex flex-wrap gap-2 sm:flex-nowrap">
           <div className="relative flex min-w-0 flex-1 items-center gap-1.5">
@@ -501,7 +597,7 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
                     void handleTextSearchSubmit();
                   }
                 }}
-                placeholder={tr(lang, 'locSearchPlaceholder')}
+                placeholder="Search locality (e.g. Karanjade, Panvel) or 6-digit PIN"
                 aria-label={tr(lang, 'locSearchPlaceholder')}
                 className="min-h-[42px] w-full rounded-xl border border-[var(--line)] bg-[var(--bg)] ps-9 pe-3 text-sm text-[var(--ink)] focus:border-[var(--brand)]"
               />
@@ -541,7 +637,9 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
                   <p className="font-semibold text-[var(--ink)]">{place.name}</p>
                   <p className="text-[var(--muted)]">{place.formattedAddress}</p>
                   <span className="font-mono-data text-[10px] text-[var(--brand)]">
-                    {place.city}{place.state ? `, ${place.state}` : ''}{place.postalCode ? ` · ${place.postalCode}` : ''}
+                    {place.city}
+                    {place.state ? `, ${place.state}` : ''}
+                    {place.postalCode ? ` · ${place.postalCode}` : ''}
                   </span>
                 </button>
               </li>
@@ -574,7 +672,7 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
                   <p className="text-[var(--muted)]">{s.placeAddress}</p>
                   {s.eLoc && (
                     <span className="font-mono-data text-[10px] text-[var(--brand)]">
-                      eLoc: {s.eLoc}
+                      Place ref: {s.eLoc}
                     </span>
                   )}
                 </button>
@@ -585,14 +683,37 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
       </div>
 
       {error && (
+        <div
+          className="flex flex-wrap items-start justify-between gap-2 rounded-lg bg-[var(--amber-soft)] px-3 py-2 text-xs text-[var(--amber-ink)]"
+          role="alert"
+        >
+          <p className="flex min-w-0 flex-1 items-start gap-2">
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{error}</span>
+          </p>
+          {searchQuery.trim().length >= 2 && (
+            <button
+              type="button"
+              onClick={() => setRetryCount((c) => c + 1)}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-current/25 px-2 py-1 font-semibold hover:bg-white/40 cursor-pointer"
+            >
+              <RefreshCw className="h-3 w-3" aria-hidden="true" />
+              <span>{tr(lang, 'locRetryBtn')}</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {!consistency.consistent && (
         <p
           className="flex items-start gap-2 rounded-lg bg-[var(--amber-soft)] px-3 py-2 text-xs text-[var(--amber-ink)]"
           role="alert"
         >
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>{error}</span>
+          <span>{consistency.warnings[0]}</span>
         </p>
       )}
+
       {notice && !error && (
         <p className="text-xs text-[var(--muted)]" role="status">
           {revLoading && <Loader2 className="me-1 inline h-3 w-3 animate-spin" aria-hidden="true" />}
@@ -600,23 +721,22 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
         </p>
       )}
 
-      {/* Interactive India map with click & draggable pin */}
+      {/* Interactive India map with click & draggable approximate area pin */}
       <MapplsMapCanvas
         center={mapCenter}
-        zoom={hasCoords ? 15 : 5}
+        zoom={hasCoords ? 14 : 5}
         heightClass={mapHeightClass}
         ariaLabel={title || tr(lang, 'locTitle')}
         headerLeft={
           hasCoords
-            ? tf(lang, 'locPinSet', {
-                lat: value.latitude!.toFixed(5),
-                lng: value.longitude!.toFixed(5),
-              })
+            ? hideExactCoords
+              ? summaryLabel || tr(lang, 'locApproxOnlyNote')
+              : `${summaryLabel ? `${summaryLabel} · ` : ''}${value.localityVerified ? tr(lang, 'locPinManualPreserved') : tr(lang, 'locApproxOnlyNote')}`
             : tr(lang, 'locClickMapHint')
         }
         headerRight={
-          radiusKm
-            ? tf(lang, 'locRadiusLabel', { km: radiusKm })
+          cappedRadius
+            ? tf(lang, 'locRadiusLabel', { km: cappedRadius })
             : tr(lang, 'locDragAdjust')
         }
         markers={
@@ -627,7 +747,9 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
                   lat: value.latitude!,
                   lng: value.longitude!,
                   label: value.locality || tr(lang, 'locTitle'),
-                  sublabel: value.formattedAddress || value.fullAddress,
+                  sublabel: showDetailedAddressFields
+                    ? tr(lang, 'locApproxOnlyNote')
+                    : value.formattedAddress || value.fullAddress,
                   eLoc: value.eLoc,
                   draggable: true,
                 },
@@ -635,8 +757,8 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
             : []
         }
         circle={
-          hasCoords && radiusKm
-            ? { lat: value.latitude!, lng: value.longitude!, radiusMeters: radiusKm * 1000 }
+          hasCoords && cappedRadius
+            ? { lat: value.latitude!, lng: value.longitude!, radiusMeters: cappedRadius * 1000 }
             : null
         }
         onMapClick={(lat, lng) => void reverseGeocodeCoords(lat, lng)}
@@ -647,31 +769,37 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
       {showAddressFields && (
         <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] [&>*]:min-w-0">
           <label className="block min-w-0 text-xs">
-            <span className="font-medium text-[var(--ink)]">{tr(lang, 'locLocalityLabel')}</span>
+            <span className="font-medium text-[var(--ink)]">
+              {tr(lang, 'locLocalityLabel')}
+              {showDetailedAddressFields && <span className="text-[var(--danger-ink)]"> *</span>}
+            </span>
             <div className="mt-1 flex items-center gap-1.5">
               <input
                 type="text"
                 value={value.locality}
-                onChange={(e) => updateValue({ ...value, locality: e.target.value })}
-                placeholder={tr(lang, 'locLocalityPlaceholder')}
+                onChange={(e) => handleManualLocationField('locality', e.target.value)}
+                placeholder="e.g. Karanjade, Panvel"
                 className="min-h-[40px] min-w-0 flex-1 rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm text-[var(--ink)]"
               />
               <SpeechInputButton
                 lang={lang}
                 fieldId="locationSearch"
                 currentValue={value.locality}
-                onValueChange={(next) => updateValue({ ...value, locality: next })}
+                onValueChange={(next) => handleManualLocationField('locality', next)}
                 onNotice={(msg) => setNotice(msg || '')}
               />
             </div>
           </label>
           <label className="block text-xs">
-            <span className="font-medium text-[var(--ink)]">{tr(lang, 'locCityLabel')}</span>
+            <span className="font-medium text-[var(--ink)]">
+              {tr(lang, 'locCityLabel')}
+              {showDetailedAddressFields && <span className="text-[var(--danger-ink)]"> *</span>}
+            </span>
             <div className="mt-1 flex items-center gap-1.5">
               <input
                 type="text"
                 value={value.city || ''}
-                onChange={(e) => updateValue({ ...value, city: e.target.value })}
+                onChange={(e) => handleManualLocationField('city', e.target.value)}
                 placeholder={tr(lang, 'locCityPlaceholder')}
                 className="min-h-[40px] min-w-0 flex-1 rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm text-[var(--ink)]"
               />
@@ -679,18 +807,21 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
                 lang={lang}
                 fieldId="locationSearch"
                 currentValue={value.city || ''}
-                onValueChange={(next) => updateValue({ ...value, city: next })}
+                onValueChange={(next) => handleManualLocationField('city', next)}
                 onNotice={(msg) => setNotice(msg || '')}
               />
             </div>
           </label>
           <label className="block text-xs">
-            <span className="font-medium text-[var(--ink)]">{tr(lang, 'locStateLabel')}</span>
+            <span className="font-medium text-[var(--ink)]">
+              {tr(lang, 'locStateLabel')}
+              {showDetailedAddressFields && <span className="text-[var(--danger-ink)]"> *</span>}
+            </span>
             <div className="mt-1 flex items-center gap-1.5">
               <input
                 type="text"
                 value={value.state || ''}
-                onChange={(e) => updateValue({ ...value, state: e.target.value })}
+                onChange={(e) => handleManualLocationField('state', e.target.value)}
                 placeholder={tr(lang, 'locStatePlaceholder')}
                 className="min-h-[40px] min-w-0 flex-1 rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm text-[var(--ink)]"
               />
@@ -698,58 +829,125 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
                 lang={lang}
                 fieldId="locationSearch"
                 currentValue={value.state || ''}
-                onValueChange={(next) => updateValue({ ...value, state: next })}
+                onValueChange={(next) => handleManualLocationField('state', next)}
                 onNotice={(msg) => setNotice(msg || '')}
               />
             </div>
           </label>
           <label className="block text-xs">
-            <span className="font-medium text-[var(--ink)]">{tr(lang, 'locPinLabel')}</span>
+            <span className="font-medium text-[var(--ink)]">
+              {tr(lang, 'locPinLabel')}
+              {showDetailedAddressFields && <span className="text-[var(--danger-ink)]"> *</span>}
+            </span>
             <input
               type="text"
               inputMode="numeric"
               value={value.postalCode || ''}
               onChange={(e) => {
                 const digits = e.target.value.replace(/\D/g, '').slice(0, 6);
-                updateValue({ ...value, postalCode: digits });
+                handleManualLocationField('postalCode', digits);
                 if (isValidIndianPin(digits)) {
                   setSearchQuery(digits);
                 }
               }}
-              placeholder={tr(lang, 'locPinPlaceholder')}
+              placeholder="6-digit PIN code"
               className="font-mono-data mt-1 min-h-[40px] w-full rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm text-[var(--ink)]"
             />
           </label>
-          {showStreetAddress && (
+
+          {showDetailedAddressFields && (
+            <>
+              <div className="sm:col-span-2 rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] px-3.5 py-2.5 text-xs text-[var(--muted)]">
+                <p className="flex items-start gap-2">
+                  <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--brand)]" aria-hidden="true" />
+                  <span>
+                    {tr(lang, 'addrPrivacyNotice')}
+                  </span>
+                </p>
+              </div>
+              <label className="block text-xs">
+                <span className="font-medium text-[var(--ink)]">
+                  {tr(lang, 'addrBuildingLabel')} <span className="text-[var(--danger-ink)]">*</span>
+                </span>
+                <input
+                  type="text"
+                  value={value.buildingNumber || ''}
+                  onChange={(e) => updateValue({ ...value, buildingNumber: e.target.value })}
+                  placeholder="e.g. Flat 302, Sai Residency"
+                  className="mt-1 min-h-[40px] w-full rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm text-[var(--ink)]"
+                />
+              </label>
+              <label className="block text-xs">
+                <span className="font-medium text-[var(--ink)]">
+                  {tr(lang, 'addrStreetLabel')} <span className="text-[var(--danger-ink)]">*</span>
+                </span>
+                <input
+                  type="text"
+                  value={value.streetRoad || ''}
+                  onChange={(e) => updateValue({ ...value, streetRoad: e.target.value })}
+                  placeholder="e.g. Sector 4 Main Road"
+                  className="mt-1 min-h-[40px] w-full rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm text-[var(--ink)]"
+                />
+              </label>
+              <label className="block text-xs sm:col-span-2">
+                <span className="font-medium text-[var(--ink)]">
+                  {tr(lang, 'addrLandmarkLabel')} <span className="text-[var(--danger-ink)]">*</span>
+                </span>
+                <input
+                  type="text"
+                  value={value.landmark || ''}
+                  onChange={(e) => updateValue({ ...value, landmark: e.target.value })}
+                  placeholder="e.g. Near Karanjade Bus Stop"
+                  className="mt-1 min-h-[40px] w-full rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm text-[var(--ink)]"
+                />
+              </label>
+            </>
+          )}
+
+          {(showStreetAddress || showDetailedAddressFields) && (
             <label className="block text-xs sm:col-span-2">
               <span className="font-medium text-[var(--ink)]">
-                {tr(lang, 'locFullAddressLabel')}
+                {showDetailedAddressFields ? (
+                  <>
+                    {tr(lang, 'addrCompleteLabel')} <span className="text-[var(--danger-ink)]">*</span>
+                  </>
+                ) : (
+                  tr(lang, 'locFullAddressLabel')
+                )}
               </span>
               <div className="mt-1 flex items-center gap-1.5">
                 <input
                   type="text"
-                  value={value.fullAddress ?? value.formattedAddress ?? ''}
-                  onChange={(e) =>
+                  value={
+                    value.completeAddress ?? value.fullAddress ?? value.formattedAddress ?? ''
+                  }
+                  onChange={(e) => {
+                    manualFieldsRef.current.add('completeAddress');
                     updateValue({
                       ...value,
+                      completeAddress: e.target.value,
                       fullAddress: e.target.value,
                       formattedAddress: e.target.value,
-                    })
-                  }
+                    });
+                  }}
                   placeholder={tr(lang, 'locFullAddressPlaceholder')}
                   className="min-h-[40px] min-w-0 flex-1 rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 text-sm text-[var(--ink)]"
                 />
                 <SpeechInputButton
                   lang={lang}
                   fieldId="locationSearch"
-                  currentValue={value.fullAddress ?? value.formattedAddress ?? ''}
-                  onValueChange={(next) =>
+                  currentValue={
+                    value.completeAddress ?? value.fullAddress ?? value.formattedAddress ?? ''
+                  }
+                  onValueChange={(next) => {
+                    manualFieldsRef.current.add('completeAddress');
                     updateValue({
                       ...value,
+                      completeAddress: next,
                       fullAddress: next,
                       formattedAddress: next,
-                    })
-                  }
+                    });
+                  }}
                   onNotice={(msg) => setNotice(msg || '')}
                 />
               </div>
@@ -782,9 +980,15 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--muted)]">
-        <span>{value.eLoc ? `Mappls eLoc: ${value.eLoc}` : ''}</span>
-        <span>{privacyNote || tr(lang, 'locPrivacyDefault')}</span>
+        <span>{attributionText || (value.eLoc ? 'Powered by Mappls' : '')}</span>
+        <span>
+          {privacyNote ||
+            (showDetailedAddressFields
+              ? 'Only your approximate locality is used to find nearby professionals.'
+              : tr(lang, 'locPrivacyDefault'))}
+        </span>
       </div>
     </div>
   );
 };
+

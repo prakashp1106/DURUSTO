@@ -585,7 +585,7 @@ export async function saveProfessionalApplicationFs(
   if (input.placeId) publicPatch.placeId = input.placeId.slice(0, 64);
   if (input.eLoc) publicPatch.eLoc = input.eLoc.slice(0, 32);
   if (typeof input.serviceRadiusKm === 'number' && Number.isFinite(input.serviceRadiusKm)) {
-    publicPatch.serviceRadiusKm = Math.max(1, Math.min(100, Math.round(input.serviceRadiusKm)));
+    publicPatch.serviceRadiusKm = Math.max(1, Math.min(7, Math.round(input.serviceRadiusKm * 10) / 10));
   }
   if (input.lat !== undefined || input.formattedAddress) {
     publicPatch.locationUpdatedAt = new Date().toISOString();

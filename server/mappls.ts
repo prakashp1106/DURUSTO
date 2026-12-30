@@ -267,6 +267,172 @@ function safeErrorResponse(res: express.Response, err: unknown, fallbackMessage:
   });
 }
 
+export interface MapplsServerPlaceCandidate {
+  id: string;
+  name: string;
+  formattedAddress: string;
+  locality: string;
+  city: string;
+  district: string;
+  state: string;
+  postalCode: string;
+  latitude: number;
+  longitude: number;
+  eLoc?: string;
+  placeType?: string;
+}
+
+export interface MapplsServerLookupResult<T> {
+  ok: boolean;
+  configured: boolean;
+  reasonCode?: string;
+  httpStatus?: number;
+  data?: T;
+}
+
+/**
+ * Reusable server-side Mappls search adapter for `server/location.ts`.
+ * Checks credentials & daily free-tier budget, caches briefly, and returns strictly
+ * redacted reason codes without logging raw addresses, coordinates, or secrets.
+ */
+export async function serverSearchMapplsPlaces(
+  query: string,
+  bias?: { lat: number; lng: number }
+): Promise<MapplsServerLookupResult<MapplsServerPlaceCandidate[]>> {
+  const cfg = getMapplsServerConfig();
+  if (cfg.authMode === 'NOT_CONFIGURED') {
+    return { ok: false, configured: false, reasonCode: 'MAPPLS_NOT_CONFIGURED' };
+  }
+  const quotaCfg = getBudgetGuardConfig();
+  const quota = checkAndConsumeDailyQuota({
+    scope: 'mappls_outbound',
+    globalLimit: quotaCfg.mapplsDailyGlobalLimit,
+  });
+  if (!quota.allowed) {
+    return { ok: false, configured: true, reasonCode: 'MAPPLS_DAILY_QUOTA_REACHED', httpStatus: 429 };
+  }
+
+  const cleanQ = query.trim().slice(0, 120);
+  const cacheKey = `srv_as:${cleanQ.toLowerCase()}:${bias ? `${bias.lat.toFixed(2)},${bias.lng.toFixed(2)}` : ''}`;
+  const cached = cacheGet<MapplsServerPlaceCandidate[]>(cacheKey);
+  if (cached) {
+    return { ok: true, configured: true, data: cached };
+  }
+
+  const params = new URLSearchParams({ query: cleanQ, region: 'IND' });
+  if (bias && Number.isFinite(bias.lat) && Number.isFinite(bias.lng)) {
+    params.set('location', `${bias.lat},${bias.lng}`);
+  }
+  const url = `${cfg.searchBaseUrl}/api/places/search/json?${params.toString()}`;
+  try {
+    const raw = (await callMapplsJson(url, cfg)) as {
+      suggestedLocations?: Array<Record<string, unknown>>;
+    };
+    const items = Array.isArray(raw?.suggestedLocations) ? raw.suggestedLocations : [];
+    const results: MapplsServerPlaceCandidate[] = [];
+    for (const item of items.slice(0, 8)) {
+      const lat = Number(item.latitude);
+      const lng = Number(item.longitude);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+      if (lat < 6.0 || lat > 37.6 || lng < 68.0 || lng > 97.6) continue;
+      const addrTokens = (item.addressTokens || {}) as Record<string, unknown>;
+      const placeName = String(item.placeName || '').trim();
+      const placeAddress = String(item.placeAddress || '').trim();
+      const locality = String(addrTokens.locality || addrTokens.subLocality || placeName || '').trim();
+      const city = String(addrTokens.city || addrTokens.district || '').trim();
+      const district = String(addrTokens.district || city || '').trim();
+      const state = String(addrTokens.state || '').trim();
+      const postalCode = String(addrTokens.pincode || '').replace(/\D/g, '').slice(0, 6);
+      const eLoc = item.eLoc ? String(item.eLoc).trim() : undefined;
+      results.push({
+        id: eLoc || `mappls_${lat.toFixed(4)}_${lng.toFixed(4)}`,
+        name: placeName || locality || city || 'India',
+        formattedAddress: placeAddress || [locality, city, state, postalCode].filter(Boolean).join(', '),
+        locality: locality || placeName,
+        city,
+        district,
+        state,
+        postalCode,
+        latitude: lat,
+        longitude: lng,
+        eLoc,
+        placeType: item.type ? String(item.type) : undefined,
+      });
+    }
+    cacheSet(cacheKey, results, 10 * 60 * 1000);
+    return { ok: true, configured: true, data: results };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'UPSTREAM_ERROR';
+    const statusMatch = msg.match(/^MAPPLS_HTTP_(\d{3})$/);
+    const httpStatus = statusMatch ? Number(statusMatch[1]) : undefined;
+    const reasonCode =
+      err instanceof Error && err.name === 'AbortError'
+        ? 'MAPPLS_TIMEOUT'
+        : msg.startsWith('MAPPLS_')
+          ? msg
+          : 'MAPPLS_UPSTREAM_ERROR';
+    return { ok: false, configured: true, reasonCode, httpStatus };
+  }
+}
+
+/**
+ * Reusable server-side Mappls reverse-geocoding adapter for `server/location.ts`.
+ */
+export async function serverReverseGeocodeMappls(
+  lat: number,
+  lng: number
+): Promise<MapplsServerLookupResult<MapplsServerPlaceCandidate>> {
+  const cfg = getMapplsServerConfig();
+  if (cfg.authMode === 'NOT_CONFIGURED') {
+    return { ok: false, configured: false, reasonCode: 'MAPPLS_NOT_CONFIGURED' };
+  }
+  const quotaCfg = getBudgetGuardConfig();
+  const quota = checkAndConsumeDailyQuota({
+    scope: 'mappls_outbound',
+    globalLimit: quotaCfg.mapplsDailyGlobalLimit,
+  });
+  if (!quota.allowed) {
+    return { ok: false, configured: true, reasonCode: 'MAPPLS_DAILY_QUOTA_REACHED', httpStatus: 429 };
+  }
+  const cacheKey = `srv_rev:${lat.toFixed(4)},${lng.toFixed(4)}`;
+  const cached = cacheGet<MapplsServerPlaceCandidate>(cacheKey);
+  if (cached) {
+    return { ok: true, configured: true, data: cached };
+  }
+  const url = `${cfg.searchBaseUrl}/api/places/rev_geocode?lat=${encodeURIComponent(String(lat))}&lng=${encodeURIComponent(String(lng))}`;
+  try {
+    const raw = (await callMapplsJson(url, cfg)) as { results?: Array<Record<string, unknown>> };
+    const first = Array.isArray(raw?.results) ? raw.results[0] : null;
+    if (!first) return { ok: false, configured: true, reasonCode: 'MAPPLS_EMPTY_RESULT' };
+    const candidate: MapplsServerPlaceCandidate = {
+      id: first.eLoc ? String(first.eLoc) : `mappls_${lat.toFixed(4)}_${lng.toFixed(4)}`,
+      name: String(first.locality || first.subLocality || first.city || 'India'),
+      formattedAddress: String(first.formatted_address || '').trim(),
+      locality: String(first.locality || first.subLocality || first.poi || '').trim(),
+      city: String(first.city || first.district || '').trim(),
+      district: String(first.district || first.city || '').trim(),
+      state: String(first.state || '').trim(),
+      postalCode: String(first.pincode || '').replace(/\D/g, '').slice(0, 6),
+      latitude: lat,
+      longitude: lng,
+      eLoc: first.eLoc ? String(first.eLoc).trim() : undefined,
+    };
+    cacheSet(cacheKey, candidate, 12 * 60 * 60 * 1000);
+    return { ok: true, configured: true, data: candidate };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'UPSTREAM_ERROR';
+    const statusMatch = msg.match(/^MAPPLS_HTTP_(\d{3})$/);
+    const httpStatus = statusMatch ? Number(statusMatch[1]) : undefined;
+    const reasonCode =
+      err instanceof Error && err.name === 'AbortError'
+        ? 'MAPPLS_TIMEOUT'
+        : msg.startsWith('MAPPLS_')
+          ? msg
+          : 'MAPPLS_UPSTREAM_ERROR';
+    return { ok: false, configured: true, reasonCode, httpStatus };
+  }
+}
+
 // ---- Zod Validation Schemas ----
 const LatSchema = z.coerce.number().finite().min(-90).max(90);
 const LngSchema = z.coerce.number().finite().min(-180).max(180);

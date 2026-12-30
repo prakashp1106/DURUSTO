@@ -176,7 +176,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'uid', 'displayName', 'photoUrl', 'primaryCategory', 'secondaryCategories', 'subcategories',
           'skills', 'specializations', 'yearsExperience', 'description', 'serviceAreas', 'locality',
-          'lat', 'lng', 'formattedAddress', 'city', 'state', 'postalCode', 'placeId', 'eLoc',
+          'lat', 'lng', 'formattedAddress', 'city', 'state', 'postalCode', 'placeId', 'eLoc', 'geohash',
           'serviceRadiusKm', 'locationUpdatedAt', 'distanceKm', 'visitCharge', 'expectedArrivalMin',
           'availability', 'workingDays', 'workingHours', 'verificationStatus', 'verificationSnapshotLabel',
           'isEligible', 'completedJobs', 'confirmedResolutions', 'rating', 'responseRate',
@@ -188,7 +188,8 @@ service cloud.firestore {
         && data.locality is string && data.locality.size() >= 1 && data.locality.size() <= 160
         && (!('lat' in data) || (data.lat is number && data.lat >= -90 && data.lat <= 90))
         && (!('lng' in data) || (data.lng is number && data.lng >= -180 && data.lng <= 180))
-        && (!('serviceRadiusKm' in data) || (data.serviceRadiusKm is number && data.serviceRadiusKm >= 1 && data.serviceRadiusKm <= 100))
+        && (!('geohash' in data) || (data.geohash is string && data.geohash.size() >= 1 && data.geohash.size() <= 12))
+        && (!('serviceRadiusKm' in data) || (data.serviceRadiusKm is number && data.serviceRadiusKm >= 1 && data.serviceRadiusKm <= 7))
         && (!('formattedAddress' in data) || (data.formattedAddress is string && data.formattedAddress.size() <= 400))
         && (!('city' in data) || (data.city is string && data.city.size() <= 120))
         && (!('state' in data) || (data.state is string && data.state.size() <= 120))
@@ -234,6 +235,8 @@ service cloud.firestore {
           'completionCodeVerifiedAt', 'completionCodeVerifiedByProId', 'proReportedCompletionAt',
           'resolution', 'warrantyNote',
           'requestedSlot', 'scheduledSlot', 'slotProposalVersion',
+          'approxLocality', 'approxCity', 'approxState', 'approxGeohash', 'addressShareConsent',
+          'addressSnapshotVersion',
           'feedback', 'complaintRef', 'timeline', 'invitedProIds', 'isDemo', 'createdAt', 'updatedAt'
         ])
         && data.id == requestId
@@ -255,7 +258,42 @@ service cloud.firestore {
         && (!('additionalWork' in data) || (data.additionalWork is list && data.additionalWork.size() <= 25))
         && (!('timeline' in data) || (data.timeline is list && data.timeline.size() <= 60))
         && (!('invitedProIds' in data) || (data.invitedProIds is list && data.invitedProIds.size() <= 15))
-        && (!('slotProposalVersion' in data) || (data.slotProposalVersion is int && data.slotProposalVersion >= 0 && data.slotProposalVersion <= 1000));
+        && (!('slotProposalVersion' in data) || (data.slotProposalVersion is int && data.slotProposalVersion >= 0 && data.slotProposalVersion <= 1000))
+        && (!('addressSnapshotVersion' in data) || (data.addressSnapshotVersion is int && data.addressSnapshotVersion >= 0 && data.addressSnapshotVersion <= 1000))
+        && (!('approxLocality' in data) || (data.approxLocality is string && data.approxLocality.size() <= 160))
+        && (!('approxCity' in data) || (data.approxCity is string && data.approxCity.size() <= 100))
+        && (!('approxState' in data) || (data.approxState is string && data.approxState.size() <= 100))
+        // Coarse precision-5 geohash cap (~4.9 km cell) — never leak precise customer location on public request docs.
+        && (!('approxGeohash' in data) || (data.approxGeohash is string && data.approxGeohash.size() >= 1 && data.approxGeohash.size() <= 5));
+    }
+
+    function isValidPrivateCustomerAddress(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'locality', 'city', 'state', 'postalCode',
+          'buildingNumber', 'streetRoad', 'landmark', 'completeAddress', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'locality', 'city', 'state', 'postalCode',
+          'buildingNumber', 'streetRoad', 'landmark', 'completeAddress',
+          'latitude', 'longitude', 'geohash', 'placeId', 'eLoc',
+          'localityVerified', 'locationSource', 'updatedAt'
+        ])
+        && data.uid == uid
+        && data.locality is string && data.locality.size() >= 2 && data.locality.size() <= 160
+        && data.city is string && data.city.size() >= 2 && data.city.size() <= 100
+        && data.state is string && data.state.size() >= 2 && data.state.size() <= 100
+        && data.postalCode is string && data.postalCode.matches('^[1-9][0-9]{5}$')
+        && data.buildingNumber is string && data.buildingNumber.size() >= 1 && data.buildingNumber.size() <= 100
+        && data.streetRoad is string && data.streetRoad.size() >= 2 && data.streetRoad.size() <= 160
+        && data.landmark is string && data.landmark.size() >= 2 && data.landmark.size() <= 160
+        && data.completeAddress is string && data.completeAddress.size() >= 8 && data.completeAddress.size() <= 500
+        && (!('latitude' in data) || (data.latitude is number && data.latitude >= 6.0 && data.latitude <= 38.0))
+        && (!('longitude' in data) || (data.longitude is number && data.longitude >= 68.0 && data.longitude <= 98.0))
+        && (!('geohash' in data) || (data.geohash is string && data.geohash.size() >= 1 && data.geohash.size() <= 5))
+        && (!('placeId' in data) || (data.placeId is string && data.placeId.size() <= 160))
+        && (!('eLoc' in data) || (data.eLoc is string && data.eLoc.size() <= 64))
+        && (!('localityVerified' in data) || data.localityVerified is bool)
+        && (!('locationSource' in data) || data.locationSource in ['MAPPLS', 'PHOTON_OSM', 'NOMINATIM_OSM', 'INDIA_POST_PIN_API', 'MAP_PIN', 'MANUAL']);
     }
 
     // Validate Gregorian calendar dates with one compact regex.
@@ -770,7 +808,7 @@ service cloud.firestore {
               'displayName', 'photoUrl', 'primaryCategory', 'secondaryCategories', 'subcategories',
               'skills', 'specializations', 'yearsExperience', 'description', 'serviceAreas',
               'locality', 'lat', 'lng', 'formattedAddress', 'city', 'state', 'postalCode',
-              'placeId', 'eLoc', 'serviceRadiusKm', 'locationUpdatedAt',
+              'placeId', 'eLoc', 'geohash', 'serviceRadiusKm', 'locationUpdatedAt',
               'visitCharge', 'availability', 'workingDays', 'workingHours', 'verificationStatus', 'updatedAt'
             ]))
         );
@@ -807,12 +845,6 @@ service cloud.firestore {
     }
 
     match /serviceRequests/{requestId} {
-      function canReadPrivateAddress() {
-        let parent = get(/databases/$(database)/documents/serviceRequests/$(requestId)).data;
-        return parent.userId == request.auth.uid
-          || (parent.assignedProId == request.auth.uid && parent.status == 'CONFIRMED');
-      }
-
       function canReadServiceRequestMessages() {
         let parent = get(/databases/$(database)/documents/serviceRequests/$(requestId)).data;
         return parent.userId == request.auth.uid
@@ -875,18 +907,13 @@ service cloud.firestore {
         );
       allow delete: if isAdmin();
 
-      // Exact customer address: strictly isolated & revealed only after CONFIRMED
+      // Exact customer address: strictly isolated — NO direct professional read.
+      // Assigned professionals MUST use the server-authoritative consent-gated endpoint
+      // POST /api/address/requests/:requestId/disclose.
       match /private/address {
-        // The customer always retains access. Admins may review for support.
-        // The assigned professional receives the exact address only after the
-        // server-authoritative booking state reaches CONFIRMED (or later).
         allow get: if isValidId(requestId) && isSignedIn() && (
           get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
-          isAdmin() ||
-          (
-            get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.assignedProId == request.auth.uid &&
-            isConfirmedStatus(get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.status)
-          )
+          isAdmin()
         );
         allow create, update: if isValidId(requestId) && isEmailVerified()
           && (
@@ -908,6 +935,16 @@ service cloud.firestore {
           get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
           isAdmin()
         );
+      }
+
+      // Immutable versioned booking address snapshot: strictly Admin SDK writes, owner/admin read only.
+      // Assigned professionals NEVER read directly; must use POST /api/address/requests/:requestId/disclose.
+      match /private/addressSnapshot {
+        allow get: if isValidId(requestId) && isSignedIn() && (
+          get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.userId == request.auth.uid ||
+          isAdmin()
+        );
+        allow list, create, update, delete: if false;
       }
 
       match /invitations/{proId} {
@@ -1272,6 +1309,21 @@ service cloud.firestore {
     }
     // Strictly server-only transactional scheduling idempotency receipts (Admin SDK only)
     match /schedulingIdempotency/{receiptId} {
+      allow read, write: if false;
+    }
+
+    // Owner-isolated private customer addresses (zero direct pro/stranger access, no list)
+    match /privateCustomerAddresses/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && isOwner(uid);
+      allow list: if false;
+      allow create, update: if isValidId(uid) && isEmailVerified() && isOwner(uid)
+        && isValidPrivateCustomerAddress(incoming(), uid)
+        && isServerTimestamp(incoming().updatedAt);
+      allow delete: if isValidId(uid) && isSignedIn() && isOwner(uid);
+    }
+
+    // Strictly server-only booking-scoped address disclosure consent records (Admin SDK only)
+    match /addressShareAuthorizations/{requestId} {
       allow read, write: if false;
     }
 

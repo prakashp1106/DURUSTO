@@ -1108,8 +1108,10 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
     }
 
-    const allowedAddress = canRevealExactAddress(req.status, isAssigned, isOwner) || (activeRole === 'ADMIN' && isAuthorizedAdmin);
-    if (allowedAddress) {
+    // Mission 04.1: Direct Firestore reads of `private/address` are strictly owner/admin only.
+    // Assigned professionals MUST use POST /api/address/requests/:requestId/disclose.
+    const allowedDirectPrivateAddressRead = isOwner || (activeRole === 'ADMIN' && isAuthorizedAdmin);
+    if (allowedDirectPrivateAddressRead) {
       getPrivateAddressFs(activeRequestId).then((addr) => {
         if (addr) setSubPrivateAddr((prev) => ({ ...prev, [activeRequestId]: addr }));
       });

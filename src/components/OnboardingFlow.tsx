@@ -14,7 +14,8 @@ import {
 import { useDurusto } from '../context/DurustoContext';
 import { getCategoryName, SERVICE_CATEGORIES } from '../data/categories';
 import { getLanguageMeta, tr } from '../data/i18n';
-import { formatVerifiedLocationLabel } from '../lib/locationSearch';
+import { formatVerifiedLocationLabel, isValidIndianPin } from '../lib/locationSearch';
+import { addressPrivacyApi } from '../lib/addressPrivacyClient';
 import {
   getOnboardingStageMeta,
   mapVerificationStatusToStage,
@@ -176,6 +177,22 @@ export const OnboardingFlow: React.FC = () => {
               true
             )
           : {};
+      if (mode === 'SUBMIT') {
+        const missingAddressParts: string[] = [];
+        if (!location.locality?.trim()) missingAddressParts.push('locality');
+        if (!location.city?.trim()) missingAddressParts.push('city');
+        if (!location.state?.trim()) missingAddressParts.push('state');
+        if (!isValidIndianPin(location.postalCode || '')) missingAddressParts.push('6-digit PIN code');
+        if (!location.buildingNumber?.trim()) missingAddressParts.push('building/house number');
+        if (!location.streetRoad?.trim()) missingAddressParts.push('street/road');
+        if (!location.landmark?.trim()) missingAddressParts.push('landmark');
+        if (!(location.completeAddress || location.fullAddress || '').trim()) {
+          missingAddressParts.push('complete address');
+        }
+        if (missingAddressParts.length > 0) {
+          errs.locality = `Please complete: ${missingAddressParts.join(', ')}.`;
+        }
+      }
       if (Object.keys(errs).length > 0) {
         setFieldErrors(errs);
         setFormError(tr(lang, 'valReviewHighlighted'));
@@ -183,6 +200,38 @@ export const OnboardingFlow: React.FC = () => {
       }
       setBusyMode(mode === 'DRAFT' ? 'draft' : 'submit');
       try {
+        // Store complete private address strictly in owner-isolated privateCustomerAddresses/{uid}
+        if (
+          location.locality?.trim() &&
+          location.city?.trim() &&
+          location.state?.trim() &&
+          isValidIndianPin(location.postalCode || '') &&
+          location.buildingNumber?.trim() &&
+          location.streetRoad?.trim() &&
+          location.landmark?.trim() &&
+          (location.completeAddress || location.fullAddress || '').trim()
+        ) {
+          const privRes = await addressPrivacyApi.savePrivateAddress({
+            locality: location.locality.trim(),
+            city: location.city.trim(),
+            state: location.state.trim(),
+            postalCode: (location.postalCode || '').trim(),
+            buildingNumber: location.buildingNumber.trim(),
+            streetRoad: location.streetRoad.trim(),
+            landmark: location.landmark.trim(),
+            completeAddress: (location.completeAddress || location.fullAddress || '').trim(),
+            latitude: location.latitude,
+            longitude: location.longitude,
+            placeId: location.placeId,
+            eLoc: location.eLoc,
+            localityVerified: location.localityVerified,
+            locationSource: location.locationSource,
+          });
+          if (!privRes.ok && mode === 'SUBMIT' && privRes.status !== 503) {
+            setFormError(privRes.message);
+            return;
+          }
+        }
         const res = await saveCustomerOnboarding({
           displayName: displayName.trim() || firebaseUser?.displayName || 'DURUSTO Member',
           mobile: mobile.trim(),
@@ -584,6 +633,8 @@ export const OnboardingFlow: React.FC = () => {
                 }}
                 title={isPro ? tr(lang, 'authOperatingLocality') : tr(lang, 'authPreferredLocality')}
                 showStreetAddress={false}
+                showDetailedAddressFields={!isPro}
+                hideExactCoords={isPro}
                 showConfirmButton
                 mapHeightClass="h-[220px]"
               />

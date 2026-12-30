@@ -14,7 +14,8 @@ import {
 import { useDurusto } from '../context/DurustoContext';
 import { getCategoryName, SERVICE_CATEGORIES } from '../data/categories';
 import { getLanguageMeta, tr } from '../data/i18n';
-import { formatVerifiedLocationLabel } from '../lib/locationSearch';
+import { formatVerifiedLocationLabel, isValidIndianPin } from '../lib/locationSearch';
+import { addressPrivacyApi } from '../lib/addressPrivacyClient';
 import { isValidIndianMobile } from '../lib/onboarding';
 import { isValidEmailAddress } from '../lib/firebaseAuthErrors';
 import { Button, Card, ErrorState, Input, Select, StatusBadge, Textarea } from './ui';
@@ -227,6 +228,22 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
     if (!formattedLocality || formattedLocality.length < 3) {
       nextErrors.locality = tr(lang, 'valLocationRequired');
     }
+    if (role === 'USER') {
+      const missingAddressParts: string[] = [];
+      if (!selectedLocation.locality?.trim()) missingAddressParts.push('locality');
+      if (!selectedLocation.city?.trim()) missingAddressParts.push('city');
+      if (!selectedLocation.state?.trim()) missingAddressParts.push('state');
+      if (!isValidIndianPin(selectedLocation.postalCode || '')) missingAddressParts.push('6-digit PIN code');
+      if (!selectedLocation.buildingNumber?.trim()) missingAddressParts.push('building/house number');
+      if (!selectedLocation.streetRoad?.trim()) missingAddressParts.push('street/road');
+      if (!selectedLocation.landmark?.trim()) missingAddressParts.push('landmark');
+      if (!(selectedLocation.completeAddress || selectedLocation.fullAddress || '').trim()) {
+        missingAddressParts.push('complete address');
+      }
+      if (missingAddressParts.length > 0) {
+        nextErrors.locality = `Please complete: ${missingAddressParts.join(', ')}.`;
+      }
+    }
     if (!termsAccepted) nextErrors.termsAccepted = tr(lang, 'valTermsRequired');
     if (role === 'SERVICE_PROFESSIONAL') {
       if (!residentialAddress.trim() || residentialAddress.trim().length < 8) {
@@ -259,6 +276,24 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
         if (!res.ok) {
           setError(res.error || tr(lang, 'valReviewHighlighted'));
           if (res.actionRequired) setActionRequired(res.actionRequired);
+        } else {
+          // Best-effort owner-isolated private address persistence after account creation
+          void addressPrivacyApi.savePrivateAddress({
+            locality: selectedLocation.locality.trim(),
+            city: (selectedLocation.city || '').trim(),
+            state: (selectedLocation.state || '').trim(),
+            postalCode: (selectedLocation.postalCode || '').trim(),
+            buildingNumber: (selectedLocation.buildingNumber || '').trim(),
+            streetRoad: (selectedLocation.streetRoad || '').trim(),
+            landmark: (selectedLocation.landmark || '').trim(),
+            completeAddress: (selectedLocation.completeAddress || selectedLocation.fullAddress || '').trim(),
+            latitude: selectedLocation.latitude,
+            longitude: selectedLocation.longitude,
+            placeId: selectedLocation.placeId,
+            eLoc: selectedLocation.eLoc,
+            localityVerified: selectedLocation.localityVerified,
+            locationSource: selectedLocation.locationSource,
+          });
         }
       } else if (role === 'SERVICE_PROFESSIONAL') {
         const res = await signUpProWithEmailPassword({
@@ -767,6 +802,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                           : tr(lang, 'authPreferredLocality')
                       }
                       showStreetAddress={false}
+                      showDetailedAddressFields={role === 'USER'}
+                      hideExactCoords={role === 'SERVICE_PROFESSIONAL'}
                       showConfirmButton
                       mapHeightClass="h-[220px]"
                     />

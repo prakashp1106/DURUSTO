@@ -417,7 +417,9 @@ async function main() {
         status: 'CONFIRMED', updatedAt: new Date(),
       });
     });
-    await assertSucceeds(getDoc(doc(pro1, 'serviceRequests', 'req_1', 'private', 'address')));
+    // Mission 04: Direct professional read on private/address MUST remain denied even after CONFIRMED.
+    // Assigned professionals retrieve addresses solely via POST /api/address/requests/:requestId/disclose.
+    await assertFails(getDoc(doc(pro1, 'serviceRequests', 'req_1', 'private', 'address')));
     await assertFails(getDoc(doc(pro2, 'serviceRequests', 'req_1', 'private', 'address')));
     // Cannot flip confirmed back to false
     await assertFails(updateDoc(doc(pro1, 'serviceRequests', 'req_1', 'agreements', 'v2'), {
@@ -427,8 +429,8 @@ async function main() {
     await assertSucceeds(updateDoc(doc(pro1, 'serviceRequests', 'req_1'), {
       status: 'PROVIDER_ARRIVED', updatedAt: serverTimestamp(),
     }));
-    await assertSucceeds(getDoc(doc(pro1, 'serviceRequests', 'req_1', 'private', 'address')));
-    console.log('PASS [6-7] Invalid transitions & direct client CONFIRMED bypass blocked, agreement v1->v2 locking, Admin-SDK CONFIRMED address release & PROVIDER_ARRIVED transition');
+    await assertFails(getDoc(doc(pro1, 'serviceRequests', 'req_1', 'private', 'address')));
+    console.log('PASS [6-7] Invalid transitions & direct client CONFIRMED bypass blocked, agreement v1->v2 locking, direct pro private/address read denied & PROVIDER_ARRIVED transition');
 
     // 8. REAL CONCURRENT ACCEPTANCE TRANSACTION TEST (two eligible pros race simultaneously)
     const dispatch = writeBatch(userA);
@@ -555,11 +557,17 @@ async function main() {
       serviceRadiusKm: 0, updatedAt: new Date(),
     }));
     await assertFails(updateDoc(doc(pro1, 'professionals', 'pro_1'), {
+      serviceRadiusKm: 8, updatedAt: new Date(),
+    }));
+    await assertFails(updateDoc(doc(pro1, 'professionals', 'pro_1'), {
+      serviceRadiusKm: 15, updatedAt: new Date(),
+    }));
+    await assertFails(updateDoc(doc(pro1, 'professionals', 'pro_1'), {
       serviceRadiusKm: 150, updatedAt: new Date(),
     }));
     await assertSucceeds(updateDoc(doc(pro1, 'professionals', 'pro_1'), {
       lat: 12.9716, lng: 77.6412, city: 'Bengaluru', state: 'Karnataka',
-      postalCode: '560038', eLoc: 'MMI001', serviceRadiusKm: 12,
+      postalCode: '560038', eLoc: 'MMI001', serviceRadiusKm: 7,
       formattedAddress: 'Indiranagar, Bengaluru', locationUpdatedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     }));
@@ -1856,6 +1864,114 @@ async function main() {
     await assertFails(getDoc(doc(admin, 'unmatchedCollection', 'doc_1')), '[27] admin:true denied unmatched collection (default deny)');
     await assertFails(getDoc(doc(developerAdmin, 'unmatchedCollection', 'doc_1')), '[27] developer:true denied unmatched collection (default deny)');
     console.log('PASS [27] Full-schema custom-claim-only admin matrix, negative claim/email denials & owner isolation verified');
+
+    // [28] Mission 04: privateCustomerAddresses owner isolation & addressShareAuthorizations server-only deny-all
+    await assertSucceeds(setDoc(doc(userA, 'privateCustomerAddresses', 'user_a'), {
+      uid: 'user_a',
+      locality: 'Karanjade, Panvel',
+      city: 'Navi Mumbai',
+      state: 'Maharashtra',
+      postalCode: '410206',
+      buildingNumber: 'Flat 302',
+      streetRoad: 'Sector 4 Main Road',
+      landmark: 'Near Bus Stop',
+      completeAddress: 'Flat 302, Sai Residency, Sector 4, Karanjade, Panvel 410206',
+      latitude: 18.9901,
+      longitude: 73.1175,
+      localityVerified: true,
+      locationSource: 'MANUAL',
+      updatedAt: serverTimestamp(),
+    }));
+    await assertAllowed(getDoc(doc(userA, 'privateCustomerAddresses', 'user_a')), '[28] owner userA read own privateCustomerAddresses');
+    await assertFails(getDoc(doc(userB, 'privateCustomerAddresses', 'user_a')), '[28] stranger userB denied privateCustomerAddresses');
+    await assertFails(getDoc(doc(pro1, 'privateCustomerAddresses', 'user_a')), '[28] pro1 denied privateCustomerAddresses');
+    await assertFails(getDoc(doc(admin, 'privateCustomerAddresses', 'user_a')), '[28] admin:true denied direct privateCustomerAddresses');
+    await assertFails(getDocs(collection(admin, 'privateCustomerAddresses')), '[28] admin:true denied listing privateCustomerAddresses');
+    await assertFails(setDoc(doc(userA, 'privateCustomerAddresses', 'user_a'), {
+      uid: 'user_a', locality: 'Karanjade', city: 'Panvel', state: 'Maharashtra',
+      postalCode: '4102', buildingNumber: '1', streetRoad: 'Main', landmark: 'Park',
+      completeAddress: '1 Main Park Karanjade', updatedAt: serverTimestamp(),
+    }), '[28] invalid 4-digit PIN rejected on privateCustomerAddresses');
+    await assertFails(setDoc(doc(userA, 'privateCustomerAddresses', 'user_a'), {
+      uid: 'user_a', locality: 'Karanjade', city: 'Panvel', state: 'Maharashtra',
+      postalCode: '010206', buildingNumber: '1', streetRoad: 'Main', landmark: 'Park',
+      completeAddress: '1 Main Park Karanjade', updatedAt: serverTimestamp(),
+    }), '[28] leading-zero Indian PIN 010206 rejected on privateCustomerAddresses');
+    await assertFails(setDoc(doc(userA, 'privateCustomerAddresses', 'user_a'), {
+      uid: 'user_a', locality: 'Karanjade', city: 'Panvel', state: 'Maharashtra',
+      postalCode: '410206', buildingNumber: '1', streetRoad: 'Main', landmark: 'Park',
+      completeAddress: '1 Main Park Karanjade', geohash: 'te7m2x', updatedAt: serverTimestamp(),
+    }), '[28] precision-6 geohash rejected on privateCustomerAddresses');
+    for (const badSrc of ['GPS', 'PHOTON', 'NOMINATIM', 'UNKNOWN_SRC']) {
+      await assertFails(setDoc(doc(userA, 'privateCustomerAddresses', 'user_a'), {
+        uid: 'user_a', locality: 'Karanjade', city: 'Panvel', state: 'Maharashtra',
+        postalCode: '410206', buildingNumber: '1', streetRoad: 'Main', landmark: 'Park',
+        completeAddress: '1 Main Park Karanjade', locationSource: badSrc, updatedAt: serverTimestamp(),
+      }), `[28] non-canonical locationSource ${badSrc} rejected`);
+    }
+    for (const okSrc of ['MAPPLS', 'PHOTON_OSM', 'NOMINATIM_OSM', 'INDIA_POST_PIN_API', 'MAP_PIN', 'MANUAL']) {
+      await assertSucceeds(setDoc(doc(userA, 'privateCustomerAddresses', 'user_a'), {
+        uid: 'user_a', locality: 'Karanjade', city: 'Panvel', state: 'Maharashtra',
+        postalCode: '410206', buildingNumber: 'Flat 302', streetRoad: 'Sector 4 Main Road',
+        landmark: 'Near Bus Stop', completeAddress: 'Flat 302, Sai Residency, Sector 4, Karanjade 410206',
+        geohash: 'te7m2', locationSource: okSrc, updatedAt: serverTimestamp(),
+      }));
+    }
+    await assertFails(setDoc(doc(userA, 'addressShareAuthorizations', 'req_1'), {
+      requestId: 'req_1', status: 'GRANTED',
+    }), '[28] client write to addressShareAuthorizations denied');
+    await assertFails(getDoc(doc(admin, 'addressShareAuthorizations', 'req_1')), '[28] admin:true read of addressShareAuthorizations denied');
+    console.log('PASS [28] Mission 04.1 privateCustomerAddresses isolation, PIN/source/geohash-5 bounds & addressShareAuthorizations deny-all verified');
+
+    // [29] Mission 04.1: Immutable booking addressSnapshot & public approxGeohash precision-5 cap
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'serviceRequests', 'req_1', 'private', 'addressSnapshot'), {
+        requestId: 'req_1',
+        customerUid: 'user_a',
+        snapshotVersion: 1,
+        locality: 'Karanjade, Panvel',
+        city: 'Navi Mumbai',
+        state: 'Maharashtra',
+        postalCode: '410206',
+        buildingNumber: 'Flat 302',
+        streetRoad: 'Sector 4 Main Road',
+        landmark: 'Near Bus Stop',
+        completeAddress: 'Flat 302, Sai Residency, Sector 4, Karanjade 410206',
+        approxGeohash: 'te7m2',
+        latitude: 18.9901,
+        longitude: 73.1175,
+        capturedAt: new Date(),
+        updatedAt: new Date(),
+      });
+    });
+    await assertAllowed(getDoc(doc(userA, 'serviceRequests', 'req_1', 'private', 'addressSnapshot')), '[29] owner userA read own addressSnapshot');
+    await assertAllowed(getDoc(doc(admin, 'serviceRequests', 'req_1', 'private', 'addressSnapshot')), '[29] admin:true read addressSnapshot');
+    await assertAllowed(getDoc(doc(developerAdmin, 'serviceRequests', 'req_1', 'private', 'addressSnapshot')), '[29] developer:true read addressSnapshot');
+    await assertFails(getDoc(doc(pro1, 'serviceRequests', 'req_1', 'private', 'addressSnapshot')), '[29] assigned pro1 denied direct addressSnapshot read');
+    await assertFails(getDoc(doc(userB, 'serviceRequests', 'req_1', 'private', 'addressSnapshot')), '[29] stranger userB denied addressSnapshot read');
+    await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_1', 'private', 'addressSnapshot'), {
+      requestId: 'req_1', snapshotVersion: 2, completeAddress: 'Tampered',
+    }), '[29] customer client write to addressSnapshot denied');
+    await assertFails(setDoc(doc(admin, 'serviceRequests', 'req_1', 'private', 'addressSnapshot'), {
+      requestId: 'req_1', snapshotVersion: 2, completeAddress: 'Admin client write',
+    }), '[29] admin:true client write to addressSnapshot denied');
+    await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_1', 'private', 'addressSnapshot'), {
+      completeAddress: 'Edited',
+    }), '[29] customer client update to addressSnapshot denied');
+    await assertFails(deleteDoc(doc(admin, 'serviceRequests', 'req_1', 'private', 'addressSnapshot')), '[29] admin:true client delete of addressSnapshot denied');
+    await assertFails(setDoc(doc(userA, 'serviceRequests', 'req_bad_gh6'), {
+      id: 'req_bad_gh6', repairId: 'REP-GH6', userId: 'user_a', userName: 'User A',
+      assignedProId: null, categoryId: 'plumbing', problemText: 'High-precision geohash leak attempt',
+      status: 'SUBMITTED', agreementVersion: 0, approxGeohash: 'te7m2x',
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }), '[29] precision-6 approxGeohash rejected on serviceRequests');
+    await assertSucceeds(setDoc(doc(userA, 'serviceRequests', 'req_ok_gh5'), {
+      id: 'req_ok_gh5', repairId: 'REP-GH5', userId: 'user_a', userName: 'User A',
+      assignedProId: null, categoryId: 'plumbing', problemText: 'Coarse precision-5 geohash allowed',
+      status: 'SUBMITTED', agreementVersion: 0, approxGeohash: 'te7m2',
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    console.log('PASS [29] Mission 04.1 immutable addressSnapshot owner/admin-read-only, pro-deny, write-deny & approxGeohash-5 cap verified');
 
     console.log('ALL FIRESTORE EMULATOR SECURITY, CONCURRENCY, AGREEMENT & IDEMPOTENCY TESTS PASSED.');
   } finally {

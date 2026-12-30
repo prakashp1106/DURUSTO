@@ -16,6 +16,10 @@
 import crypto from 'node:crypto';
 import { getAdminFirestore } from './authority';
 import { logSecurityEvent } from './security';
+import {
+  buildInvalidatedConsentPatch,
+  type AddressShareAuthorizationRecord,
+} from './addressPrivacy';
 import { canTransition } from '../src/lib/bookingStateMachine';
 import {
   addDaysToDateString,
@@ -394,6 +398,8 @@ export interface SchedulingTxContext {
   appendAuditEvent(event: SchedulingAuditEvent): Promise<void>;
   getIdempotencyReceipt(receiptId: string): Promise<SchedulingIdempotencyReceipt | null>;
   saveIdempotencyReceipt(receipt: SchedulingIdempotencyReceipt): Promise<void>;
+  getAddressShareAuth?(requestId: string): Promise<AddressShareAuthorizationRecord | null>;
+  saveAddressShareAuth?(record: AddressShareAuthorizationRecord): Promise<void>;
 }
 
 export interface SchedulingStore {
@@ -784,6 +790,16 @@ export function createFirestoreSchedulingStore(
             },
             async saveIdempotencyReceipt(receipt: SchedulingIdempotencyReceipt): Promise<void> {
               fTx.set(db.collection('schedulingIdempotency').doc(receipt.id), receipt);
+            },
+            async getAddressShareAuth(requestId: string): Promise<AddressShareAuthorizationRecord | null> {
+              const snap = await fTx.get(db.collection('addressShareAuthorizations').doc(requestId));
+              if (!snap.exists) return null;
+              return snap.data() as AddressShareAuthorizationRecord;
+            },
+            async saveAddressShareAuth(record: AddressShareAuthorizationRecord): Promise<void> {
+              fTx.set(db.collection('addressShareAuthorizations').doc(record.requestId), record, {
+                merge: false,
+              });
             },
           };
           return fn(ctx);
@@ -1344,10 +1360,13 @@ export async function createSlotProposal(input: {
 
   try {
     const store = getActiveSchedulingStore();
-    return await store.runAtomic(async (tx) => {
-      const [existingReceipt, booking] = await Promise.all([
+    const result = await store.runAtomic<
+      SchedulingResult<{ proposal: SlotProposalRecord; booking: SchedulingBookingDoc }>
+    >(async (tx) => {
+      const [existingReceipt, booking, existingAddressAuth] = await Promise.all([
         idem.spec ? tx.getIdempotencyReceipt(idem.spec.id) : Promise.resolve(null),
         tx.getBooking(input.requestId),
+        tx.getAddressShareAuth ? tx.getAddressShareAuth(input.requestId) : Promise.resolve(null),
       ]);
       if (idem.spec && existingReceipt) {
         return evaluateExistingReceipt(existingReceipt, idem.spec, now);
@@ -1470,7 +1489,18 @@ export async function createSlotProposal(input: {
         await tx.releaseLocksByIds(bookingLocksToRelease.map((l) => l.id));
       }
 
-      const patch: Partial<SchedulingBookingDoc> = {
+      const invalidatedAuth = buildInvalidatedConsentPatch({
+        existingAuth: existingAddressAuth,
+        reason: 'SLOT_CHANGED',
+        nowIso,
+      });
+      if (invalidatedAuth && tx.saveAddressShareAuth) {
+        await tx.saveAddressShareAuth(invalidatedAuth.auth);
+      }
+
+      const patch: Partial<SchedulingBookingDoc> & {
+        addressShareConsent?: NonNullable<typeof invalidatedAuth>['mirror'];
+      } = {
         status: 'SLOT_NEGOTIATION',
         slotProposalVersion: nextVersion,
         scheduledSlot: {
@@ -1483,6 +1513,7 @@ export async function createSlotProposal(input: {
         },
         // Invalidate previous agreement confirmations whenever the date/time changes
         ...(hadConfirmedState ? { userAgreedVersion: 0, proAgreedVersion: 0 } : {}),
+        ...(invalidatedAuth ? { addressShareConsent: invalidatedAuth.mirror } : {}),
         timeline: [
           ...booking.timeline,
           {
@@ -1539,6 +1570,7 @@ export async function createSlotProposal(input: {
         now
       );
     });
+    return result;
   } catch (err) {
     if (err instanceof SchedulingStoreUnavailableError) {
       return { ok: false, statusCode: 503, code: 'SCHEDULING_STORE_UNAVAILABLE', message: 'Scheduling service unavailable.' };
@@ -2083,10 +2115,17 @@ export async function cancelScheduledBooking(input: {
 
   try {
     const store = getActiveSchedulingStore();
-    return await store.runAtomic(async (tx) => {
-      const [existingReceipt, booking] = await Promise.all([
+    const result = await store.runAtomic<
+      SchedulingResult<{
+        booking: SchedulingBookingDoc;
+        releasedLockIds: string[];
+        idempotent: boolean;
+      }>
+    >(async (tx) => {
+      const [existingReceipt, booking, existingAddressAuth] = await Promise.all([
         idem.spec ? tx.getIdempotencyReceipt(idem.spec.id) : Promise.resolve(null),
         tx.getBooking(input.requestId),
+        tx.getAddressShareAuth ? tx.getAddressShareAuth(input.requestId) : Promise.resolve(null),
       ]);
       if (idem.spec && existingReceipt) {
         return evaluateExistingReceipt(existingReceipt, idem.spec, now);
@@ -2167,10 +2206,22 @@ export async function cancelScheduledBooking(input: {
         await tx.releaseLocksByIds(releasedLockIds);
       }
 
-      const patch: Partial<SchedulingBookingDoc> = {
+      const invalidatedCancelAuth = buildInvalidatedConsentPatch({
+        existingAuth: existingAddressAuth,
+        reason: 'BOOKING_CANCELLED',
+        nowIso,
+      });
+      if (invalidatedCancelAuth && tx.saveAddressShareAuth) {
+        await tx.saveAddressShareAuth(invalidatedCancelAuth.auth);
+      }
+
+      const patch: Partial<SchedulingBookingDoc> & {
+        addressShareConsent?: NonNullable<typeof invalidatedCancelAuth>['mirror'];
+      } = {
         status: 'CANCELLED',
         userAgreedVersion: 0,
         proAgreedVersion: 0,
+        ...(invalidatedCancelAuth ? { addressShareConsent: invalidatedCancelAuth.mirror } : {}),
         ...(booking.scheduledSlot
           ? {
               scheduledSlot: {
@@ -2230,6 +2281,7 @@ export async function cancelScheduledBooking(input: {
         now
       );
     });
+    return result;
   } catch (err) {
     if (err instanceof SchedulingStoreUnavailableError) {
       return {

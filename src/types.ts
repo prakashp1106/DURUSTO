@@ -57,6 +57,14 @@ export interface GeoCoordinates {
   longitude: number;
 }
 
+export type LocationSourceType =
+  | 'MAPPLS'
+  | 'PHOTON_OSM'
+  | 'NOMINATIM_OSM'
+  | 'INDIA_POST_PIN_API'
+  | 'MAP_PIN'
+  | 'MANUAL';
+
 export interface StructuredLocation {
   latitude?: number;
   longitude?: number;
@@ -67,7 +75,107 @@ export interface StructuredLocation {
   postalCode?: string;
   placeId?: string;
   eLoc?: string;
+  buildingNumber?: string;
+  streetRoad?: string;
+  landmark?: string;
+  completeAddress?: string;
+  localityVerified?: boolean;
+  locationSource?: LocationSourceType;
+  geohash?: string;
   locationUpdatedAt?: string;
+}
+
+/**
+ * Strictly owner-isolated private customer address stored in `privateCustomerAddresses/{uid}`.
+ * Never returned on public profiles, discovery cards, chat previews, notifications, or logs.
+ */
+export interface PrivateCustomerAddress {
+  uid: string;
+  locality: string;
+  city: string;
+  state: string;
+  postalCode: string;
+  completeAddress: string;
+  buildingNumber: string;
+  streetRoad: string;
+  landmark: string;
+  latitude?: number;
+  longitude?: number;
+  geohash?: string;
+  eLoc?: string;
+  placeId?: string;
+  localityVerified: boolean;
+  locationSource: LocationSourceType;
+  updatedAt: string;
+}
+
+/**
+ * Immutable, booking-scoped private address snapshot stored at
+ * `serviceRequests/{requestId}/private/addressSnapshot`.
+ * Updating the customer's profile address never mutates historical booking snapshots.
+ */
+export interface BookingAddressSnapshot {
+  requestId: string;
+  customerUid: string;
+  snapshotVersion: number;
+  locality: string;
+  city: string;
+  state: string;
+  postalCode: string;
+  buildingNumber: string;
+  streetRoad: string;
+  landmark: string;
+  completeAddress: string;
+  latitude?: number;
+  longitude?: number;
+  eLoc?: string;
+  placeId?: string;
+  localityVerified: boolean;
+  locationSource: LocationSourceType;
+  capturedAt: string;
+}
+
+export type AddressShareConsentStatus =
+  | 'NOT_GRANTED'
+  | 'GRANTED'
+  | 'REVOKED'
+  | 'INVALIDATED'
+  | 'EXPIRED';
+
+export interface AddressShareConsentState {
+  status: AddressShareConsentStatus;
+  consentId?: string;
+  grantedByUid?: string;
+  assignedProId?: string;
+  slotVersion?: number;
+  agreementVersion?: number;
+  snapshotVersion?: number;
+  grantedAt?: string;
+  revokedAt?: string;
+  invalidatedAt?: string;
+  invalidatedReason?: string;
+  expiresAt?: string;
+}
+
+/**
+ * Safe approximate request preview shown to nearby eligible professionals (5–7 km max).
+ * Strictly excludes house/flat/building number, street, landmark, complete address, and exact coords.
+ */
+export interface SafeNearbyRequestCard {
+  requestId: string;
+  repairId: string;
+  categoryId: string;
+  subtypeId?: string;
+  issueTitle: string;
+  status: string;
+  urgency?: string;
+  approxLocality: string;
+  approxCity: string;
+  approxState: string;
+  displaySubtitle: 'Nearby service request · Within your service area';
+  distanceBand: 'Within 5 km' | '5–7 km';
+  approxDistanceLabel: 'Within 5 km' | '5–7 km';
+  createdAt: string;
 }
 
 export interface SavedAddress extends StructuredLocation {
@@ -133,6 +241,7 @@ export interface ProfessionalProfile {
   placeId?: string;
   eLoc?: string;
   serviceRadiusKm?: number;
+  geohash?: string;
   locationUpdatedAt?: string;
   distanceKm: number;
   visitCharge: number;
@@ -344,8 +453,16 @@ export interface ServiceRequestRecord {
   agreements: AgreementVersion[];
   invitations: ProviderInvitation[];
   messages: ChatMessage[];
+  /** Public approximate locality summary ONLY (never street, flat, building, landmark, or exact coords). */
+  approxLocality?: string;
+  approxCity?: string;
+  approxState?: string;
+  approxGeohash?: string;
+  addressShareConsent?: AddressShareConsentState;
   privateAddress?: {
     fullAddress: string;
+    buildingNumber?: string;
+    streetRoad?: string;
     landmark?: string;
     contactPhone?: string;
     latitude?: number;

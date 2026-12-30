@@ -541,6 +541,23 @@ export const EN_DICT = {
   ctCopyBlockedEmail: 'Copy blocked by browser. Please copy manually: {email}',
   ctCopyBlockedMsg: 'Copy blocked by browser. Select and copy the message text manually.',
   ctEmailQuickPrefix: 'Email: {category}',
+  addrPrivacyNotice: 'Your complete address stays private and is shared only with your assigned professional after mutual booking confirmation and your explicit consent.',
+  addrBuildingLabel: 'Building / House / Flat Number',
+  addrStreetLabel: 'Street / Road / Lane',
+  addrLandmarkLabel: 'Landmark',
+  addrCompleteLabel: 'Complete Service Address',
+  addrConsentHeading: 'Share complete address with assigned professional',
+  addrConsentShareBtn: 'Share my complete address',
+  addrConsentRevokeBtn: 'Revoke address access',
+  addrConsentUpdating: 'Updating…',
+  addrConsentAuthorizing: 'Authorizing…',
+  addrDiscloseCheckBtn: 'View authorized service address',
+  addrDiscloseChecking: 'Checking authorization…',
+  addrNearbySubtitle: 'Nearby service request · Within your service area',
+  locPinManualPreserved: 'Verified area pin',
+  locRetryBtn: 'Retry',
+  locApproxOnlyNote: 'Approximate area pin',
+  addrCodeStatusRetry: 'Network error while checking verification code status. Retry when online.',
 } as const;
 
 export type TranslationKey = keyof typeof EN_DICT;

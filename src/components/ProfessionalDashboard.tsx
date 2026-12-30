@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { useDurusto } from '../context/DurustoContext';
 import { getCategoryName, SERVICE_CATEGORIES } from '../data/categories';
+import { tr } from '../data/i18n';
 import type { ProfessionalVerificationStatus, VerificationDocumentRecord } from '../types';
 import { SafeImage } from './SafeImage';
 import { BookingWorkspace } from './BookingWorkspace';
@@ -804,7 +805,15 @@ export const ProfessionalDashboard: React.FC = () => {
                             Requested slot: {formatSlotSummary(req.requestedSlot)}
                           </p>
                         )}
-                        <p className="mt-1 text-xs text-[var(--muted)]">Exact address hidden until both slot and agreement are confirmed.</p>
+                        <p className="mt-1.5 text-xs font-medium text-[var(--brand)]">
+                          {req.approxLocality || req.approxCity
+                            ? `${[req.approxLocality, req.approxCity, req.approxState].filter(Boolean).join(', ')} · `
+                            : ''}
+                          {tr(lang, 'addrNearbySubtitle')}
+                        </p>
+                        <p className="mt-1 text-xs text-[var(--muted)]">
+                          {tr(lang, 'addrPrivacyNotice')}
+                        </p>
                       </div>
                       <span className="font-mono-data text-sm font-semibold text-[var(--ink)]">₹{currentProProfile.visitCharge} visit</span>
                     </div>
@@ -1164,7 +1173,8 @@ export const ProfessionalDashboard: React.FC = () => {
               {/* Mappls Operating Location & Service Coverage Map */}
               <LocationPicker
                 title="Primary operating location & coverage preview"
-                radiusKm={currentProProfile.serviceRadiusKm ?? 10}
+                radiusKm={Math.min(Math.max(currentProProfile.serviceRadiusKm ?? 5, 1), 7)}
+                hideExactCoords
                 value={{
                   locality: currentProProfile.locality,
                   latitude: currentProProfile.lat,

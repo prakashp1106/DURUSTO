@@ -25,9 +25,12 @@ export interface IndianLocalityPlaceResult {
   postalCode: string;
   latitude: number;
   longitude: number;
+  eLoc?: string;
   placeType?: string;
   country: 'India';
-  source: 'PHOTON_OSM' | 'NOMINATIM_OSM';
+  source: 'MAPPLS' | 'PHOTON_OSM' | 'NOMINATIM_OSM';
+  attributionRequired?: boolean;
+  attributionText?: string;
 }
 
 export interface IndianReverseGeocodeResult {
@@ -39,8 +42,11 @@ export interface IndianReverseGeocodeResult {
   postalCode: string;
   latitude: number;
   longitude: number;
+  eLoc?: string;
   country: 'India';
-  source: 'PHOTON_OSM' | 'NOMINATIM_OSM';
+  source: 'MAPPLS' | 'PHOTON_OSM' | 'NOMINATIM_OSM';
+  attributionRequired?: boolean;
+  attributionText?: string;
 }
 
 export function isValidIndianPin(raw: string): boolean {
