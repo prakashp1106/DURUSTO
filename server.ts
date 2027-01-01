@@ -46,6 +46,7 @@ import {
   verifyBookingParticipant,
 } from './server/authority';
 import { verifyAuthoritativeConsent } from './server/consent';
+import { resolveVerifiedTermsStatus } from './server/terms';
 import {
   assertNoDemoOtpInProduction,
   defaultOtpService,
@@ -452,6 +453,59 @@ app.get(
       authFresh: authAgeSec <= reauthMaxAgeSec,
       revocationCheckEnabled: req.auth!.revocationCheckEnabled,
     });
+  }
+);
+
+// Owner-scoped Terms of Service status verification (works for USER, SERVICE_PROFESSIONAL,
+// and UID_ALLOWLIST_ONLY developer admins without requiring a Firestore profile doc or custom claim).
+app.get(
+  '/api/auth/terms-status',
+  securityAdminLimiter,
+  verifyFirebaseIdToken,
+  verifyAppCheck,
+  async (req: AuthedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = await resolveVerifiedTermsStatus({
+      uid: req.auth!.uid,
+      authMode: req.auth!.adminAuthMode,
+      adminAuthorized: req.auth!.isAdmin,
+      requestId: req.requestId,
+    });
+    return res.status(result.statusCode).json(result);
+  }
+);
+
+// Developer-admin Terms of Service verification endpoint (exact UID allowlist enforced;
+// strictly scoped to req.auth.uid — NEVER grants access to other users' consent records).
+app.get(
+  '/api/admin/terms-status',
+  securityAdminLimiter,
+  verifyFirebaseIdToken,
+  verifyAppCheck,
+  requireDeveloperAdmin,
+  async (req: AuthedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = await resolveVerifiedTermsStatus({
+      uid: req.auth!.uid,
+      authMode: req.auth!.adminAuthMode,
+      adminAuthorized: true,
+      requestId: req.requestId,
+    });
+    logSecurityEvent({
+      level: result.ok ? 'INFO' : 'WARN',
+      code: 'ADMIN_TERMS_STATUS_CHECKED',
+      requestId: req.requestId,
+      method: req.method,
+      path: req.path,
+      statusCode: result.statusCode,
+      meta: {
+        uid: req.auth!.uid,
+        authMode: req.auth!.adminAuthMode,
+        status: result.status,
+        code: result.code,
+      },
+    });
+    return res.status(result.statusCode).json(result);
   }
 );
 

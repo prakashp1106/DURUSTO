@@ -30,6 +30,8 @@ import {
   appendAuditLogFs,
   cancelScheduledBookingApi,
   checkAdminAuthorization,
+  checkDeterministicTermsRecordFs,
+  classifyConsentReadError,
   clearClientSchedulingIdempotencyKeys,
   closeCompetingInvitationsFs,
   confirmAgreementTx,
@@ -204,6 +206,14 @@ export interface AdminSessionMeta {
   authFresh: boolean;
 }
 
+export interface ConsentDiagnostic {
+  code: string;
+  operation: string;
+  path: string;
+  requestId?: string;
+  message: string;
+}
+
 interface DurustoContextValue {
   // Environment & theme
   lang: string;
@@ -352,6 +362,7 @@ interface DurustoContextValue {
   consentRecords: ConsentRecord[];
   consentLoading: boolean;
   consentError: string | null;
+  consentDiagnostic: ConsentDiagnostic | null;
   retryConsentSync: () => void;
   aiConsentStatus: AiConsentStatus | 'LOADING' | 'ERROR';
   termsStatus: TermsAcceptanceStatus | 'LOADING' | 'ERROR';
@@ -693,7 +704,21 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [liveConsentOwnerUid, setLiveConsentOwnerUid] = useState<string | null>(null);
   const [liveConsentLoadedUid, setLiveConsentLoadedUid] = useState<string | null>(null);
   const [liveConsentError, setLiveConsentError] = useState<string | null>(null);
+  const [liveConsentDiagnostic, setLiveConsentDiagnostic] = useState<ConsentDiagnostic | null>(null);
+  const [serverTermsFallback, setServerTermsFallback] = useState<{
+    uid: string;
+    status: TermsAcceptanceStatus;
+  } | null>(null);
   const [consentRetryTick, setConsentRetryTick] = useState(0);
+
+  // Refs synced synchronously so onIdTokenChanged never downgrades a server-verified
+  // UID_ALLOWLIST_ONLY developer admin session due to absent custom claims.
+  const adminSessionMetaRef = useRef<AdminSessionMeta | null>(null);
+  adminSessionMetaRef.current = adminSessionMeta;
+  const firebaseUserUidRef = useRef<string | null>(null);
+  firebaseUserUidRef.current = firebaseUser?.uid ?? null;
+  const activeRoleRef = useRef<AccountRole | null>(null);
+  activeRoleRef.current = activeRole;
 
   // Active request subcollection caches (live only)
   const [subMessages, setSubMessages] = useState<Record<string, ChatMessage[]>>({});
@@ -955,6 +980,8 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setLiveConsentOwnerUid(null);
         setLiveConsentLoadedUid(null);
         setLiveConsentError(null);
+        setLiveConsentDiagnostic(null);
+        setServerTermsFallback(null);
         setLiveFeedbackList([]);
       }
       setAuthReady(true);
@@ -969,15 +996,103 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setLiveConsentOwnerUid(null);
       setLiveConsentLoadedUid(null);
       setLiveConsentError(null);
+      setLiveConsentDiagnostic(null);
+      setServerTermsFallback(null);
       return;
     }
     const uid = firebaseUser.uid;
+    // Wait until Firebase Auth currentUser matches the React state UID before issuing rules-gated reads.
+    if (!auth.currentUser || auth.currentUser.uid !== uid) {
+      return;
+    }
     let active = true;
     // Immediately clear prior account's records before subscribing for the new UID
     setLiveConsents([]);
     setLiveConsentOwnerUid(uid);
     setLiveConsentLoadedUid(null);
     setLiveConsentError(null);
+    setLiveConsentDiagnostic(null);
+    setServerTermsFallback(null);
+
+    const runTermsFallback = async (listErr: unknown) => {
+      const listErrInfo = classifyConsentReadError(listErr);
+      // 1) Try direct owner-scoped deterministic document read (`getDoc` on `consentRecords/terms_<uid>_...`)
+      try {
+        const directCheck = await checkDeterministicTermsRecordFs(uid, TERMS_VERSION);
+        if (!active || auth.currentUser?.uid !== uid) return;
+        if (directCheck.found) {
+          setLiveConsents([directCheck.record]);
+          setLiveConsentOwnerUid(uid);
+          setLiveConsentError(null);
+          setLiveConsentDiagnostic(null);
+          setServerTermsFallback(null);
+          setLiveConsentLoadedUid(uid);
+          return;
+        }
+        // Firestore confirmed the deterministic Terms record truly does not exist -> show real Terms dialog.
+        setLiveConsents([]);
+        setLiveConsentOwnerUid(uid);
+        setLiveConsentError(null);
+        setLiveConsentDiagnostic(null);
+        setServerTermsFallback({ uid, status: 'REQUIRED' });
+        setLiveConsentLoadedUid(uid);
+        return;
+      } catch (getErr) {
+        if (!active || auth.currentUser?.uid !== uid) return;
+        // 2) Try secure server endpoint scoped strictly to the verified Firebase ID token.
+        const endpoint =
+          activeRoleRef.current === 'ADMIN' ? '/api/admin/terms-status' : '/api/auth/terms-status';
+        try {
+          const res = await authorizedFetch(endpoint, { method: 'GET', cache: 'no-store' });
+          const reqId = res.headers.get('x-request-id') || undefined;
+          const body = (await res.json().catch(() => ({}))) as {
+            ok?: boolean;
+            status?: TermsAcceptanceStatus | 'ERROR';
+            code?: string;
+            requestId?: string;
+            message?: string;
+          };
+          if (!active || auth.currentUser?.uid !== uid) return;
+          if (
+            res.ok &&
+            body.ok &&
+            (body.status === 'ACCEPTED' || body.status === 'REQUIRED' || body.status === 'UPDATE_REQUIRED')
+          ) {
+            setServerTermsFallback({ uid, status: body.status });
+            setLiveConsentError(null);
+            setLiveConsentDiagnostic(null);
+            setLiveConsentLoadedUid(uid);
+            return;
+          }
+          const getErrInfo = classifyConsentReadError(getErr);
+          const diagCode = body.code || getErrInfo.code || listErrInfo.code;
+          const diagMsg = listErrInfo.isPermissionDenied
+            ? 'Firestore denied reading your consentRecords and server-side verification is unavailable. Deploy updated firestore.rules (owner read on /consentRecords) and retry.'
+            : body.message || getErrInfo.message || listErrInfo.message;
+          setLiveConsentError(diagMsg);
+          setLiveConsentDiagnostic({
+            code: diagCode,
+            operation: 'list / get consentRecords',
+            path: 'consentRecords (userId == self)',
+            requestId: body.requestId || reqId,
+            message: diagMsg,
+          });
+          setLiveConsentLoadedUid(uid);
+          clearAiConsentHint(uid);
+        } catch {
+          if (!active || auth.currentUser?.uid !== uid) return;
+          setLiveConsentError(listErrInfo.message);
+          setLiveConsentDiagnostic({
+            code: listErrInfo.code,
+            operation: 'list / get consentRecords',
+            path: 'consentRecords (userId == self)',
+            message: listErrInfo.message,
+          });
+          setLiveConsentLoadedUid(uid);
+          clearAiConsentHint(uid);
+        }
+      }
+    };
 
     const unsub = subscribeUserConsents(
       uid,
@@ -987,6 +1102,8 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setLiveConsentOwnerUid(uid);
         setLiveConsentLoadedUid(uid);
         setLiveConsentError(null);
+        setLiveConsentDiagnostic(null);
+        setServerTermsFallback(null);
         // Mirror strictly as non-authoritative UX hint (never read as proof of consent)
         const aiEval = evaluateAiConsentStatus(records, PRIVACY_NOTICE_VERSION);
         if (aiEval.status === 'GRANTED' && aiEval.latestRecord) {
@@ -997,9 +1114,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
       },
       (err) => {
         if (!active || auth.currentUser?.uid !== uid) return;
-        setLiveConsentError(extractErrorMessage(err));
-        setLiveConsentLoadedUid(uid);
-        clearAiConsentHint(uid);
+        void runTermsFallback(err);
       }
     );
 
@@ -1014,9 +1129,19 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const unsub = onIdTokenChanged(auth, async (user) => {
       if (!user) {
         setIsAuthorizedAdmin(false);
+        setAdminSessionMeta(null);
         return;
       }
       if (signingInRef.current) return;
+      // Preserve active server-verified UID_ALLOWLIST_ONLY developer session across token refreshes
+      // for the exact same signed-in Firebase UID (no custom claim exists on Starter Tier).
+      if (
+        adminSessionMetaRef.current?.authMode === 'UID_ALLOWLIST_ONLY' &&
+        firebaseUserUidRef.current === user.uid &&
+        activeRoleRef.current === 'ADMIN'
+      ) {
+        return;
+      }
       const nextIsAdmin = await checkAdminAuthorization(user);
       if (auth.currentUser?.uid !== user.uid) return;
       setIsAuthorizedAdmin(nextIsAdmin);
@@ -2008,6 +2133,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     isLive && firebaseUser?.uid && liveConsentLoadedUid !== firebaseUser.uid
   );
   const consentError = isLive ? liveConsentError : null;
+  const consentDiagnostic = isLive ? liveConsentDiagnostic : null;
 
   const retryConsentSync = useCallback(() => {
     setConsentRetryTick((n) => n + 1);
@@ -2024,11 +2150,14 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const termsStatus = useMemo<TermsAcceptanceStatus | 'LOADING' | 'ERROR'>(() => {
     if (isLive) {
       if (consentLoading) return 'LOADING';
+      if (serverTermsFallback && serverTermsFallback.uid === firebaseUser?.uid) {
+        return serverTermsFallback.status;
+      }
       if (consentError) return 'ERROR';
     }
     const legacyAcceptedAt = isLive ? liveUser?.termsAcceptedAt : undefined;
     return evaluateTermsAcceptance(scopedConsentRecords, TERMS_VERSION, legacyAcceptedAt).status;
-  }, [isLive, consentLoading, consentError, scopedConsentRecords, liveUser?.termsAcceptedAt]);
+  }, [isLive, consentLoading, consentError, serverTermsFallback, firebaseUser?.uid, scopedConsentRecords, liveUser?.termsAcceptedAt]);
 
   const needsOnboarding = useMemo<boolean>(() => {
     if (!isLive || !firebaseUser || !activeRole || activeRole === 'ADMIN') return false;
@@ -2132,11 +2261,14 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
             setLiveConsentOwnerUid(firebaseUser.uid);
             setLiveConsentLoadedUid(firebaseUser.uid);
             setLiveConsentError(null);
+            setLiveConsentDiagnostic(null);
+            setServerTermsFallback(null);
             return { ok: true };
           } catch (err) {
+            const info = classifyConsentReadError(err);
             return {
               ok: false,
-              error: extractErrorMessage(err) || 'Could not record Terms acceptance. Please try again.',
+              error: info.message || 'Could not record Terms acceptance. Please try again.',
             };
           }
         }
@@ -4210,6 +4342,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
         consentRecords: scopedConsentRecords,
         consentLoading,
         consentError,
+        consentDiagnostic,
         retryConsentSync,
         aiConsentStatus,
         termsStatus,

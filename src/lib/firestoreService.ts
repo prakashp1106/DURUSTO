@@ -1712,6 +1712,79 @@ export async function saveConsentRecordFs(rec: ConsentRecord): Promise<void> {
   }
 }
 
+export interface ConsentReadErrorInfo {
+  code: string;
+  message: string;
+  isPermissionDenied: boolean;
+}
+
+export function classifyConsentReadError(err: unknown): ConsentReadErrorInfo {
+  const rawCode =
+    err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+      ? String((err as { code: string }).code)
+      : '';
+  const rawMsg = err instanceof Error ? err.message : String(err || '');
+  const lower = `${rawCode} ${rawMsg}`.toLowerCase();
+  const isPermissionDenied =
+    rawCode === 'permission-denied' ||
+    lower.includes('permission-denied') ||
+    lower.includes('missing or insufficient permissions');
+  if (isPermissionDenied) {
+    return {
+      code: 'PERMISSION_DENIED',
+      message: 'Missing or insufficient permissions reading your consentRecords.',
+      isPermissionDenied: true,
+    };
+  }
+  if (lower.includes('unavailable') || lower.includes('offline') || lower.includes('network')) {
+    return {
+      code: 'STORE_UNAVAILABLE',
+      message: 'Consent storage is temporarily unreachable. Please check your connection and retry.',
+      isPermissionDenied: false,
+    };
+  }
+  return {
+    code: rawCode ? rawCode.toUpperCase().replace(/[^A-Z0-9_]/g, '_') : 'CONSENT_READ_FAILED',
+    message: 'Unable to load your Terms acceptance record right now.',
+    isPermissionDenied: false,
+  };
+}
+
+/**
+ * Single owner-scoped deterministic Terms document read (`getDoc`).
+ * Avoids requiring a `list` query when verifying current TERMS_VERSION acceptance.
+ * Returns `{ found: false }` strictly when Firestore confirms the document does not exist;
+ * throws on permission or network errors so callers fail closed.
+ */
+export async function checkDeterministicTermsRecordFs(
+  userId: string,
+  termsVersion: string
+): Promise<{ found: true; record: ConsentRecord } | { found: false; id: string }> {
+  const id = buildDeterministicTermsRecordId(userId, termsVersion);
+  const ref = doc(db, 'consentRecords', id);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) {
+    return { found: false, id };
+  }
+  const data = snap.data();
+  if (data.userId !== userId || data.purposeId !== 'TERMS_OF_SERVICE') {
+    throw Object.assign(new Error('Consent record ownership mismatch.'), { code: 'permission-denied' });
+  }
+  return {
+    found: true,
+    record: {
+      id: snap.id,
+      userId: String(data.userId),
+      purposeId: 'TERMS_OF_SERVICE',
+      granted: Boolean(data.granted),
+      noticeVersion: String(data.noticeVersion || ''),
+      source: (data.source as ConsentRecord['source']) || 'SIGNUP_NOTICE',
+      recordedAt: toIso(data.recordedAt),
+      ...(data.withdrawnAt ? { withdrawnAt: toIso(data.withdrawnAt) } : {}),
+    },
+  };
+}
+
 /**
  * Records affirmative Terms of Service acceptance for an exact version in the
  * append-only consentRecords collection using a deterministic ID so repeated or
@@ -1725,17 +1798,27 @@ export async function recordTermsAcceptanceFs(
   const id = buildDeterministicTermsRecordId(userId, termsVersion);
   const ref = doc(db, 'consentRecords', id);
   try {
-    const existing = await getDoc(ref);
-    if (existing.exists()) {
-      const data = existing.data();
-      if (
-        data.userId === userId &&
-        data.purposeId === 'TERMS_OF_SERVICE' &&
-        data.noticeVersion === termsVersion &&
-        data.granted === true &&
-        !data.withdrawnAt
-      ) {
-        return { id, alreadyAccepted: true };
+    try {
+      const existing = await getDoc(ref);
+      if (existing.exists()) {
+        const data = existing.data();
+        if (
+          data.userId === userId &&
+          data.purposeId === 'TERMS_OF_SERVICE' &&
+          data.noticeVersion === termsVersion &&
+          data.granted === true &&
+          !data.withdrawnAt
+        ) {
+          return { id, alreadyAccepted: true };
+        }
+      }
+    } catch (precheckErr) {
+      // On older deployed rules where reading a non-existent document (`resource == null`)
+      // throws permission-denied, proceed to append-only `setDoc` create so Firestore's
+      // `allow create` rule enforces email verification, ownership, schema & serverTimestamp.
+      const classified = classifyConsentReadError(precheckErr);
+      if (!classified.isPermissionDenied) {
+        throw precheckErr;
       }
     }
     await setDoc(ref, {
@@ -1767,7 +1850,8 @@ export async function recordTermsAcceptanceFs(
     } catch {
       // fall through to report original error
     }
-    handleFirestoreError(err, OperationType.CREATE, `consentRecords/${id}`);
+    const classified = classifyConsentReadError(err);
+    throw new Error(classified.message);
   }
 }
 
@@ -1806,7 +1890,7 @@ export function subscribeUserConsents(
       );
     },
     (err) => {
-      console.warn('consentRecords listener error:', err);
+      console.warn('consentRecords listener error:', classifyConsentReadError(err).code);
       onError?.(err);
     }
   );

@@ -1234,8 +1234,12 @@ service cloud.firestore {
 
     // ---- India Regulatory Compliance & Privacy Collections ----
     match /consentRecords/{recordId} {
-      allow get: if isValidId(recordId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(recordId) && isSignedIn()
+        && (isAdmin()
+          || (resource != null && resource.data.userId == request.auth.uid)
+          || (resource == null && recordId.size() >= 6 && recordId[0:6] == 'terms_'));
+      allow list: if isSignedIn()
+        && (resource.data.userId == request.auth.uid || isAdmin());
       allow create: if isValidId(recordId) && isEmailVerified()
         && isValidConsentRecord(incoming(), recordId)
         && incoming().userId == request.auth.uid

@@ -21,6 +21,7 @@ export const TermsAcceptanceDialog: React.FC = () => {
     needsOnboarding,
     termsStatus,
     consentError,
+    consentDiagnostic,
     retryConsentSync,
     acceptCurrentTerms,
     openPolicyViewer,
@@ -106,10 +107,31 @@ export const TermsAcceptanceDialog: React.FC = () => {
             className="flex items-start gap-2 rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200"
           >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <p className="leading-relaxed">
-              {consentError || 'We could not load your Terms acceptance record from the server.'}
-            </p>
+            <div className="space-y-1">
+              <p className="leading-relaxed">
+                {consentError || 'We could not load your Terms acceptance record from the server.'}
+              </p>
+            </div>
           </div>
+          {consentDiagnostic && (
+            <dl
+              data-testid="terms-diagnostic-panel"
+              className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-xl border border-[var(--line)] bg-[var(--surface-subtle)] p-3 text-[11px] text-[var(--muted)]"
+            >
+              <dt className="font-semibold text-[var(--ink)]">Code</dt>
+              <dd className="font-mono-data break-all">{consentDiagnostic.code}</dd>
+              <dt className="font-semibold text-[var(--ink)]">Operation</dt>
+              <dd className="font-mono-data break-all">{consentDiagnostic.operation}</dd>
+              <dt className="font-semibold text-[var(--ink)]">Path</dt>
+              <dd className="font-mono-data break-all">{consentDiagnostic.path}</dd>
+              {consentDiagnostic.requestId && (
+                <>
+                  <dt className="font-semibold text-[var(--ink)]">Request ID</dt>
+                  <dd className="font-mono-data break-all">{consentDiagnostic.requestId}</dd>
+                </>
+              )}
+            </dl>
+          )}
           <div className="flex flex-wrap items-center justify-end gap-2">
             <Button
               variant="secondary"

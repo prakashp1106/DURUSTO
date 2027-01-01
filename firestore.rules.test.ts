@@ -17,10 +17,13 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
+  query,
   runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { deleteApp, initializeApp as initializeAdminApp } from 'firebase-admin/app';
@@ -1499,6 +1502,29 @@ async function main() {
       // owner reads own TERMS_OF_SERVICE acceptance
       await assertSucceeds(
         getDoc(doc(userA, 'consentRecords', termsDocId))
+      );
+      // owner can check a non-existent deterministic terms_ doc cleanly (returns exists() == false, not PERMISSION_DENIED)
+      await assertSucceeds(
+        getDoc(doc(userA, 'consentRecords', 'terms_user_a_nonexistent_2026-12-v99'))
+      );
+      // non-terms missing doc read remains denied for non-admins
+      await assertFails(
+        getDoc(doc(userA, 'consentRecords', 'cns_nonexistent_probe')),
+        'non-terms missing consentRecords probe denied'
+      );
+      // owner can execute userId-scoped list query (exact query used by subscribeUserConsents)
+      await assertSucceeds(
+        getDocs(query(collection(userA, 'consentRecords'), where('userId', '==', 'user_a'), limit(100)))
+      );
+      // other user cannot list user_a's consentRecords
+      await assertFails(
+        getDocs(query(collection(userB, 'consentRecords'), where('userId', '==', 'user_a'), limit(100))),
+        'cross-user consentRecords list query denied'
+      );
+      // unauthenticated cannot list consentRecords
+      await assertFails(
+        getDocs(query(collection(unauth, 'consentRecords'), where('userId', '==', 'user_a'), limit(100))),
+        'unauthenticated consentRecords list query denied'
       );
       await assertFails(
         getDoc(doc(userB, 'consentRecords', termsDocId)),
