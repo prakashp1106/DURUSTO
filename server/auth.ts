@@ -28,20 +28,41 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+export type AdminAuthMode = 'CLAIMS_AND_UID' | 'UID_ALLOWLIST_ONLY';
+
+export type AdminMfaStatus =
+  | 'VERIFIED_ON_TOKEN'
+  | 'UNAVAILABLE_STARTER_TIER'
+  | 'REQUIRED_NOT_VERIFIED';
+
 export type DeveloperAdminDenialReason =
   | 'OK'
   | 'UNAUTHENTICATED'
   | 'ALLOWLIST_EMPTY'
   | 'UID_NOT_ALLOWLISTED'
+  | 'EMAIL_UNVERIFIED'
   | 'MISSING_DEVELOPER_CLAIM'
   | 'MFA_REQUIRED';
 
 export interface DeveloperAdminDecision {
   allowed: boolean;
   reason: DeveloperAdminDenialReason;
+  authMode: AdminAuthMode;
   uidAllowlisted: boolean;
   hasDeveloperClaim: boolean;
   mfaVerified: boolean;
+  mfaStatus: AdminMfaStatus;
+}
+
+/**
+ * Resolves the server-only admin authorization mode.
+ * - Default (strict): `CLAIMS_AND_UID` (requires exact UID allowlist AND admin/developer custom claim).
+ * - Billing-free opt-in: `UID_ALLOWLIST_ONLY` (requires exact UID allowlist, verified Firebase ID token,
+ *   and `email_verified === true`; zero email matching, zero client trust, MFA reported honestly).
+ */
+export function getAdminAuthMode(rawEnv?: string): AdminAuthMode {
+  const value = (rawEnv ?? process.env.ADMIN_AUTH_MODE ?? '').trim().toLowerCase();
+  return value === 'uid_allowlist_only' ? 'UID_ALLOWLIST_ONLY' : 'CLAIMS_AND_UID';
 }
 
 export function getDeveloperAdminUidAllowlist(rawEnv?: string): Set<string> {
@@ -58,17 +79,27 @@ export function getDeveloperAdminUidAllowlist(rawEnv?: string): Set<string> {
 
 /**
  * Pure, deny-by-default developer admin evaluator.
- * Requires ALL of:
+ *
+ * Strict mode (`CLAIMS_AND_UID`, default) requires:
  *   1. Verified Firebase UID present in exact `DEVELOPER_ADMIN_UIDS` allowlist
  *   2. Server-issued boolean custom claim (`admin === true || developer === true`)
  *   3. Second-factor MFA claim (`firebase.sign_in_second_factor`) when `REQUIRE_ADMIN_MFA=true`
- * Never trusts email, display name, request headers, body fields, or localStorage.
+ *
+ * Billing-free Starter Tier mode (`ADMIN_AUTH_MODE=uid_allowlist_only`) requires:
+ *   1. Verified Firebase UID present in exact `DEVELOPER_ADMIN_UIDS` allowlist
+ *   2. Verified Firebase ID token with `email_verified === true` (defense-in-depth; NEVER matches email strings)
+ *   3. Second-factor MFA claim when `REQUIRE_ADMIN_MFA=true`
+ *
+ * Never trusts email strings, display name, request headers, body fields, Firestore role docs, or localStorage.
  */
 export function evaluateDeveloperAdminAccess(
   claims: Record<string, unknown> | null | undefined,
   uid: string | null | undefined,
-  options?: { allowlistRaw?: string; requireMfa?: boolean }
+  options?: { allowlistRaw?: string; requireMfa?: boolean; authMode?: AdminAuthMode }
 ): DeveloperAdminDecision {
+  const authMode = options?.authMode ?? getAdminAuthMode();
+  const requireMfa = options?.requireMfa ?? process.env.REQUIRE_ADMIN_MFA === 'true';
+
   if (
     !uid ||
     typeof uid !== 'string' ||
@@ -79,59 +110,89 @@ export function evaluateDeveloperAdminAccess(
     return {
       allowed: false,
       reason: 'UNAUTHENTICATED',
+      authMode,
       uidAllowlisted: false,
       hasDeveloperClaim: false,
       mfaVerified: false,
+      mfaStatus: requireMfa ? 'REQUIRED_NOT_VERIFIED' : authMode === 'UID_ALLOWLIST_ONLY' ? 'UNAVAILABLE_STARTER_TIER' : 'REQUIRED_NOT_VERIFIED',
     };
   }
   const allowlist = getDeveloperAdminUidAllowlist(options?.allowlistRaw);
   const uidAllowlisted = allowlist.has(uid);
   const hasDeveloperClaim = isAuthorizedAdminTokenClaims(claims);
   const mfaVerified = isAdminMfaVerified(claims);
-  const requireMfa = options?.requireMfa ?? process.env.REQUIRE_ADMIN_MFA === 'true';
+  const mfaStatus: AdminMfaStatus = mfaVerified
+    ? 'VERIFIED_ON_TOKEN'
+    : requireMfa
+      ? 'REQUIRED_NOT_VERIFIED'
+      : authMode === 'UID_ALLOWLIST_ONLY'
+        ? 'UNAVAILABLE_STARTER_TIER'
+        : 'REQUIRED_NOT_VERIFIED';
 
   if (allowlist.size === 0) {
     return {
       allowed: false,
       reason: 'ALLOWLIST_EMPTY',
+      authMode,
       uidAllowlisted: false,
       hasDeveloperClaim,
       mfaVerified,
+      mfaStatus,
     };
   }
   if (!uidAllowlisted) {
     return {
       allowed: false,
       reason: 'UID_NOT_ALLOWLISTED',
+      authMode,
       uidAllowlisted: false,
       hasDeveloperClaim,
       mfaVerified,
+      mfaStatus,
     };
   }
-  if (!hasDeveloperClaim) {
+  if (authMode === 'UID_ALLOWLIST_ONLY') {
+    if (claims.email_verified !== true) {
+      return {
+        allowed: false,
+        reason: 'EMAIL_UNVERIFIED',
+        authMode,
+        uidAllowlisted: true,
+        hasDeveloperClaim,
+        mfaVerified,
+        mfaStatus,
+      };
+    }
+  } else if (!hasDeveloperClaim) {
     return {
       allowed: false,
       reason: 'MISSING_DEVELOPER_CLAIM',
+      authMode,
       uidAllowlisted: true,
       hasDeveloperClaim: false,
       mfaVerified,
+      mfaStatus,
     };
   }
   if (requireMfa && !mfaVerified) {
     return {
       allowed: false,
       reason: 'MFA_REQUIRED',
+      authMode,
       uidAllowlisted: true,
-      hasDeveloperClaim: true,
+      hasDeveloperClaim,
       mfaVerified: false,
+      mfaStatus: 'REQUIRED_NOT_VERIFIED',
     };
   }
   return {
     allowed: true,
     reason: 'OK',
+    authMode,
     uidAllowlisted: true,
-    hasDeveloperClaim: true,
+    hasDeveloperClaim,
     mfaVerified,
+    mfaStatus,
   };
 }
 
@@ -140,10 +201,13 @@ export interface VerifiedAuthContext {
   email: string | null;
   emailVerified: boolean;
   isAdmin: boolean;
+  adminAuthMode: AdminAuthMode;
   adminDenialReason: DeveloperAdminDenialReason;
   hasDeveloperClaim: boolean;
   uidAllowlisted: boolean;
   mfaVerified: boolean;
+  mfaStatus: AdminMfaStatus;
+  revocationCheckEnabled: boolean;
   claims: DecodedIdToken;
   authTime: number;
   issuedAt: number;
@@ -364,10 +428,13 @@ export async function verifyFirebaseIdToken(
       email,
       emailVerified,
       isAdmin: adminDecision.allowed,
+      adminAuthMode: adminDecision.authMode,
       adminDenialReason: adminDecision.reason,
       hasDeveloperClaim: adminDecision.hasDeveloperClaim,
       uidAllowlisted: adminDecision.uidAllowlisted,
       mfaVerified: adminDecision.mfaVerified,
+      mfaStatus: adminDecision.mfaStatus,
+      revocationCheckEnabled: checkRevoked,
       claims: decoded,
       authTime: decoded.auth_time,
       issuedAt: decoded.iat,
@@ -492,6 +559,7 @@ export function requireAdmin(req: AuthedRequest, res: Response, next: NextFuncti
       statusCode: 403,
       meta: {
         uid: req.auth.uid,
+        authMode: req.auth.adminAuthMode,
         reason: req.auth.adminDenialReason,
       },
     });
@@ -505,6 +573,42 @@ export function requireAdmin(req: AuthedRequest, res: Response, next: NextFuncti
 }
 
 export const requireDeveloperAdmin = requireAdmin;
+
+/**
+ * Additional guard for highest-assurance routes that MUST require server-issued
+ * custom claims (`admin: true` or `developer: true`) and cannot run in billing-free
+ * UID-allowlist-only Starter Tier mode.
+ */
+export function requireStrongAdminClaims(req: AuthedRequest, res: Response, next: NextFunction): void {
+  if (!req.auth) {
+    res.status(401).json({
+      code: 'AUTH_REQUIRED',
+      error: 'Authentication is required.',
+    });
+    return;
+  }
+  if (!req.auth.isAdmin || !req.auth.hasDeveloperClaim) {
+    logSecurityEvent({
+      level: 'WARN',
+      code: 'ADMIN_STRONG_CLAIM_REQUIRED',
+      requestId: req.requestId,
+      method: req.method,
+      path: req.path,
+      statusCode: 403,
+      meta: {
+        uid: req.auth.uid,
+        authMode: req.auth.adminAuthMode,
+        hasDeveloperClaim: req.auth.hasDeveloperClaim,
+      },
+    });
+    res.status(403).json({
+      code: 'ADMIN_CUSTOM_CLAIM_REQUIRED',
+      error: 'This operation requires server-issued administrator custom claims.',
+    });
+    return;
+  }
+  next();
+}
 
 export function getAdminReauthMaxAgeSec(): number {
   const configured = Number(process.env.ADMIN_REAUTH_MAX_AGE_SEC);
@@ -638,6 +742,9 @@ export function getAuthSecurityStatus() {
       (appletConfig.recaptchaSiteKey || '').trim()
   );
 
+  const adminAuthMode = getAdminAuthMode();
+  const requireMfa = process.env.REQUIRE_ADMIN_MFA === 'true';
+
   return {
     projectId: PROJECT_ID || 'NOT_CONFIGURED',
     firebaseAdminSdkInitialized: getApps().length > 0,
@@ -649,8 +756,18 @@ export function getAuthSecurityStatus() {
           : 'IMPLEMENTED_IAM_FREE_NOT_LIVE_VERIFIED'
         : 'NOT_INITIALIZED',
     revocationCheckMode: checkRevoked ? 'ENABLED_REQUIRES_IAM' : 'DISABLED_IAM_FREE_DEFAULT',
+    revocationCheckEnabled: checkRevoked,
+    adminAuthMode,
+    billingFreeStarterTierMode: adminAuthMode === 'UID_ALLOWLIST_ONLY',
+    directFirestoreAdminRequiresClaims: true,
+    sessionStrategy: 'IN_MEMORY_BEARER_ID_TOKEN',
     developerUidAllowlistCount: getDeveloperAdminUidAllowlist().size,
-    developerMfaRequired: process.env.REQUIRE_ADMIN_MFA === 'true',
+    developerMfaRequired: requireMfa,
+    developerMfaStatus: requireMfa
+      ? 'REQUIRED_NOT_VERIFIED'
+      : adminAuthMode === 'UID_ALLOWLIST_ONLY'
+        ? 'UNAVAILABLE_STARTER_TIER'
+        : 'OPTIONAL_NOT_VERIFIED',
     adminReauthMaxAgeSec: getAdminReauthMaxAgeSec(),
     adminEmailFallbackEnabled: false,
     demoAdminAccessAllowed: false,

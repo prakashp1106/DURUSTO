@@ -421,7 +421,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 {role === 'SERVICE_PROFESSIONAL'
                   ? tr(lang, 'authProPendingNote')
                   : role === 'ADMIN'
-                    ? 'Privileged access is restricted to allowlisted developer accounts with a server-issued admin or developer claim.'
+                    ? 'Privileged access is restricted to exact server-allowlisted developer Firebase UIDs verified cryptographically by the backend.'
                     : tr(lang, 'authCustomerSimpleNote')}
               </p>
             </div>
@@ -544,7 +544,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 </button>
               </div>
               <p className="text-[11px] leading-relaxed">
-                MFA status: {verifiedDevIdentity.mfaVerified ? 'Verified on this sign-in' : 'Not enrolled / not verified on this sign-in'}. Provision this exact UID with server-issued claims and add it to DEVELOPER_ADMIN_UIDS on Render.
+                MFA status: {verifiedDevIdentity.mfaVerified ? 'Verified on this sign-in' : 'Not active / unavailable on Starter Tier'}. Add this exact UID to DEVELOPER_ADMIN_UIDS on Render (with ADMIN_AUTH_MODE=&quot;uid_allowlist_only&quot; on Starter Tier, or with server-issued custom claims on an upgraded project).
               </p>
             </div>
           )}

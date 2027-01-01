@@ -48,6 +48,7 @@ export const AdminDashboard: React.FC = () => {
     toggleDark,
     isSandboxMode,
     isAuthorizedAdmin,
+    adminSessionMeta,
     dbError,
     clearDbError,
     professionals,
@@ -65,9 +66,55 @@ export const AdminDashboard: React.FC = () => {
   const [loadingDocsFor, setLoadingDocsFor] = useState<Record<string, boolean>>({});
   const [docsErrorByPro, setDocsErrorByPro] = useState<Record<string, string>>({});
   const [expandedBookingId, setExpandedBookingId] = useState<string | null>(null);
+  const [liveAdminSession, setLiveAdminSession] = useState<{
+    authMode: 'CLAIMS_AND_UID' | 'UID_ALLOWLIST_ONLY';
+    hasCustomClaim: boolean;
+    mfaVerified: boolean;
+    mfaStatus: string;
+    revocationCheckEnabled: boolean;
+    directFirestoreAdminEnabled: boolean;
+    privateCustomerAddressesExposed: boolean;
+    authFresh: boolean;
+    reauthMaxAgeSec: number;
+  } | null>(null);
+  const [codeReadiness, setCodeReadiness] = useState<{
+    inAppCodeSecretConfigured: boolean;
+    mode: string;
+  } | null>(null);
+
+  const effectiveAdminMeta = liveAdminSession ?? adminSessionMeta;
+  const directFirestoreEnabled = effectiveAdminMeta ? effectiveAdminMeta.directFirestoreAdminEnabled : true;
+
+  useEffect(() => {
+    if (isSandboxMode || !isAuthorizedAdmin) return;
+    let cancelled = false;
+    authorizedFetch('/api/admin/session', { cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const body = (await res.json()) as NonNullable<typeof liveAdminSession>;
+        if (!cancelled) setLiveAdminSession(body);
+      })
+      .catch(() => {});
+    authorizedFetch('/api/verification-codes/status', { cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const body = (await res.json()) as { inAppCodeSecretConfigured: boolean; mode: string };
+        if (!cancelled) setCodeReadiness(body);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isSandboxMode, isAuthorizedAdmin]);
 
   const handleLoadPrivateDocs = async (proId: string) => {
-    if (isSandboxMode) return;
+    if (isSandboxMode || !directFirestoreEnabled) {
+      setDocsErrorByPro((p) => ({
+        ...p,
+        [proId]: 'Direct Firestore private document reads require Firebase Auth custom claims (locked in billing-free UID-allowlist mode).',
+      }));
+      return;
+    }
     setLoadingDocsFor((p) => ({ ...p, [proId]: true }));
     setDocsErrorByPro((p) => {
       const next = { ...p };
@@ -273,6 +320,66 @@ export const AdminDashboard: React.FC = () => {
         {dbError && (
           <ErrorState compact message={dbError} onDismiss={clearDbError} />
         )}
+
+        {effectiveAdminMeta && (
+          <div
+            role="status"
+            data-testid="admin-auth-mode-banner"
+            className={`rounded-2xl border p-4 text-xs space-y-2 ${
+              effectiveAdminMeta.authMode === 'UID_ALLOWLIST_ONLY'
+                ? 'border-[var(--amber)]/50 bg-[var(--amber-soft)] text-[var(--amber-ink)]'
+                : 'border-[var(--line)] bg-[var(--surface)] text-[var(--ink)]'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-semibold flex items-center gap-1.5">
+                {effectiveAdminMeta.authMode === 'UID_ALLOWLIST_ONLY' ? (
+                  <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--brand)]" aria-hidden="true" />
+                )}
+                <span>
+                  {effectiveAdminMeta.authMode === 'UID_ALLOWLIST_ONLY'
+                    ? 'Billing-Free UID Allowlist Mode (Starter Tier — Limited Privileges)'
+                    : 'Full Developer Admin Mode (UID Allowlist + Custom Claims)'}
+                </span>
+              </p>
+              <span className="font-mono-data text-[11px] opacity-85">
+                Auth freshness: {effectiveAdminMeta.authFresh ? 'Fresh' : 'Re-auth required for sensitive actions'} ({Math.round(effectiveAdminMeta.reauthMaxAgeSec / 60)}m window)
+              </span>
+            </div>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3 text-[11px] leading-relaxed">
+              <p>
+                <strong>Custom claims:</strong> {effectiveAdminMeta.hasCustomClaim ? 'Active' : 'Not issued (Starter Tier)'}
+              </p>
+              <p>
+                <strong>MFA:</strong>{' '}
+                {effectiveAdminMeta.mfaVerified
+                  ? 'Verified on token'
+                  : effectiveAdminMeta.mfaStatus === 'UNAVAILABLE_STARTER_TIER'
+                    ? 'Unavailable / not active on Starter Tier'
+                    : 'Not verified on this sign-in'}
+              </p>
+              <p>
+                <strong>Revocation lookup:</strong>{' '}
+                {effectiveAdminMeta.revocationCheckEnabled ? 'Enabled' : 'Disabled (1h token expiry + re-auth)'}
+              </p>
+              <p>
+                <strong>Direct Firestore admin reads:</strong>{' '}
+                {effectiveAdminMeta.directFirestoreAdminEnabled ? 'Enabled (claim-verified)' : 'Locked by firestore.rules'}
+              </p>
+              <p>
+                <strong>Customer private addresses:</strong> Never exposed
+              </p>
+              {codeReadiness && (
+                <p>
+                  <strong>Verification codes:</strong>{' '}
+                  {codeReadiness.inAppCodeSecretConfigured ? 'Secret configured' : 'Ephemeral/unconfigured'}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
         <div className="flex gap-2 md:hidden overflow-x-auto pb-1">
           {([
             { id: 'verifications', label: 'Verifications', icon: ClipboardCheck },
@@ -348,11 +455,18 @@ export const AdminDashboard: React.FC = () => {
                       {!isSandboxMode && (
                         <button
                           type="button"
-                          disabled={Boolean(loadingDocsFor[pro.uid])}
+                          disabled={Boolean(loadingDocsFor[pro.uid]) || !directFirestoreEnabled}
+                          title={!directFirestoreEnabled ? 'Requires Firebase Auth custom claims (locked in Starter Tier mode)' : undefined}
                           onClick={() => handleLoadPrivateDocs(pro.uid)}
-                          className="min-h-[30px] rounded-lg border border-[var(--line)] px-2.5 text-[11px] font-medium text-[var(--ink)] hover:border-[var(--brand)] disabled:opacity-60 cursor-pointer"
+                          className="min-h-[30px] rounded-lg border border-[var(--line)] px-2.5 text-[11px] font-medium text-[var(--ink)] hover:border-[var(--brand)] disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                         >
-                          {loadingDocsFor[pro.uid] ? 'Loading...' : pro.uid in privateDocsByPro ? 'Refresh docs' : 'Inspect private docs'}
+                          {!directFirestoreEnabled
+                            ? 'Locked (claims required)'
+                            : loadingDocsFor[pro.uid]
+                              ? 'Loading...'
+                              : pro.uid in privateDocsByPro
+                                ? 'Refresh docs'
+                                : 'Inspect private docs'}
                         </button>
                       )}
                     </div>

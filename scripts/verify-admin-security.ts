@@ -21,8 +21,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
   evaluateDeveloperAdminAccess,
+  getAdminAuthMode,
   requireAdmin,
   requireRecentAuth,
+  requireStrongAdminClaims,
   type AuthedRequest,
 } from '../server/auth';
 import {
@@ -409,7 +411,139 @@ async function runProvisionTests() {
   assert.equal(deniedRes.ok, false);
   assert.equal(deniedRes.code, 'PERMISSION_DENIED');
 
-  console.log('ALL 18 DEVELOPER-ONLY ADMIN SECURITY & PROVISIONING TEST CASES PASSED (incl. /api/auth/identity, resolveActorRole fix, sandbox guard, claim preservation, revocation & IAM error handling).');
+  // Case 19: Default mode is strictly CLAIMS_AND_UID; only exact 'uid_allowlist_only' enables Starter Tier mode
+  assert.equal(getAdminAuthMode(''), 'CLAIMS_AND_UID');
+  assert.equal(getAdminAuthMode('invalid_mode'), 'CLAIMS_AND_UID');
+  assert.equal(getAdminAuthMode('claims_and_uid'), 'CLAIMS_AND_UID');
+  assert.equal(getAdminAuthMode('uid_allowlist_only'), 'UID_ALLOWLIST_ONLY');
+  assert.equal(getAdminAuthMode('  UID_ALLOWLIST_ONLY  '), 'UID_ALLOWLIST_ONLY');
+
+  // Case 20: Billing-free UID_ALLOWLIST_ONLY allows exact UID + verified email, reports MFA honestly as UNAVAILABLE_STARTER_TIER
+  const starterAllowed = evaluateDeveloperAdminAccess(
+    { email: 'owner@example.com', email_verified: true, auth_time: NOW },
+    DEV_UID,
+    { allowlistRaw: ALLOWLIST, authMode: 'UID_ALLOWLIST_ONLY', requireMfa: false }
+  );
+  assert.equal(starterAllowed.allowed, true);
+  assert.equal(starterAllowed.reason, 'OK');
+  assert.equal(starterAllowed.authMode, 'UID_ALLOWLIST_ONLY');
+  assert.equal(starterAllowed.hasDeveloperClaim, false);
+  assert.equal(starterAllowed.mfaVerified, false);
+  assert.equal(starterAllowed.mfaStatus, 'UNAVAILABLE_STARTER_TIER');
+
+  // Arbitrary Google account denied even in UID_ALLOWLIST_ONLY mode
+  const starterOther = evaluateDeveloperAdminAccess(
+    { email: 'random@example.com', email_verified: true, auth_time: NOW },
+    OTHER_UID,
+    { allowlistRaw: ALLOWLIST, authMode: 'UID_ALLOWLIST_ONLY', requireMfa: false }
+  );
+  assert.equal(starterOther.allowed, false);
+  assert.equal(starterOther.reason, 'UID_NOT_ALLOWLISTED');
+
+  // Empty allowlist still denies in UID_ALLOWLIST_ONLY mode
+  const starterEmpty = evaluateDeveloperAdminAccess(
+    { email: 'owner@example.com', email_verified: true, auth_time: NOW },
+    DEV_UID,
+    { allowlistRaw: '', authMode: 'UID_ALLOWLIST_ONLY', requireMfa: false }
+  );
+  assert.equal(starterEmpty.allowed, false);
+  assert.equal(starterEmpty.reason, 'ALLOWLIST_EMPTY');
+
+  // Case 21: Unverified email is denied in UID_ALLOWLIST_ONLY mode (defense-in-depth)
+  const starterUnverified = evaluateDeveloperAdminAccess(
+    { email: 'owner@example.com', email_verified: false, auth_time: NOW },
+    DEV_UID,
+    { allowlistRaw: ALLOWLIST, authMode: 'UID_ALLOWLIST_ONLY', requireMfa: false }
+  );
+  assert.equal(starterUnverified.allowed, false);
+  assert.equal(starterUnverified.reason, 'EMAIL_UNVERIFIED');
+
+  // If REQUIRE_ADMIN_MFA=true is enabled even in UID_ALLOWLIST_ONLY mode, missing MFA MUST fail closed
+  const starterMfaReq = evaluateDeveloperAdminAccess(
+    { email: 'owner@example.com', email_verified: true, auth_time: NOW },
+    DEV_UID,
+    { allowlistRaw: ALLOWLIST, authMode: 'UID_ALLOWLIST_ONLY', requireMfa: true }
+  );
+  assert.equal(starterMfaReq.allowed, false);
+  assert.equal(starterMfaReq.reason, 'MFA_REQUIRED');
+  assert.equal(starterMfaReq.mfaStatus, 'REQUIRED_NOT_VERIFIED');
+
+  // Case 22: requireStrongAdminClaims rejects UID_ALLOWLIST_ONLY sessions without custom claims
+  {
+    const reqWeak = {
+      method: 'POST',
+      path: '/api/admin/high-assurance',
+      auth: {
+        uid: DEV_UID,
+        isAdmin: true,
+        adminAuthMode: 'UID_ALLOWLIST_ONLY',
+        hasDeveloperClaim: false,
+      },
+    } as unknown as AuthedRequest;
+    const resWeak = makeMockRes();
+    let nextCalled = false;
+    requireStrongAdminClaims(reqWeak, resWeak as never, () => { nextCalled = true; });
+    assert.equal(nextCalled, false);
+    assert.equal(resWeak.statusCode, 403);
+
+    const reqStrong = {
+      method: 'POST',
+      path: '/api/admin/high-assurance',
+      auth: {
+        uid: DEV_UID,
+        isAdmin: true,
+        adminAuthMode: 'CLAIMS_AND_UID',
+        hasDeveloperClaim: true,
+      },
+    } as unknown as AuthedRequest;
+    const resStrong = makeMockRes();
+    let strongNext = false;
+    requireStrongAdminClaims(reqStrong, resStrong as never, () => { strongNext = true; });
+    assert.equal(strongNext, true);
+  }
+
+  // Case 23: Zero customer private address exposure & no Firestore admins/{uid} or hardcoded UID bypass
+  {
+    const serverSrc = fs.readFileSync('server.ts', 'utf8');
+    const addrPrivacySrc = fs.readFileSync('server/addressPrivacy.ts', 'utf8');
+    const ctxSrc = fs.readFileSync('src/context/DurustoContext.tsx', 'utf8');
+    const adminDashSrc = fs.readFileSync('src/components/AdminDashboard.tsx', 'utf8');
+    const rulesSrc = fs.readFileSync('firestore.rules', 'utf8');
+    const renderYaml = fs.readFileSync('render.yaml', 'utf8');
+
+    assert.ok(addrPrivacySrc.includes('ADMIN_CONSENT_IMPERSONATION_FORBIDDEN'), 'Admins must never grant/revoke customer address consent');
+    assert.ok(serverSrc.includes('privateCustomerAddressesExposed: false'), '/api/admin/session & /api/auth/identity must state zero customer address exposure');
+    assert.ok(ctxSrc.includes('hasDirectFirestoreAdmin'), 'Client must gate direct Firestore admin reads/writes on custom claims');
+    assert.equal(ctxSrc.includes("localStorage.setItem('adminSessionMeta"), false, 'adminSessionMeta must never be stored in localStorage');
+    assert.ok(adminDashSrc.includes('admin-auth-mode-banner'), 'AdminDashboard must render honest auth mode & Starter Tier limitation banner');
+    assert.ok(adminDashSrc.includes('Locked (claims required)'), 'AdminDashboard must lock private verification doc inspection without custom claims');
+    assert.equal(rulesSrc.includes('DEVELOPER_ADMIN_UIDS'), false, 'firestore.rules cannot and must not rely on env vars');
+    assert.equal(rulesSrc.includes('ADMIN_AUTH_MODE'), false, 'firestore.rules must remain claim-only');
+    assert.equal(rulesSrc.includes("get(/databases/$(database)/documents/admins/"), false, 'firestore.rules must not trust writable /admins/{uid} docs');
+    assert.ok(renderYaml.includes('key: ADMIN_AUTH_MODE'), 'render.yaml must declare ADMIN_AUTH_MODE');
+  }
+
+  // Case 24: Owner-supplied developer UID must NOT be hardcoded in any checked runtime/config file
+  {
+    const forbiddenUidRe = new RegExp(['3MtBJs7TJOP', '1MUmSVyyn2Nx7v3n1'].join(''));
+    for (const file of [
+      'server/auth.ts',
+      'server.ts',
+      'src/lib/adminAuth.ts',
+      'src/context/DurustoContext.tsx',
+      'src/components/AdminDashboard.tsx',
+      'src/components/AuthPortal.tsx',
+      'firestore.rules',
+      'render.yaml',
+      '.env.example',
+      'scripts/provision-developer-admin.ts',
+    ]) {
+      const content = fs.readFileSync(file, 'utf8');
+      assert.equal(forbiddenUidRe.test(content), false, `${file} must NEVER hardcode the owner developer UID`);
+    }
+  }
+
+  console.log('ALL 24 DEVELOPER-ONLY ADMIN SECURITY & BILLING-FREE TEST CASES PASSED (incl. UID_ALLOWLIST_ONLY, email_verified gate, MFA honesty, requireStrongAdminClaims, zero address/UID leaks & firestore.rules integrity).');
 }
 
 runProvisionTests().catch((err) => {

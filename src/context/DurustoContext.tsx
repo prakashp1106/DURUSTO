@@ -191,6 +191,19 @@ type AgreementTermsInput = Pick<
   | 'notes'
 >;
 
+export interface AdminSessionMeta {
+  authMode: 'CLAIMS_AND_UID' | 'UID_ALLOWLIST_ONLY';
+  hasCustomClaim: boolean;
+  mfaVerified: boolean;
+  mfaStatus: 'VERIFIED_ON_TOKEN' | 'UNAVAILABLE_STARTER_TIER' | 'REQUIRED_NOT_VERIFIED';
+  revocationCheckEnabled: boolean;
+  directFirestoreAdminEnabled: boolean;
+  privateCustomerAddressesExposed: boolean;
+  authAgeSec: number;
+  reauthMaxAgeSec: number;
+  authFresh: boolean;
+}
+
 interface DurustoContextValue {
   // Environment & theme
   lang: string;
@@ -213,6 +226,7 @@ interface DurustoContextValue {
   activeRole: AccountRole | null;
   isSandboxMode: boolean;
   isAuthorizedAdmin: boolean;
+  adminSessionMeta: AdminSessionMeta | null;
   dbLoading: boolean;
   dbError: string | null;
   clearDbError: () => void;
@@ -265,8 +279,12 @@ interface DurustoContextValue {
     uid?: string;
     emailVerified?: boolean;
     mfaVerified?: boolean;
+    mfaStatus?: 'VERIFIED_ON_TOKEN' | 'UNAVAILABLE_STARTER_TIER' | 'REQUIRED_NOT_VERIFIED';
+    authMode?: 'CLAIMS_AND_UID' | 'UID_ALLOWLIST_ONLY';
+    hasCustomClaim?: boolean;
     adminAuthorized: boolean;
     authAgeSec?: number;
+    reauthMaxAgeSec?: number;
     authFresh?: boolean;
     error?: string;
     code?: string;
@@ -592,6 +610,9 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [activeRole, setActiveRole] = useState<AccountRole | null>(null);
   const [isSandboxMode, setIsSandboxMode] = useState(false);
   const [isAuthorizedAdmin, setIsAuthorizedAdmin] = useState(false);
+  // Strictly in-memory server-verified developer admin posture (NEVER persisted to localStorage/sessionStorage).
+  const [adminSessionMeta, setAdminSessionMeta] = useState<AdminSessionMeta | null>(null);
+  const hasDirectFirestoreAdmin = isAuthorizedAdmin && (adminSessionMeta ? adminSessionMeta.hasCustomClaim : true);
   const [dbLoading, setDbLoading] = useState(false);
   const [dbError, setDbError] = useState<string | null>(null);
   const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
@@ -919,6 +940,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setLiveOwnPro(null);
         setActiveRole(null);
         setIsAuthorizedAdmin(false);
+        setAdminSessionMeta(null);
         setLivePros([]);
         setLiveUserReqs([]);
         setLiveAssignedReqs([]);
@@ -1035,12 +1057,14 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     }));
 
-    if (activeRole === 'ADMIN' && isAuthorizedAdmin) {
+    if (activeRole === 'ADMIN' && hasDirectFirestoreAdmin) {
       unsubs.push(subscribeAllRequestsAdmin((list) => {
         setLiveAdminReqs(list);
         setDbLoading(false);
       }));
       unsubs.push(subscribeAuditLogsAdmin((logs) => setLiveAuditLogs(logs)));
+    } else if (activeRole === 'ADMIN') {
+      setDbLoading(false);
     } else if (activeRole === 'SERVICE_PROFESSIONAL') {
       unsubs.push(subscribeProAssignedRequests(firebaseUser.uid, (list) => {
         setLiveAssignedReqs(list);
@@ -1066,7 +1090,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return () => {
       unsubs.forEach((fn) => fn());
     };
-  }, [isLive, firebaseUser, activeRole, isAuthorizedAdmin]);
+  }, [isLive, firebaseUser, activeRole, isAuthorizedAdmin, hasDirectFirestoreAdmin]);
 
   // Customer auto-syncs competing PENDING invitations -> CLOSED_OTHER_ACCEPTED once a pro accepts
   useEffect(() => {
@@ -1099,8 +1123,8 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const isOwner = req.userId === firebaseUser.uid;
     const isAssigned = req.assignedProId === firebaseUser.uid;
-    const canViewPrivateThread = isOwner || isAssigned || (activeRole === 'ADMIN' && isAuthorizedAdmin);
-    const canListInvitations = isOwner || (activeRole === 'ADMIN' && isAuthorizedAdmin);
+    const canViewPrivateThread = isOwner || isAssigned || (activeRole === 'ADMIN' && hasDirectFirestoreAdmin);
+    const canListInvitations = isOwner || (activeRole === 'ADMIN' && hasDirectFirestoreAdmin);
 
     const unsub = subscribeRequestSubcollections(
       activeRequestId,
@@ -1120,9 +1144,9 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
     }
 
-    // Mission 04.1: Direct Firestore reads of `private/address` are strictly owner/admin only.
-    // Assigned professionals MUST use POST /api/address/requests/:requestId/disclose.
-    const allowedDirectPrivateAddressRead = isOwner || (activeRole === 'ADMIN' && isAuthorizedAdmin);
+    // Mission 04.1/04.3: Direct Firestore reads of `private/address` require owner or custom-claim admin.
+    // Billing-free UID_ALLOWLIST_ONLY admins NEVER attempt direct reads of customer private addresses.
+    const allowedDirectPrivateAddressRead = isOwner || (activeRole === 'ADMIN' && hasDirectFirestoreAdmin);
     if (allowedDirectPrivateAddressRead) {
       getPrivateAddressFs(activeRequestId).then((addr) => {
         if (addr) setSubPrivateAddr((prev) => ({ ...prev, [activeRequestId]: addr }));
@@ -1146,6 +1170,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     activeRequestId,
     activeRole,
     isAuthorizedAdmin,
+    hasDirectFirestoreAdmin,
     liveAdminReqs,
     liveUserReqs,
     liveAssignedReqs,
@@ -1215,6 +1240,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
       setFirebaseUser(user);
       setIsAuthorizedAdmin(session.isAuthorizedAdmin);
+      setAdminSessionMeta(null);
       setLiveUser(session.userProfile);
       setLiveOwnPro(session.proProfile);
       setActiveRole(session.role);
@@ -1263,8 +1289,12 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     uid?: string;
     emailVerified?: boolean;
     mfaVerified?: boolean;
+    mfaStatus?: 'VERIFIED_ON_TOKEN' | 'UNAVAILABLE_STARTER_TIER' | 'REQUIRED_NOT_VERIFIED';
+    authMode?: 'CLAIMS_AND_UID' | 'UID_ALLOWLIST_ONLY';
+    hasCustomClaim?: boolean;
     adminAuthorized: boolean;
     authAgeSec?: number;
+    reauthMaxAgeSec?: number;
     authFresh?: boolean;
     error?: string;
     code?: string;
@@ -1284,6 +1314,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
       if (!res.ok) {
         await fbSignOut(auth).catch(() => {});
+        setAdminSessionMeta(null);
         const body = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
         return {
           ok: false,
@@ -1297,15 +1328,33 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
         uid: string;
         emailVerified: boolean;
         mfaVerified: boolean;
+        mfaStatus?: 'VERIFIED_ON_TOKEN' | 'UNAVAILABLE_STARTER_TIER' | 'REQUIRED_NOT_VERIFIED';
+        authMode?: 'CLAIMS_AND_UID' | 'UID_ALLOWLIST_ONLY';
+        hasCustomClaim?: boolean;
+        revocationCheckEnabled?: boolean;
+        directFirestoreAdminEnabled?: boolean;
+        privateCustomerAddressesExposed?: boolean;
         adminAuthorized: boolean;
         authAgeSec: number;
+        reauthMaxAgeSec?: number;
         authFresh: boolean;
       };
+
+      const nextAuthMode = identity.authMode ?? 'CLAIMS_AND_UID';
+      const nextHasCustomClaim = Boolean(identity.hasCustomClaim);
+      const nextMfaStatus =
+        identity.mfaStatus ??
+        (identity.mfaVerified
+          ? 'VERIFIED_ON_TOKEN'
+          : nextAuthMode === 'UID_ALLOWLIST_ONLY'
+            ? 'UNAVAILABLE_STARTER_TIER'
+            : 'REQUIRED_NOT_VERIFIED');
 
       if (!identity.adminAuthorized) {
         // Deny-by-default: zero privileges granted, zero Firestore docs created, sign out cleanly.
         await fbSignOut(auth).catch(() => {});
         setIsAuthorizedAdmin(false);
+        setAdminSessionMeta(null);
         setActiveRole(null);
         setLiveUser(null);
         setLiveOwnPro(null);
@@ -1314,55 +1363,87 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
           uid: identity.uid,
           emailVerified: identity.emailVerified,
           mfaVerified: identity.mfaVerified,
+          mfaStatus: nextMfaStatus,
+          authMode: nextAuthMode,
+          hasCustomClaim: nextHasCustomClaim,
           adminAuthorized: false,
           authAgeSec: identity.authAgeSec,
+          reauthMaxAgeSec: identity.reauthMaxAgeSec,
           authFresh: identity.authFresh,
         };
       }
 
-      // Server verified UID allowlist + custom claim (+ MFA when required): hydrate admin portal.
-      const session = await ensureAndHydrateAccount(user, 'ADMIN', lang, {
-        forceTokenRefresh: false,
-      });
-      if (!session.isAuthorizedAdmin) {
-        await fbSignOut(auth).catch(() => {});
-        return {
-          ok: false,
-          uid: identity.uid,
-          emailVerified: identity.emailVerified,
-          mfaVerified: identity.mfaVerified,
-          adminAuthorized: false,
-          code: 'CLAIM_SYNC_PENDING',
-          error: 'Token claim synchronization is pending. Sign in again to refresh.',
-        };
+      const sessionMeta: AdminSessionMeta = {
+        authMode: nextAuthMode,
+        hasCustomClaim: nextHasCustomClaim,
+        mfaVerified: Boolean(identity.mfaVerified),
+        mfaStatus: nextMfaStatus,
+        revocationCheckEnabled: Boolean(identity.revocationCheckEnabled),
+        directFirestoreAdminEnabled: Boolean(identity.directFirestoreAdminEnabled && nextHasCustomClaim),
+        privateCustomerAddressesExposed: false,
+        authAgeSec: identity.authAgeSec,
+        reauthMaxAgeSec: identity.reauthMaxAgeSec ?? 900,
+        authFresh: identity.authFresh,
+      };
+
+      if (nextHasCustomClaim) {
+        // Full claim mode: verify client claim matches before enabling direct Firestore admin reads.
+        const session = await ensureAndHydrateAccount(user, 'ADMIN', lang, {
+          forceTokenRefresh: false,
+        });
+        if (!session.isAuthorizedAdmin) {
+          await fbSignOut(auth).catch(() => {});
+          setAdminSessionMeta(null);
+          return {
+            ok: false,
+            uid: identity.uid,
+            emailVerified: identity.emailVerified,
+            mfaVerified: identity.mfaVerified,
+            mfaStatus: nextMfaStatus,
+            authMode: nextAuthMode,
+            hasCustomClaim: false,
+            adminAuthorized: false,
+            code: 'CLAIM_SYNC_PENDING',
+            error: 'Token claim synchronization is pending. Sign in again to refresh.',
+          };
+        }
+        setLiveUser(session.userProfile);
+        appendAuditLogFs({
+          id: uid('log'),
+          actorId: user.uid,
+          actorRole: 'ADMIN',
+          action: 'DEVELOPER_ADMIN_SIGN_IN',
+          targetType: 'ACCOUNT',
+          targetId: user.uid,
+          summary: 'Developer administrator authenticated via server-verified UID allowlist + custom claim.',
+          createdAt: nowIso(),
+        }).catch(() => {});
+      } else {
+        // Billing-free UID_ALLOWLIST_ONLY Starter Tier mode:
+        // Do NOT create/write any client-side `/users` or `/admins` role document.
+        // Direct Firestore admin reads/writes remain locked by `firestore.rules`.
+        setLiveUser(null);
       }
 
       setFirebaseUser(user);
       setIsAuthorizedAdmin(true);
-      setLiveUser(session.userProfile);
+      setAdminSessionMeta(sessionMeta);
       setLiveOwnPro(null);
       setActiveRole('ADMIN');
       setIsSandboxMode(false);
       setRoleMismatchNotice(null);
-
-      appendAuditLogFs({
-        id: uid('log'),
-        actorId: user.uid,
-        actorRole: 'ADMIN',
-        action: 'DEVELOPER_ADMIN_SIGN_IN',
-        targetType: 'ACCOUNT',
-        targetId: user.uid,
-        summary: 'Developer administrator authenticated via server-verified UID allowlist + custom claim.',
-        createdAt: nowIso(),
-      }).catch(() => {});
 
       return {
         ok: true,
         uid: identity.uid,
         emailVerified: identity.emailVerified,
         mfaVerified: identity.mfaVerified,
+        mfaStatus: nextMfaStatus,
+        authMode: nextAuthMode,
+        hasCustomClaim: nextHasCustomClaim,
         adminAuthorized: true,
         authAgeSec: identity.authAgeSec,
+        reauthMaxAgeSec: identity.reauthMaxAgeSec,
         authFresh: identity.authFresh,
       };
     } catch (err) {
@@ -1398,6 +1479,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
       setFirebaseUser(user);
       setIsAuthorizedAdmin(session.isAuthorizedAdmin);
+      setAdminSessionMeta(null);
       setLiveUser(session.userProfile);
       setLiveOwnPro(session.proProfile);
       setActiveRole(session.role);
@@ -1892,6 +1974,8 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
       await fbSignOut(auth);
     }
     setActiveRole(null);
+    setIsAuthorizedAdmin(false);
+    setAdminSessionMeta(null);
     setIsSandboxMode(false);
     setActiveRequestId(null);
     setSubMessages({});
@@ -2593,8 +2677,12 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
     isEligible: boolean,
     note?: string
   ) => {
-    if (isLive && firebaseUser && isAuthorizedAdmin) {
+    if (isLive && firebaseUser && hasDirectFirestoreAdmin) {
       adminUpdateProVerificationFs(proId, status, isEligible, note || '', firebaseUser.uid).catch(reportDbError);
+      return;
+    }
+    if (isLive && isAuthorizedAdmin && !hasDirectFirestoreAdmin) {
+      setDbError('Limited billing-free mode: modifying Firestore professional records requires Firebase Auth custom claims.');
       return;
     }
     if (isLive && !isAuthorizedAdmin) {
@@ -2638,8 +2726,12 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const adminUpdateComplaint = (complaintId: string, status: ComplaintRecord['status'], adminNotes: string) => {
-    if (isLive && firebaseUser && isAuthorizedAdmin) {
+    if (isLive && firebaseUser && hasDirectFirestoreAdmin) {
       adminUpdateComplaintFs(complaintId, status, adminNotes, firebaseUser.uid).catch(reportDbError);
+      return;
+    }
+    if (isLive && isAuthorizedAdmin && !hasDirectFirestoreAdmin) {
+      setDbError('Limited billing-free mode: direct Firestore complaint mutations require Firebase Auth custom claims.');
       return;
     }
     if (isLive && !isAuthorizedAdmin) {
@@ -4086,6 +4178,7 @@ export const DurustoProvider: React.FC<{ children: React.ReactNode }> = ({ child
         activeRole,
         isSandboxMode,
         isAuthorizedAdmin,
+        adminSessionMeta,
         dbLoading,
         dbError,
         clearDbError,

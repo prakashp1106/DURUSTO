@@ -26,7 +26,7 @@ import {
 import {
   getAdminReauthMaxAgeSec,
   getAuthSecurityStatus,
-  requireAdmin,
+  requireDeveloperAdmin,
   requireRecentAuth,
   verifyAppCheck,
   verifyFirebaseIdToken,
@@ -360,7 +360,7 @@ app.get(
   securityAdminLimiter,
   verifyFirebaseIdToken,
   verifyAppCheck,
-  requireAdmin,
+  requireDeveloperAdmin,
   (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const mapplsStatus = getMapplsPublicStatus();
@@ -397,32 +397,60 @@ app.get(
       uid: req.auth!.uid,
       emailVerified: req.auth!.emailVerified,
       mfaVerified: req.auth!.mfaVerified,
+      mfaStatus: req.auth!.mfaStatus,
+      authMode: req.auth!.adminAuthMode,
+      hasCustomClaim: req.auth!.hasDeveloperClaim,
+      revocationCheckEnabled: req.auth!.revocationCheckEnabled,
+      directFirestoreAdminEnabled: req.auth!.hasDeveloperClaim,
+      privateCustomerAddressesExposed: false,
       adminAuthorized: req.auth!.isAdmin,
       authAgeSec,
+      reauthMaxAgeSec,
       authFresh: authAgeSec <= reauthMaxAgeSec,
     });
   }
 );
 
-// Developer-only admin session verification endpoint (zero secrets, zero email leaked)
+// Developer-only admin session verification endpoint (zero secrets, zero email, zero customer addresses leaked)
 app.get(
   '/api/admin/session',
   securityAdminLimiter,
   verifyFirebaseIdToken,
   verifyAppCheck,
-  requireAdmin,
+  requireDeveloperAdmin,
   (req: AuthedRequest, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const reauthMaxAgeSec = getAdminReauthMaxAgeSec();
     const authAgeSec = Math.max(0, Math.floor(Date.now() / 1000) - (req.auth?.authTime || 0));
+    logSecurityEvent({
+      level: 'INFO',
+      code: 'ADMIN_SESSION_VERIFIED',
+      requestId: req.requestId,
+      method: req.method,
+      path: req.path,
+      statusCode: 200,
+      meta: {
+        uid: req.auth!.uid,
+        authMode: req.auth!.adminAuthMode,
+        hasCustomClaim: req.auth!.hasDeveloperClaim,
+        mfaVerified: req.auth!.mfaVerified,
+        mfaStatus: req.auth!.mfaStatus,
+        authFresh: authAgeSec <= reauthMaxAgeSec,
+      },
+    });
     return res.json({
       authorized: true,
       uid: req.auth!.uid,
+      authMode: req.auth!.adminAuthMode,
+      hasCustomClaim: req.auth!.hasDeveloperClaim,
       mfaVerified: req.auth!.mfaVerified,
+      mfaStatus: req.auth!.mfaStatus,
+      directFirestoreAdminEnabled: req.auth!.hasDeveloperClaim,
+      privateCustomerAddressesExposed: false,
       authAgeSec,
       reauthMaxAgeSec,
       authFresh: authAgeSec <= reauthMaxAgeSec,
-      revocationCheckEnabled: process.env.FIREBASE_CHECK_REVOKED === 'true',
+      revocationCheckEnabled: req.auth!.revocationCheckEnabled,
     });
   }
 );
@@ -433,9 +461,22 @@ app.post(
   securityAdminLimiter,
   verifyFirebaseIdToken,
   verifyAppCheck,
-  requireAdmin,
+  requireDeveloperAdmin,
   requireRecentAuth(),
   async (req: AuthedRequest, res) => {
+    logSecurityEvent({
+      level: 'INFO',
+      code: 'ADMIN_LOG_SINK_TEST_INVOKED',
+      requestId: req.requestId,
+      method: req.method,
+      path: req.path,
+      statusCode: 200,
+      meta: {
+        uid: req.auth!.uid,
+        authMode: req.auth!.adminAuthMode,
+        mfaVerified: req.auth!.mfaVerified,
+      },
+    });
     const now = new Date();
     const probe = await deliverLogBatchToSink([
       {
@@ -1531,7 +1572,7 @@ app.get(
   securityAdminLimiter,
   verifyFirebaseIdToken,
   verifyAppCheck,
-  requireAdmin,
+  requireDeveloperAdmin,
   (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({

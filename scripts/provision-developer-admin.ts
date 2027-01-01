@@ -172,9 +172,9 @@ export async function runProvisionDeveloperAdmin(input: {
 
   const nextSteps = [
     `Set Render env DEVELOPER_ADMIN_UIDS="${uidCheck.uid}"`,
-    'Enroll MFA (TOTP or SMS) on the developer account and set REQUIRE_ADMIN_MFA="true".',
-    'Set ADMIN_REAUTH_MAX_AGE_SEC="900" (15 min freshness window for sensitive admin actions).',
-    'Sign out and sign back in on https://durusto.onrender.com/auth/admin/login to refresh token claims.',
+    'Starter Tier (billing-free, no IAM): set Render env ADMIN_AUTH_MODE="uid_allowlist_only" and ADMIN_REAUTH_MAX_AGE_SEC="900" (note: MFA & revocation checks remain unavailable on Starter Tier, and firestore.rules keeps direct admin reads locked).',
+    'Upgraded project (with IAM): enroll MFA on the developer account, run with --apply, keep ADMIN_AUTH_MODE="claims_and_uid", and set REQUIRE_ADMIN_MFA="true".',
+    'Sign out and sign back in on https://durusto.onrender.com/auth/admin/login to verify your session.',
   ];
 
   if (mode === 'DRY_RUN') {
