@@ -1759,11 +1759,8 @@ async function main() {
         'savedProfessionalIds list over 50 denied'
       );
       console.log('PASS [26] owner-isolated savedProfessionalIds list and 50-item cap verified');
-    } finally {
-      setTestSchedulingStore(null);
-      await adminDb.terminate();
-      await deleteApp(adminApp);
-    }
+
+    // Keep adminApp/adminDb alive across [22]-[30] (test [30] performs real Admin SDK governance mutations)
 
     // [27] Full-schema custom-claim-only admin authorization matrix
     // Proves every admin-protected collection & subcollection rejects email-only, mixed-case email,
@@ -2073,8 +2070,11 @@ async function main() {
       description: 'Updated bio after admin approval', updatedAt: serverTimestamp(),
     }));
     await assertSucceeds(updateDoc(doc(userA, 'serviceRequests', 'req_gov_1'), {
-      problemText: 'Updated details while hold active in sidecar', updatedAt: serverTimestamp(),
+      timeline: ['Updated note while hold active in sidecar'], updatedAt: serverTimestamp(),
     }));
+    await assertFails(updateDoc(doc(userA, 'serviceRequests', 'req_gov_1'), {
+      problemText: 'Immutable field update must stay denied', updatedAt: serverTimestamp(),
+    }), '[30] customer cannot mutate immutable problemText on serviceRequests');
 
     // Verify reviewer label persisted strictly in complaintGovernance and NOT on complaints/{id}
     const rawComplaint = (await adminDb.collection('complaints').doc('cmp_gov_1').get()).data()!;
@@ -2098,6 +2098,14 @@ async function main() {
     console.log('PASS [30] Mission 04.3 server-only governance sidecars deny-all, client hasOnly() compatibility & reviewer persistence verified');
 
     console.log('ALL FIRESTORE EMULATOR SECURITY, CONCURRENCY, AGREEMENT & IDEMPOTENCY TESTS PASSED.');
+    } finally {
+      setTestSchedulingStore(null);
+      try {
+        await adminDb.terminate();
+      } finally {
+        await deleteApp(adminApp);
+      }
+    }
   } finally {
     await testEnv.cleanup();
   }
