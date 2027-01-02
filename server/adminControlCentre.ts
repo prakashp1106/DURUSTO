@@ -1287,7 +1287,7 @@ export async function buildAdminOverview(range: AdminDateRangeKey, store?: Admin
   const runtimeEvents = getRecentRuntimeEvents({ limit: 12 });
   const cutoffMs = getDateCutoffMs(range);
   try {
-    const [pros, customers, bookings, complaintsOutcome] = await Promise.all([
+    const [prosOutcome, customersOutcome, bookingsOutcome, complaintsSettled] = await Promise.allSettled([
       activeStore.listProfessionals(),
       activeStore.listCustomers(),
       activeStore.listBookings(),
@@ -1296,6 +1296,18 @@ export async function buildAdminOverview(range: AdminDateRangeKey, store?: Admin
         .then((rows) => ({ ok: true as const, rows }))
         .catch((err) => ({ ok: false as const, error: err })),
     ]);
+
+    if (prosOutcome.status === 'rejected') throw prosOutcome.reason;
+    if (customersOutcome.status === 'rejected') throw customersOutcome.reason;
+    if (bookingsOutcome.status === 'rejected') throw bookingsOutcome.reason;
+
+    const pros = prosOutcome.value;
+    const customers = customersOutcome.value;
+    const bookings = bookingsOutcome.value;
+    const complaintsOutcome =
+      complaintsSettled.status === 'fulfilled'
+        ? complaintsSettled.value
+        : { ok: false as const, error: complaintsSettled.reason };
 
     const complaintsAvailable = complaintsOutcome.ok;
     const complaints = complaintsOutcome.ok ? complaintsOutcome.rows : ([] as StoredComplaint[]);
@@ -1448,7 +1460,7 @@ export async function buildAdminAnalytics(range: AdminDateRangeKey, store?: Admi
   const activeStore = store ?? getAdminDataStore();
   const cutoffMs = getDateCutoffMs(range);
   try {
-    const [bookings, pros, complaintsOutcome] = await Promise.all([
+    const [bookingsOutcome, prosOutcome, complaintsSettled] = await Promise.allSettled([
       activeStore.listBookings(),
       activeStore.listProfessionals(),
       getActiveComplaintStore()
@@ -1456,6 +1468,16 @@ export async function buildAdminAnalytics(range: AdminDateRangeKey, store?: Admi
         .then((rows) => ({ ok: true as const, rows }))
         .catch((err) => ({ ok: false as const, error: err })),
     ]);
+
+    if (bookingsOutcome.status === 'rejected') throw bookingsOutcome.reason;
+    if (prosOutcome.status === 'rejected') throw prosOutcome.reason;
+
+    const bookings = bookingsOutcome.value;
+    const pros = prosOutcome.value;
+    const complaintsOutcome =
+      complaintsSettled.status === 'fulfilled'
+        ? complaintsSettled.value
+        : { ok: false as const, error: complaintsSettled.reason };
     const complaintsAvailable = complaintsOutcome.ok;
     const complaints = complaintsOutcome.ok ? complaintsOutcome.rows : ([] as StoredComplaint[]);
     const complaintsTruncated = complaintsOutcome.ok && complaintsOutcome.rows.length >= 100;

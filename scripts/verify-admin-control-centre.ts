@@ -10,6 +10,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import http from 'node:http';
+import net from 'node:net';
+import { createRequire } from 'node:module';
 import express from 'express';
 import { getApp, getApps } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
@@ -45,6 +47,7 @@ import {
 import { createAdminControlCentreRouter } from '../server/adminRoutes';
 import { DISCLOSURE_ALLOWED_STATUSES } from '../server/addressPrivacy';
 import { setTestAppCheckVerifier } from '../server/auth';
+import { setTestAuthorityStore } from '../server/authority';
 import {
   sanitizeComplaintForViewer,
   sanitizeReviewerLabel,
@@ -54,6 +57,95 @@ import {
 } from '../server/complaints';
 import { getRecentRuntimeEvents, getRuntimeEventSummary, logSecurityEvent } from '../server/security';
 import { validateFirestoreIndexes } from './validate-firestore-indexes';
+
+const reqCjs = createRequire(import.meta.url);
+
+function installNoAdcAndNoExternalNetGuards() {
+  let adcCallCount = 0;
+  let externalConnectCount = 0;
+  const externalTargets: string[] = [];
+  const restores: Array<() => void> = [];
+
+  const authModuleCandidates = [
+    '../node_modules/google-auth-library/build/src/auth/googleauth.js',
+    '../node_modules/firebase-admin/node_modules/google-auth-library/build/src/auth/googleauth.js',
+    '../node_modules/google-gax/node_modules/google-auth-library/build/src/auth/googleauth.js',
+    '../node_modules/@google-cloud/storage/node_modules/google-auth-library/build/src/auth/googleauth.js',
+  ];
+
+  for (const rel of authModuleCandidates) {
+    try {
+      const mod = reqCjs(rel) as {
+        GoogleAuth?: { prototype: { getApplicationDefaultAsync: (...args: unknown[]) => Promise<unknown> } };
+      };
+      if (mod?.GoogleAuth?.prototype?.getApplicationDefaultAsync) {
+        const proto = mod.GoogleAuth.prototype;
+        const orig = proto.getApplicationDefaultAsync;
+        proto.getApplicationDefaultAsync = async function blockedAdc(..._args: unknown[]) {
+          adcCallCount += 1;
+          void _args;
+          throw new Error(`UNEXPECTED_ADC_CALL_IN_ISOLATED_TEST (${rel})`);
+        };
+        restores.push(() => {
+          proto.getApplicationDefaultAsync = orig;
+        });
+      }
+    } catch {
+      // Optional nested dependency copy not present on this package layout
+    }
+  }
+
+  const origConnect = net.Socket.prototype.connect;
+  net.Socket.prototype.connect = function guardedConnect(this: net.Socket, ...args: unknown[]) {
+    const first = args[0];
+    let host = '';
+    if (Array.isArray(first)) {
+      const opts = first[0] as { host?: string; path?: string } | undefined;
+      host = String(opts?.host || opts?.path || '');
+    } else if (first && typeof first === 'object') {
+      const opts = first as { host?: string; path?: string };
+      host = String(opts.host || opts.path || '');
+    } else if (typeof args[1] === 'string') {
+      host = args[1];
+    }
+    const isLoopbackOrUnix =
+      !host ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === 'localhost' ||
+      host.startsWith('/');
+    if (!isLoopbackOrUnix) {
+      externalConnectCount += 1;
+      externalTargets.push(host);
+      process.nextTick(() => {
+        this.destroy(new Error(`UNEXPECTED_EXTERNAL_NETWORK_IN_ISOLATED_TEST:${host}`));
+      });
+      return this;
+    }
+    return origConnect.apply(this, args as Parameters<typeof origConnect>);
+  };
+  restores.push(() => {
+    net.Socket.prototype.connect = origConnect;
+  });
+
+  const onUnhandled = (err: unknown) => {
+    console.error('UNHANDLED_REJECTION_IN_TEST:', err);
+    process.exit(1);
+  };
+  process.on('unhandledRejection', onUnhandled);
+  restores.push(() => {
+    process.off('unhandledRejection', onUnhandled);
+  });
+
+  return {
+    getAdcCallCount: () => adcCallCount,
+    getExternalConnectCount: () => externalConnectCount,
+    getExternalTargets: () => [...externalTargets],
+    restore: () => {
+      for (const fn of restores.reverse()) fn();
+    },
+  };
+}
 
 let passed = 0;
 function ok(name: string) {
@@ -870,13 +962,30 @@ async function runAuthenticatedRouterIntegrationTests(populated: ReturnType<type
     assert.equal(fsErrItems[0].action, 'TEST_ERROR_LOG');
     ok('GET /api/admin/audit filters persistent Firestore logs by level and explicitly distinguishes ephemeral runtime buffer');
 
-    // 9. CSV export returns 503 when data store is unavailable
+    // 9. Overview & CSV export return honest 503 DATA_STORE_UNAVAILABLE when data store is unavailable
     setTestAdminDataStore(createMockStore({ failIam: true }).store);
+    setTestComplaintStore(createFakeComplaintStore('THROW_IAM'));
+    const ov503 = await fetch(`${base}/api/admin/overview`, {
+      headers: { Authorization: 'Bearer tok.admin.fresh' },
+    });
+    assert.equal(ov503.status, 503);
+    const ov503Json = (await ov503.json()) as {
+      ok?: boolean;
+      code?: string;
+      blocker?: string;
+      dataState?: string;
+      metrics?: unknown;
+    };
+    assert.equal(ov503Json.ok, false);
+    assert.equal(ov503Json.code, 'DATA_STORE_UNAVAILABLE');
+    assert.equal(ov503Json.blocker, 'STARTER_TIER_NO_IAM');
+    assert.equal(ov503Json.dataState, 'DATABASE_UNAVAILABLE');
+    assert.equal(ov503Json.metrics, null);
     const csv503 = await fetch(`${base}/api/admin/analytics/export`, {
       headers: { Authorization: 'Bearer tok.admin.fresh' },
     });
     assert.equal(csv503.status, 503);
-    ok('CSV export fails closed with 503 when Firestore Admin store is unavailable');
+    ok('Overview and CSV export fail closed with 503 DATA_STORE_UNAVAILABLE when IAM is unavailable');
   } finally {
     (authInstance as unknown as { verifyIdToken: typeof origVerifyIdToken }).verifyIdToken = origVerifyIdToken;
     setTestAppCheckVerifier(null);
@@ -1173,24 +1282,47 @@ async function main() {
   }
   ok('NON_OVERRIDABLE_BOOKING_STATUSES covers all post-confirmation DISCLOSURE_ALLOWED_STATUSES');
 
-  // 3. Production guard on setTestAdminDataStore
+  const isolationGuard = installNoAdcAndNoExternalNetGuards();
+
+  // 3. Production guard on all test-injection hooks
   const prevEnv = process.env.NODE_ENV;
   process.env.NODE_ENV = 'production';
   assert.throws(
     () => setTestAdminDataStore(createMockStore().store),
     /TEST_ADMIN_STORE_FORBIDDEN_IN_PRODUCTION/
   );
+  assert.throws(
+    () => setTestComplaintStore(createFakeComplaintStore('OK', [])),
+    /TEST_COMPLAINT_STORE_FORBIDDEN_IN_PRODUCTION/
+  );
+  assert.throws(
+    () => setTestAppCheckVerifier(async () => {}),
+    /TEST_APP_CHECK_VERIFIER_FORBIDDEN_IN_PRODUCTION/
+  );
+  assert.throws(
+    () =>
+      setTestAuthorityStore({
+        mode: 'INJECTED_MOCK',
+        getUserAccount: async () => null,
+        getProfessional: async () => null,
+        getConsentRecords: async () => [],
+        getBookingByIdOrRepairId: async () => null,
+      }),
+    /TEST_AUTHORITY_STORE_FORBIDDEN_IN_PRODUCTION/
+  );
   process.env.NODE_ENV = prevEnv;
-  ok('setTestAdminDataStore refuses injection when NODE_ENV === production');
+  ok('All test-injection hooks refuse activation when NODE_ENV === production');
 
-  // 4. Starter Tier no-IAM honesty (503 DATABASE_UNAVAILABLE)
+  // 4. Starter Tier no-IAM honesty (503 DATABASE_UNAVAILABLE) — inject BOTH admin & complaint mocks to avoid real ADC/Firestore calls
   const iamDown = createMockStore({ failIam: true });
   setTestAdminDataStore(iamDown.store);
+  setTestComplaintStore(createFakeComplaintStore('THROW_IAM'));
   try {
     const ov = await buildAdminOverview('30d');
     assert.equal(ov.ok, false);
     assert.equal(ov.statusCode, 503);
     assert.equal(ov.dataState, 'DATABASE_UNAVAILABLE');
+    assert.equal(ov.code, 'DATA_STORE_UNAVAILABLE');
     assert.equal(ov.metrics, null);
     assert.equal(ov.blocker, 'STARTER_TIER_NO_IAM');
 
@@ -1207,6 +1339,7 @@ async function main() {
     assert.equal(an.ok, false);
     assert.equal(an.statusCode, 503);
     assert.equal(an.dataState, 'DATABASE_UNAVAILABLE');
+    assert.equal(an.code, 'DATA_STORE_UNAVAILABLE');
     ok('Starter Tier IAM absence reports honest 503 DATABASE_UNAVAILABLE with read-only taxonomy baseline');
 
     // 5. Empty DB state
@@ -1528,6 +1661,19 @@ async function main() {
     // 16. Authenticated Express router integration tests
     await runAuthenticatedRouterIntegrationTests(populated);
 
+    // 16b. Assert zero GoogleAuth ADC calls and zero external TCP connections occurred during isolated tests
+    assert.equal(
+      isolationGuard.getAdcCallCount(),
+      0,
+      `Expected 0 GoogleAuth ADC calls during isolated tests, got ${isolationGuard.getAdcCallCount()}`
+    );
+    assert.equal(
+      isolationGuard.getExternalConnectCount(),
+      0,
+      `Expected 0 external TCP connections during isolated tests, got: ${isolationGuard.getExternalTargets().join(', ')}`
+    );
+    ok('Isolated suite completed with 0 GoogleAuth ADC calls and 0 external GCP/network connections');
+
     // 17. Live compiled server.js HTTP auth checks
     if (fs.existsSync('server.js')) {
       await runHttpSmokeChecks();
@@ -1535,6 +1681,7 @@ async function main() {
       console.log('SKIP live HTTP checks (server.js not built yet)');
     }
   } finally {
+    isolationGuard.restore();
     setTestComplaintStore(null);
     setTestAdminDataStore(null);
   }
