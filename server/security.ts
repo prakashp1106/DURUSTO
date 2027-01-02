@@ -288,6 +288,54 @@ export function getLogSinkStatus() {
   };
 }
 
+// Bounded in-memory ring buffer of redacted non-PII runtime security & operational events.
+// Lets the Admin Control Centre display real process-level events even on Starter Tier (no Firestore IAM).
+// Note: Ephemeral per container process — does NOT replace CERT-In 180-day Indian log retention.
+const MAX_RUNTIME_EVENTS = 250;
+const runtimeEventBuffer: StructuredSecurityLog[] = [];
+const runtimeStats = {
+  startedAt: new Date().toISOString(),
+  totalInfo: 0,
+  totalWarn: 0,
+  totalError: 0,
+};
+
+export function getRecentRuntimeEvents(opts?: {
+  level?: 'INFO' | 'WARN' | 'ERROR';
+  code?: string;
+  search?: string;
+  limit?: number;
+}): StructuredSecurityLog[] {
+  const limit = Math.max(1, Math.min(opts?.limit ?? 50, MAX_RUNTIME_EVENTS));
+  const searchLower = (opts?.search || '').trim().toLowerCase();
+  const codeFilter = (opts?.code || '').trim().toUpperCase();
+  const out: StructuredSecurityLog[] = [];
+  for (let i = runtimeEventBuffer.length - 1; i >= 0 && out.length < limit; i -= 1) {
+    const entry = runtimeEventBuffer[i];
+    if (opts?.level && entry.level !== opts.level) continue;
+    if (codeFilter && !entry.code.toUpperCase().includes(codeFilter)) continue;
+    if (searchLower) {
+      const hay = `${entry.code} ${entry.path || ''} ${entry.requestId || ''} ${entry.method || ''}`.toLowerCase();
+      if (!hay.includes(searchLower)) continue;
+    }
+    out.push(entry);
+  }
+  return out;
+}
+
+export function getRuntimeEventSummary() {
+  return {
+    startedAt: runtimeStats.startedAt,
+    bufferedEvents: runtimeEventBuffer.length,
+    maxBufferSize: MAX_RUNTIME_EVENTS,
+    totalInfo: runtimeStats.totalInfo,
+    totalWarn: runtimeStats.totalWarn,
+    totalError: runtimeStats.totalError,
+    ephemeralNotice:
+      'In-memory process buffer only; resets on container restart. Does not replace CERT-In 180-day retention.',
+  };
+}
+
 export function logSecurityEvent(event: {
   level: 'INFO' | 'WARN' | 'ERROR';
   code: string;
@@ -310,6 +358,14 @@ export function logSecurityEvent(event: {
     statusCode: event.statusCode,
     meta: event.meta ? redactSensitive(event.meta) : undefined,
   };
+  if (runtimeEventBuffer.length >= MAX_RUNTIME_EVENTS) {
+    runtimeEventBuffer.shift();
+  }
+  runtimeEventBuffer.push(payload);
+  if (event.level === 'ERROR') runtimeStats.totalError += 1;
+  else if (event.level === 'WARN') runtimeStats.totalWarn += 1;
+  else runtimeStats.totalInfo += 1;
+
   const line = JSON.stringify(payload);
   if (event.level === 'ERROR') {
     console.error(line);

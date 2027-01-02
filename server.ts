@@ -10,6 +10,7 @@ import { GoogleGenAI } from '@google/genai';
 import { createMapplsRouter, getMapplsPublicStatus } from './server/mappls';
 import { createComplianceRouter } from './server/compliance';
 import { createLocationRouter } from './server/location';
+import { createAdminControlCentreRouter } from './server/adminRoutes';
 import {
   additionalSecurityHeaders,
   deliverLogBatchToSink,
@@ -75,6 +76,7 @@ import {
   revokeBookingVerificationCodes,
   verifyVerificationCode,
 } from './server/verificationCodes';
+import { getAdminDataStore } from './server/adminControlCentre';
 import {
   addComplaintEvidence,
   addComplaintMessage,
@@ -507,6 +509,23 @@ app.get(
     });
     return res.status(result.statusCode).json(result);
   }
+);
+
+// Mission 04.3 Admin Control Centre routes (uid_allowlist_only / claims_and_uid compatible)
+app.use(
+  '/api/admin',
+  createAdminControlCentreRouter({
+    limiter: securityAdminLimiter,
+    isProd,
+    getAuthStatus: getAuthSecurityStatus,
+    getAuthorityStatus: getAuthorityStoreStatus,
+    getRateLimitStatus: getRateLimitStoreStatus,
+    getBudgetGuardStatus: getBudgetGuardStatus,
+    getMapplsStatus: getMapplsPublicStatus,
+    hasGeminiKey,
+    hasCloudinary,
+    isOtpSecretConfigured: isVerificationCodeSecretConfigured,
+  })
 );
 
 // Admin-only verifiable CERT-In log-sink probe (sends one synthetic redacted event; requires fresh auth)
@@ -1706,8 +1725,21 @@ app.get(
         toDate: typeof req.query.toDate === 'string' && req.query.toDate ? req.query.toDate : undefined,
         repairId: typeof req.query.repairId === 'string' && req.query.repairId ? req.query.repairId : undefined,
       });
+      const reviewersById =
+        viewerRole === 'ADMIN' && list.length > 0
+          ? await getAdminDataStore()
+              .getComplaintReviewers(list.map((c) => c.id))
+              .catch(() => ({} as Record<string, string>))
+          : ({} as Record<string, string>);
       return res.json({
-        complaints: list.map((c) => sanitizeComplaintForViewer(c, viewerRole)),
+        complaints: list.map((c) =>
+          sanitizeComplaintForViewer(
+            viewerRole === 'ADMIN' && reviewersById[c.id]
+              ? { ...c, assignedReviewer: reviewersById[c.id] }
+              : c,
+            viewerRole
+          )
+        ),
       });
     } catch {
       return res.status(503).json({ code: 'COMPLAINT_STORE_UNAVAILABLE', error: 'Complaint service is temporarily unavailable.' });
@@ -1735,12 +1767,22 @@ app.get(
       if (!isComplaintParticipant(complaint, req.auth!.uid, viewerRole)) {
         return res.status(403).json({ code: 'ACCESS_DENIED', error: 'Access denied.' });
       }
-      const [messages, evidence] = await Promise.all([
+      const [messages, evidence, reviewersById] = await Promise.all([
         store.getMessages(id, viewerRole === 'ADMIN'),
         store.getEvidence(id),
+        viewerRole === 'ADMIN'
+          ? getAdminDataStore()
+              .getComplaintReviewers([id])
+              .catch(() => ({} as Record<string, string>))
+          : Promise.resolve({} as Record<string, string>),
       ]);
       return res.json({
-        complaint: sanitizeComplaintForViewer(complaint, viewerRole),
+        complaint: sanitizeComplaintForViewer(
+          viewerRole === 'ADMIN' && reviewersById[id]
+            ? { ...complaint, assignedReviewer: reviewersById[id] }
+            : complaint,
+          viewerRole
+        ),
         messages,
         evidence,
       });

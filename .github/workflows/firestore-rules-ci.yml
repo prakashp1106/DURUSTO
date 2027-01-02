@@ -54,6 +54,9 @@ jobs:
       - name: Lint Firestore security rules
         run: npx eslint firestore.rules
 
+      - name: Validate Firestore composite indexes (no auto-deploy)
+        run: npm run validate:indexes
+
       - name: Type-check TypeScript
         run: npm run lint
 
@@ -96,6 +99,7 @@ jobs:
         run: |
           npm run test:auth
           npm run test:admin
+          npm run test:admin-centre
           npm run test:terms
           npm run test:i18n
           npm run test:speech

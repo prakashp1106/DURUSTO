@@ -333,6 +333,62 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "userId", "userRole", "category", "subject", "message", "status", "createdAt"]
+    },
+    "UserGovernance": {
+      "title": "User Governance Sidecar (Server-Only)",
+      "description": "Admin SDK only sidecar holding accountStatus, suspended, and internalAdminNotes outside client-writable users/{uid}.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "accountStatus": { "type": "string", "enum": ["ACTIVE", "RESTRICTED", "SUSPENDED", "DEACTIVATED", "DELETED"] },
+        "suspended": { "type": "boolean" },
+        "internalAdminNotes": { "type": "array", "maxItems": 25 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["uid", "accountStatus", "suspended", "updatedAt"]
+    },
+    "ProfessionalGovernance": {
+      "title": "Professional Governance Sidecar (Server-Only)",
+      "description": "Admin SDK only sidecar holding suspended, reviewNotes, and verificationHistory outside client-writable professionals/{uid}.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "suspended": { "type": "boolean" },
+        "reviewNotes": { "type": "string", "maxLength": 500 },
+        "verificationHistory": { "type": "array", "maxItems": 50 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["uid", "suspended", "updatedAt"]
+    },
+    "BookingGovernance": {
+      "title": "Booking Governance Sidecar (Server-Only)",
+      "description": "Admin SDK only sidecar holding adminHold, adminHoldReason, adminCancellationReason, and cancelledAt outside client-writable serviceRequests/{requestId}.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "adminHold": { "type": "boolean" },
+        "adminHoldReason": { "type": "string", "maxLength": 500 },
+        "adminCancellationReason": { "type": "string", "maxLength": 500 },
+        "cancelledAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["requestId", "adminHold", "updatedAt"]
+    },
+    "ComplaintGovernance": {
+      "title": "Complaint Governance Sidecar (Server-Only)",
+      "description": "Admin SDK only sidecar holding assignedReviewer outside client-validated complaints/{complaintId}.",
+      "type": "object",
+      "properties": {
+        "complaintId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "assignedReviewer": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "internalNote": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["complaintId", "assignedReviewer", "updatedAt"]
     }
   },
   "firestore": {
@@ -443,6 +499,22 @@
     "/productFeedback/{feedbackId}": {
       "schema": { "$ref": "#/entities/ProductFeedback" },
       "description": "Append-only product feedback submitted by verified signed-in users, strictly separate from official complaints."
+    },
+    "/userGovernance/{uid}": {
+      "schema": { "$ref": "#/entities/UserGovernance" },
+      "description": "Strictly server-only admin governance sidecar for customer accounts. All client access denied."
+    },
+    "/professionalGovernance/{proId}": {
+      "schema": { "$ref": "#/entities/ProfessionalGovernance" },
+      "description": "Strictly server-only admin governance sidecar for professionals. All client access denied."
+    },
+    "/bookingGovernance/{requestId}": {
+      "schema": { "$ref": "#/entities/BookingGovernance" },
+      "description": "Strictly server-only admin governance sidecar for booking holds and cancellation metadata. All client access denied."
+    },
+    "/complaintGovernance/{complaintId}": {
+      "schema": { "$ref": "#/entities/ComplaintGovernance" },
+      "description": "Strictly server-only admin governance sidecar for complaint reviewer assignment. All client access denied."
     }
   }
 }

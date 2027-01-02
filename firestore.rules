@@ -1342,6 +1342,22 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Strictly server-only administrative governance sidecars (Admin SDK only — zero direct client access).
+    // Keeps client-writable users, professionals, serviceRequests, and complaints strictly compatible
+    // with their existing hasOnly() rules without weakening any validation boundary.
+    match /userGovernance/{uid} {
+      allow read, write: if false;
+    }
+    match /professionalGovernance/{proId} {
+      allow read, write: if false;
+    }
+    match /bookingGovernance/{requestId} {
+      allow read, write: if false;
+    }
+    match /complaintGovernance/{complaintId} {
+      allow read, write: if false;
+    }
+
     // Separate append-only Product Feedback collection (NOT official complaints or privacy rights requests)
     match /productFeedback/{feedbackId} {
       allow get: if isValidId(feedbackId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());

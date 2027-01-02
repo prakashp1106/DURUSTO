@@ -174,19 +174,23 @@ const firestoreAuthorityStore: AuthorityStore = {
     if (!uid) return null;
     try {
       const db = getAdminFirestore();
-      const snap = await db.collection('users').doc(uid).get();
+      const [snap, govSnap] = await Promise.all([
+        db.collection('users').doc(uid).get(),
+        db.collection('userGovernance').doc(uid).get(),
+      ]);
       if (!snap.exists) return null;
       const d = snap.data() || {};
+      const g = govSnap.exists ? (govSnap.data() || {}) : {};
       lastAuthorityError = null;
       return {
         uid: String(d.uid || uid),
         role:
           d.role === 'ADMIN' || d.role === 'SERVICE_PROFESSIONAL' ? d.role : 'USER',
-        suspended: d.suspended === true,
-        deactivated: d.deactivated === true,
+        suspended: g.suspended === true || g.accountStatus === 'SUSPENDED',
+        deactivated: d.deactivated === true || g.accountStatus === 'DEACTIVATED',
         deletedAt: typeof d.deletedAt === 'string' ? d.deletedAt : null,
         verificationStatus: typeof d.verificationStatus === 'string' ? d.verificationStatus : undefined,
-        accountStatus: typeof d.accountStatus === 'string' ? d.accountStatus : undefined,
+        accountStatus: typeof g.accountStatus === 'string' ? g.accountStatus : undefined,
       };
     } catch (err) {
       if (err instanceof AuthorityStoreUnavailableError) throw err;
@@ -198,15 +202,19 @@ const firestoreAuthorityStore: AuthorityStore = {
     if (!uid) return null;
     try {
       const db = getAdminFirestore();
-      const snap = await db.collection('professionals').doc(uid).get();
+      const [snap, govSnap] = await Promise.all([
+        db.collection('professionals').doc(uid).get(),
+        db.collection('professionalGovernance').doc(uid).get(),
+      ]);
       if (!snap.exists) return null;
       const d = snap.data() || {};
+      const g = govSnap.exists ? (govSnap.data() || {}) : {};
       lastAuthorityError = null;
       return {
         uid: String(d.uid || uid),
         isEligible: d.isEligible === true,
         verificationStatus: String(d.verificationStatus || ''),
-        suspended: d.suspended === true,
+        suspended: g.suspended === true || d.verificationStatus === 'Temporarily Suspended',
         deactivated: d.deactivated === true,
         primaryCategory: typeof d.primaryCategory === 'string' ? d.primaryCategory : undefined,
         secondaryCategories: Array.isArray(d.secondaryCategories)

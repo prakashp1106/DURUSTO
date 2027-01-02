@@ -143,6 +143,7 @@ export interface StoredComplaint {
   status: CanonicalComplaintStatus;
   proResponse?: string;
   adminNotes?: string; // NEVER returned to non-admin roles
+  assignedReviewer?: string; // Stored in complaintGovernance sidecar; NEVER returned to non-admin roles
   resolutionNote?: string;
   rejectionReason?: string;
   appealReason?: string;
@@ -428,13 +429,36 @@ export function getActiveComplaintStore(): ComplaintStore {
   return testComplaintStore ?? createFirestoreComplaintStore();
 }
 
+/**
+ * Redacts accidental personal emails or UID-like tokens from reviewer team labels
+ * before storing or returning them over admin APIs.
+ */
+export function sanitizeReviewerLabel(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .trim()
+    .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, '[redacted-email]')
+    .replace(/\b[A-Za-z0-9]{24,}\b/g, '[redacted-id]')
+    .slice(0, 80);
+}
+
 export function sanitizeComplaintForViewer(
   c: StoredComplaint,
   viewerRole: 'USER' | 'SERVICE_PROFESSIONAL' | 'ADMIN'
-): Omit<StoredComplaint, 'adminNotes'> & { adminNotes?: string } {
-  if (viewerRole === 'ADMIN') return c;
-  const { adminNotes: _redacted, ...rest } = c;
-  void _redacted;
+): Omit<StoredComplaint, 'adminNotes' | 'assignedReviewer'> & {
+  adminNotes?: string;
+  assignedReviewer?: string;
+} {
+  if (viewerRole === 'ADMIN') {
+    const cleanReviewer = sanitizeReviewerLabel(c.assignedReviewer);
+    return {
+      ...c,
+      ...(cleanReviewer ? { assignedReviewer: cleanReviewer } : {}),
+    };
+  }
+  const { adminNotes: _redactedNotes, assignedReviewer: _redactedReviewer, ...rest } = c;
+  void _redactedNotes;
+  void _redactedReviewer;
   return rest;
 }
 

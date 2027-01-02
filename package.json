@@ -24,9 +24,11 @@
     "test:auth": "tsx scripts/verify-auth-onboarding.ts",
     "test:speech": "tsx scripts/verify-speech-engine.ts",
     "test:admin": "tsx scripts/verify-admin-security.ts",
+    "test:admin-centre": "tsx scripts/verify-admin-control-centre.ts",
     "test:terms": "tsx scripts/verify-terms-admin.ts",
     "test:media": "tsx scripts/verify-visual-taxonomy.ts",
     "test:mission04": "tsx scripts/verify-mission04.ts",
+    "validate:indexes": "tsx scripts/validate-firestore-indexes.ts",
     "test:rules": "firebase emulators:exec --only firestore \"npx tsx firestore.rules.test.ts\""
   },
   "dependencies": {

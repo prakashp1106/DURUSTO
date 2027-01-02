@@ -18,6 +18,7 @@ import {
   subscribeRetentionRunsAdmin,
 } from '../lib/firestoreService';
 import { authorizedFetch } from '../lib/apiClient';
+import { AdminDataNotice, statusTextColor } from './admin/AdminStateBanner';
 import type {
   DataRetentionRunRecord,
   IncidentFramework,
@@ -37,8 +38,46 @@ interface SecurityPosturePayload {
   indiaComplianceReadiness: Record<string, unknown>;
 }
 
-export const AdminCompliancePanel: React.FC = () => {
-  const { isSandboxMode, isAuthorizedAdmin, firebaseUser, requests, complaints, repairCards } = useDurusto();
+function formatStatusLabel(value: unknown): string {
+  if (typeof value === 'boolean') return value ? 'Configured' : 'Not configured';
+  if (value === null || value === undefined || value === '') return 'Unavailable';
+  if (typeof value === 'object') return Object.keys(value as Record<string, unknown>).length + ' fields';
+  return String(value).replace(/_/g, ' ');
+}
+
+function PostureKvRows({ data }: { data: Record<string, unknown> | undefined }) {
+  if (!data || Object.keys(data).length === 0) {
+    return <p className="text-xs text-[var(--muted)]">No fields returned.</p>;
+  }
+  return (
+    <dl className="divide-y divide-[var(--line)]">
+      {Object.entries(data).map(([key, value]) => {
+        const label = key
+          .replace(/([a-z])([A-Z])/g, '$1 $2')
+          .replace(/_/g, ' ')
+          .replace(/^\w/, (c) => c.toUpperCase());
+        const formatted = formatStatusLabel(value);
+        return (
+          <div key={key} className="flex flex-wrap items-baseline justify-between gap-2 py-2 text-xs">
+            <dt className="text-[var(--muted)]">{label}</dt>
+            <dd className={`font-mono-data text-[11px] font-medium ${statusTextColor(String(value ?? ''))}`}>
+              {formatted}
+            </dd>
+          </div>
+        );
+      })}
+    </dl>
+  );
+}
+
+export const AdminCompliancePanel: React.FC<{ directFirestoreEnabled?: boolean }> = ({
+  directFirestoreEnabled: directFirestoreProp,
+}) => {
+  const { isSandboxMode, isAuthorizedAdmin, adminSessionMeta, firebaseUser, requests, complaints, repairCards } = useDurusto();
+  const directFirestoreEnabled =
+    typeof directFirestoreProp === 'boolean'
+      ? directFirestoreProp
+      : Boolean(adminSessionMeta?.directFirestoreAdminEnabled);
   const [subTab, setSubTab] = useState<SubTab>('posture');
   const [posture, setPosture] = useState<SecurityPosturePayload | null>(null);
   const [privacyQueue, setPrivacyQueue] = useState<PrivacyRequestRecord[]>([]);
@@ -103,7 +142,8 @@ export const AdminCompliancePanel: React.FC = () => {
   };
 
   useEffect(() => {
-    if (isSandboxMode || !isAuthorizedAdmin || !firebaseUser?.uid) return;
+    // Fail-closed: only subscribe to claim-gated admin collections when Firebase custom claims are active.
+    if (isSandboxMode || !isAuthorizedAdmin || !firebaseUser?.uid || !directFirestoreEnabled) return;
     const unsubReq = subscribePrivacyRequests('ADMIN', firebaseUser.uid, setPrivacyQueue);
     const unsubInc = subscribeIncidentRegistersAdmin(setIncidents);
     const unsubRet = subscribeRetentionRunsAdmin(setRetentionRuns);
@@ -112,7 +152,7 @@ export const AdminCompliancePanel: React.FC = () => {
       unsubInc();
       unsubRet();
     };
-  }, [isSandboxMode, isAuthorizedAdmin, firebaseUser?.uid]);
+  }, [isSandboxMode, isAuthorizedAdmin, firebaseUser?.uid, directFirestoreEnabled]);
 
   const handleCreateIncident = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -143,6 +183,9 @@ export const AdminCompliancePanel: React.FC = () => {
     if (isSandboxMode) {
       setIncidents((prev) => [record, ...prev]);
       setMsg('Incident recorded locally in sandbox mode (no external CERT-In/DPB filing sent).');
+    } else if (!directFirestoreEnabled) {
+      setMsg('Incident register writes require Firebase Auth custom claims (locked in Starter Tier mode).');
+      return;
     } else {
       await createIncidentRegisterFs(record);
       setMsg(`Incident ${record.id} recorded in admin-only register. External regulatory filing must be completed by designated PoC.`);
@@ -171,11 +214,12 @@ export const AdminCompliancePanel: React.FC = () => {
       executedBy: firebaseUser?.uid || 'sandbox_admin',
       createdAt: new Date().toISOString(),
     };
-    if (isSandboxMode) {
+    if (isSandboxMode || !directFirestoreEnabled) {
       setRetentionRuns((prev) => [run, ...prev]);
-    } else {
-      await createRetentionRunFs(run);
+      setMsg(`${run.summary}${!directFirestoreEnabled && !isSandboxMode ? ' (Local session only; claim-gated persistence locked.)' : ''}`);
+      return;
     }
+    await createRetentionRunFs(run);
     setMsg(run.summary);
   };
 
@@ -215,42 +259,50 @@ export const AdminCompliancePanel: React.FC = () => {
 
       {subTab === 'posture' && (
         <div className="grid gap-4 md:grid-cols-2">
-          <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5 space-y-2 text-xs">
+          <div className="rounded-xl border border-[var(--line)] bg-[var(--surface)] p-5 space-y-3 text-xs">
             <h2 className="font-display flex items-center gap-2 text-sm font-bold text-[var(--ink)]">
               <ShieldCheck className="h-4 w-4 text-[var(--brand)]" aria-hidden="true" />
               <span>Live server security posture</span>
             </h2>
             {posture ? (
-              <pre className="overflow-x-auto rounded-xl bg-[var(--bg)] p-3 font-mono-data text-[11px] text-[var(--ink)]">
-                {JSON.stringify(
-                  {
-                    auth: posture.authenticationAndIntegrity,
-                    abuseProtection: posture.abuseProtection,
-                    ...(posture.zeroCostGuardrails ? { zeroCostGuardrails: posture.zeroCostGuardrails } : {}),
-                    integrations: posture.integrations,
-                  },
-                  null,
-                  2
+              <div className="space-y-4">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)] mb-1">Authentication &amp; integrity</p>
+                  <PostureKvRows data={posture.authenticationAndIntegrity} />
+                </div>
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)] mb-1">Abuse protection &amp; limits</p>
+                  <PostureKvRows data={posture.abuseProtection} />
+                </div>
+                {posture.zeroCostGuardrails && (
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)] mb-1">Cost guardrails</p>
+                    <PostureKvRows data={posture.zeroCostGuardrails} />
+                  </div>
                 )}
-              </pre>
+              </div>
             ) : (
               <p className="text-[var(--muted)]">{postureError || 'Could not fetch /api/security/status.'}</p>
             )}
           </div>
-          <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5 space-y-3 text-xs">
+          <div className="rounded-xl border border-[var(--line)] bg-[var(--surface)] p-5 space-y-3 text-xs">
             <h2 className="font-display flex items-center gap-2 text-sm font-bold text-[var(--ink)]">
               <ShieldAlert className="h-4 w-4 text-[var(--amber)]" aria-hidden="true" />
               <span>India readiness &amp; open blockers</span>
             </h2>
             {posture ? (
-              <pre className="overflow-x-auto rounded-xl bg-[var(--bg)] p-3 font-mono-data text-[11px] text-[var(--ink)]">
-                {JSON.stringify(posture.indiaComplianceReadiness, null, 2)}
-              </pre>
+              <PostureKvRows data={posture.indiaComplianceReadiness} />
             ) : (
               <p className="text-[var(--muted)]">Sign in as a verified administrator to inspect live readiness flags.</p>
             )}
+            {posture && (
+              <div className="pt-2 border-t border-[var(--line)]">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)] mb-1">Integrations</p>
+                <PostureKvRows data={posture.integrations} />
+              </div>
+            )}
             {!isSandboxMode && isAuthorizedAdmin && (
-              <div className="flex flex-wrap items-center gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-[var(--line)]">
                 <button
                   type="button"
                   onClick={handleProbeLogSink}
@@ -262,6 +314,29 @@ export const AdminCompliancePanel: React.FC = () => {
               </div>
             )}
           </div>
+          {posture && (
+            <div className="md:col-span-2 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-5 py-3 text-xs">
+              <details>
+                <summary className="cursor-pointer font-semibold text-[var(--ink)]">
+                  Authorized technical diagnostics (raw JSON)
+                </summary>
+                <pre className="mt-3 overflow-x-auto rounded-lg border border-[var(--line)] bg-[var(--bg)] p-3 font-mono-data text-[11px] text-[var(--ink)]">
+                  {JSON.stringify(
+                    {
+                      environment: posture.environment,
+                      auth: posture.authenticationAndIntegrity,
+                      abuseProtection: posture.abuseProtection,
+                      ...(posture.zeroCostGuardrails ? { zeroCostGuardrails: posture.zeroCostGuardrails } : {}),
+                      integrations: posture.integrations,
+                      indiaComplianceReadiness: posture.indiaComplianceReadiness,
+                    },
+                    null,
+                    2
+                  )}
+                </pre>
+              </details>
+            </div>
+          )}
           <div className="md:col-span-2 rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5 space-y-3 text-xs">
             <h2 className="font-display text-sm font-bold text-[var(--ink)]">
               Control verification matrix (distinguishes implemented vs live-verified)
@@ -414,8 +489,14 @@ export const AdminCompliancePanel: React.FC = () => {
       {subTab === 'requests' && (
         <div className="space-y-3">
           <h2 className="font-display text-base font-bold text-[var(--ink)]">Data Principal rights &amp; grievance queue</h2>
-          {privacyQueue.length === 0 ? (
-            <p className="text-xs text-[var(--muted)]">No privacy or grievance requests queued.</p>
+          {!directFirestoreEnabled && !isSandboxMode ? (
+            <AdminDataNotice
+              state="DATABASE_UNAVAILABLE"
+              title="Privacy queue locked (claims required)"
+              message="Direct Firestore reads of privacyRequests are protected by claim-based security rules. Enable Firebase Auth custom claims (Blaze/IAM) to triage this queue live."
+            />
+          ) : privacyQueue.length === 0 ? (
+            <AdminDataNotice state="EMPTY" title="No privacy requests queued" message="Zero data-principal access, erasure, or grievance tickets are waiting for review." />
           ) : (
             privacyQueue.map((item) => (
               <article key={item.id} className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-4 text-xs space-y-2">
@@ -520,10 +601,22 @@ export const AdminCompliancePanel: React.FC = () => {
               placeholder="Containment & evidence preservation summary (never paste leaked PII or secrets here)"
               className="w-full rounded-lg border border-[var(--line)] bg-[var(--bg)] p-2.5"
             />
-            <button type="submit" className="min-h-[38px] rounded-xl bg-[var(--ink)] px-4 font-semibold text-[var(--surface)] cursor-pointer">
-              Record incident &amp; compute deadlines
+            <button
+              type="submit"
+              disabled={!isSandboxMode && !directFirestoreEnabled}
+              title={!isSandboxMode && !directFirestoreEnabled ? 'Requires Firebase Auth custom claims to write to Firestore' : undefined}
+              className="min-h-[38px] rounded-xl bg-[var(--ink)] px-4 font-semibold text-[var(--surface)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {!isSandboxMode && !directFirestoreEnabled ? 'Locked (claims required)' : 'Record incident & compute deadlines'}
             </button>
           </form>
+          {!isSandboxMode && !directFirestoreEnabled && (
+            <AdminDataNotice
+              state="DATABASE_UNAVAILABLE"
+              title="Incident register locked (claims required)"
+              message="Persisted incidentRecords require claim-verified admin Firestore access. No client-side writes are attempted in Starter Tier UID-allowlist mode."
+            />
+          )}
 
           <div className="space-y-3">
             {incidents.map((inc) => (

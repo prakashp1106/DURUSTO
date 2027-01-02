@@ -619,6 +619,7 @@ export interface ComplaintRecord {
   consentGiven?: boolean;
   proResponse?: string;
   adminNotes?: string;
+  assignedReviewer?: string;
   resolutionNote?: string;
   rejectionReason?: string;
   appealReason?: string;

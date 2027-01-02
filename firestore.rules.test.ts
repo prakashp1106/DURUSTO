@@ -37,6 +37,7 @@ import {
   respondToSlotProposal,
   setTestSchedulingStore,
 } from './server/scheduling';
+import { createFirestoreAdminDataStore } from './server/adminControlCentre';
 import { addDaysToDateString, getLocalDateString } from './src/lib/scheduling';
 
 const PROJECT_ID = 'durusto-rules-test';
@@ -2003,6 +2004,98 @@ async function main() {
       createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
     }));
     console.log('PASS [29] Mission 04.1 immutable addressSnapshot owner/admin-read-only, pro-deny, write-deny & approxGeohash-5 cap verified');
+
+    // [30] Mission 04.3 Final P1: Server-only governance sidecars deny-all rules & client hasOnly() compatibility
+    const govStore = createFirestoreAdminDataStore(() => adminDb);
+    const govCollections = [
+      ['userGovernance', 'user_a'],
+      ['professionalGovernance', 'pro_1'],
+      ['bookingGovernance', 'req_gov_1'],
+      ['complaintGovernance', 'cmp_gov_1'],
+    ] as const;
+
+    await adminDb.collection('users').doc('user_a').set({
+      uid: 'user_a', role: 'USER', displayName: 'User A', preferredLanguage: 'en',
+      verificationStatus: 'Active', createdAt: new Date(), updatedAt: new Date(),
+    });
+    await adminDb.collection('professionals').doc('pro_1').set({
+      uid: 'pro_1', displayName: 'Pro One', primaryCategory: 'plumbing', locality: 'Indiranagar',
+      visitCharge: 200, availability: 'OFFLINE', verificationStatus: 'Documents Submitted',
+      isEligible: false, updatedAt: new Date(),
+    });
+    await adminDb.collection('serviceRequests').doc('req_gov_1').set({
+      id: 'req_gov_1', repairId: 'DUR-GOV-1', userId: 'user_a', userName: 'User A',
+      categoryId: 'plumbing', problemText: 'Gov sidecar hold test', status: 'SUBMITTED',
+      agreementVersion: 0, createdAt: new Date(), updatedAt: new Date(),
+    });
+    await adminDb.collection('complaints').doc('cmp_gov_1').set({
+      id: 'cmp_gov_1', requestId: 'req_gov_1', repairId: 'DUR-GOV-1', raisedBy: 'user_a',
+      status: 'SUBMITTED', reason: 'Reviewer sidecar test', auditHistory: [],
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    });
+
+    // Execute real Admin SDK governance mutations
+    const custRes = await govStore.updateCustomerStatus({
+      uid: 'user_a', actorUid: 'admin_1', action: 'RESTRICT', reason: 'Sidecar test restriction', note: 'Internal note',
+    });
+    assert.equal(custRes?.accountStatus, 'RESTRICTED');
+    const proRes = await govStore.updateProfessionalVerification({
+      proId: 'pro_1', actorUid: 'admin_1', action: 'APPROVE', targetStatus: 'Fully Eligible', isEligible: true, reason: 'Verified via sidecar',
+    });
+    assert.equal(proRes?.isEligible, true);
+    const holdRes = await govStore.interveneBooking({
+      requestId: 'req_gov_1', actorUid: 'admin_1', action: 'FLAG_DISPUTE_HOLD', reason: 'Holding for sidecar review',
+    });
+    assert.equal(holdRes.ok, true);
+    const asnRes = await govStore.assignComplaint({
+      complaintId: 'cmp_gov_1', actorUid: 'admin_1', reviewerLabel: 'Ops Lead',
+    });
+    assert.equal(asnRes.ok, true);
+
+    // Every sidecar collection MUST deny read & write for ALL client identities including admin:true & developer:true
+    for (const [col, id] of govCollections) {
+      await assertFails(getDoc(doc(unauth, col, id)), `[30] unauth read ${col}`);
+      await assertFails(getDoc(doc(userA, col, id)), `[30] owner read ${col}`);
+      await assertFails(getDoc(doc(userB, col, id)), `[30] cross-user read ${col}`);
+      await assertFails(getDoc(doc(pro1, col, id)), `[30] pro read ${col}`);
+      await assertFails(getDoc(doc(admin, col, id)), `[30] admin:true read ${col}`);
+      await assertFails(getDoc(doc(developerAdmin, col, id)), `[30] developer:true read ${col}`);
+      await assertFails(setDoc(doc(userA, col, id), { tampered: true }), `[30] owner write ${col}`);
+      await assertFails(setDoc(doc(admin, col, id), { tampered: true }), `[30] admin:true write ${col}`);
+      await assertFails(setDoc(doc(developerAdmin, col, id), { tampered: true }), `[30] developer:true write ${col}`);
+    }
+
+    // Client profile, pro profile, and booking updates MUST still pass existing hasOnly() rules!
+    await assertSucceeds(updateDoc(doc(userA, 'users', 'user_a'), {
+      displayName: 'User A Updated', updatedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(updateDoc(doc(pro1, 'professionals', 'pro_1'), {
+      description: 'Updated bio after admin approval', updatedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(updateDoc(doc(userA, 'serviceRequests', 'req_gov_1'), {
+      problemText: 'Updated details while hold active in sidecar', updatedAt: serverTimestamp(),
+    }));
+
+    // Verify reviewer label persisted strictly in complaintGovernance and NOT on complaints/{id}
+    const rawComplaint = (await adminDb.collection('complaints').doc('cmp_gov_1').get()).data()!;
+    assert.equal('assignedReviewer' in rawComplaint, false);
+    const reviewers = await govStore.getComplaintReviewers(['cmp_gov_1']);
+    assert.equal(reviewers['cmp_gov_1'], 'Ops Lead');
+
+    // Pre-execution admin cancel writes cancelledAt/adminCancellationReason to sidecar & stays rule-clean
+    const cancelGov = await govStore.interveneBooking({
+      requestId: 'req_gov_1', actorUid: 'admin_1', action: 'CANCEL_WITH_REASON', reason: 'Pre-execution admin cancel test',
+    });
+    assert.equal(cancelGov.ok, true);
+    const rawReq = (await adminDb.collection('serviceRequests').doc('req_gov_1').get()).data()!;
+    assert.equal(rawReq.status, 'CANCELLED');
+    assert.equal('adminHold' in rawReq, false);
+    assert.equal('adminHoldReason' in rawReq, false);
+    assert.equal('adminCancellationReason' in rawReq, false);
+    assert.equal('cancelledAt' in rawReq, false);
+    const auditSnap = await adminDb.collection('auditLogs').where('actorId', '==', 'admin_1').get();
+    assert.ok(auditSnap.size >= 5, `Expected >= 5 audit logs for governance mutations, got ${auditSnap.size}`);
+    console.log('PASS [30] Mission 04.3 server-only governance sidecars deny-all, client hasOnly() compatibility & reviewer persistence verified');
 
     console.log('ALL FIRESTORE EMULATOR SECURITY, CONCURRENCY, AGREEMENT & IDEMPOTENCY TESTS PASSED.');
   } finally {
