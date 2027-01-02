@@ -92,10 +92,11 @@ jobs:
       - name: Run Phase 2 Milestone 1 Scheduling, DST, Proposal Integrity & Lock Lifecycle suite
         run: npm run test:scheduling
 
-      - name: Run Auth, Admin Security, i18n, Speech, Visual Taxonomy & Mission 04 suites
+      - name: Run Auth, Admin Security, Terms Verification, i18n, Speech, Visual Taxonomy & Mission 04 suites
         run: |
           npm run test:auth
           npm run test:admin
+          npm run test:terms
           npm run test:i18n
           npm run test:speech
           npm run test:media

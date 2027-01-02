@@ -3,6 +3,9 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "engines": {
+    "node": ">=20 <23"
+  },
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build && esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=server.js",
@@ -21,6 +24,7 @@
     "test:auth": "tsx scripts/verify-auth-onboarding.ts",
     "test:speech": "tsx scripts/verify-speech-engine.ts",
     "test:admin": "tsx scripts/verify-admin-security.ts",
+    "test:terms": "tsx scripts/verify-terms-admin.ts",
     "test:media": "tsx scripts/verify-visual-taxonomy.ts",
     "test:mission04": "tsx scripts/verify-mission04.ts",
     "test:rules": "firebase emulators:exec --only firestore \"npx tsx firestore.rules.test.ts\""

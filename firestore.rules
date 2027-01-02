@@ -1237,7 +1237,18 @@ service cloud.firestore {
       allow get: if isValidId(recordId) && isSignedIn()
         && (isAdmin()
           || (resource != null && resource.data.userId == request.auth.uid)
-          || (resource == null && recordId.size() >= 6 && recordId[0:6] == 'terms_'));
+          || (resource == null
+            && recordId.size() > 7
+            && recordId[0:6] == 'terms_'
+            && ((request.auth.uid.size() > 0
+                && request.auth.uid.size() <= 48
+                && recordId.size() > 7 + request.auth.uid.size()
+                && recordId[6:6 + request.auth.uid.size()] == request.auth.uid
+                && recordId[6 + request.auth.uid.size():7 + request.auth.uid.size()] == '_')
+              || (request.auth.uid.size() > 48
+                && recordId.size() > 55
+                && recordId[6:54] == request.auth.uid[0:48]
+                && recordId[54:55] == '_'))));
       allow list: if isSignedIn()
         && (resource.data.userId == request.auth.uid || isAdmin());
       allow create: if isValidId(recordId) && isEmailVerified()

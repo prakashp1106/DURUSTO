@@ -1507,6 +1507,11 @@ async function main() {
       await assertSucceeds(
         getDoc(doc(userA, 'consentRecords', 'terms_user_a_nonexistent_2026-12-v99'))
       );
+      // another user cannot probe user_a's non-existent deterministic terms_ doc ID (closes existence oracle)
+      await assertFails(
+        getDoc(doc(userB, 'consentRecords', 'terms_user_a_nonexistent_2026-12-v99')),
+        'cross-user non-existent terms_ doc probe denied'
+      );
       // non-terms missing doc read remains denied for non-admins
       await assertFails(
         getDoc(doc(userA, 'consentRecords', 'cns_nonexistent_probe')),

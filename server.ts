@@ -2473,13 +2473,56 @@ async function startServer() {
   assertNoDemoOtpInProduction(isProd);
   const authStatus = getAuthSecurityStatus();
   const authorityStatus = getAuthorityStoreStatus();
+  console.log(
+    JSON.stringify({
+      tsUtc: new Date().toISOString(),
+      tsIst: toIstIso(),
+      service: 'durusto-api',
+      level: 'INFO',
+      code: 'SERVER_STARTUP_BEGIN',
+      nodeVersion: process.version,
+      env: isProd ? 'production' : 'development',
+      port: PORT,
+      adminAuthMode: authStatus.adminAuthMode,
+      strictProdStartup: process.env.STRICT_PROD_STARTUP === 'true',
+      projectConfigured: authStatus.projectId !== 'NOT_CONFIGURED',
+      databaseConfigured: authorityStatus.databaseId !== 'NOT_CONFIGURED',
+      otpSecretConfigured: isVerificationCodeSecretConfigured(),
+    })
+  );
   validateStartupConfiguration(isProd, authStatus.appCheckSiteKeyConfigured, {
     projectId: authStatus.projectId === 'NOT_CONFIGURED' ? '' : authStatus.projectId,
     databaseId: authorityStatus.databaseId === 'NOT_CONFIGURED' ? '' : authorityStatus.databaseId,
   });
 
   const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(
+      JSON.stringify({
+        tsUtc: new Date().toISOString(),
+        tsIst: toIstIso(),
+        service: 'durusto-api',
+        level: 'INFO',
+        code: 'SERVER_STARTUP_READY',
+        nodeVersion: process.version,
+        env: isProd ? 'production' : 'development',
+        port: PORT,
+      })
+    );
     console.log(`DURUSTO server listening on http://localhost:${PORT} (${isProd ? 'production' : 'development'})`);
+  });
+  server.on('error', (err: NodeJS.ErrnoException) => {
+    console.error(
+      JSON.stringify({
+        tsUtc: new Date().toISOString(),
+        tsIst: toIstIso(),
+        service: 'durusto-api',
+        level: 'ERROR',
+        code: 'SERVER_LISTEN_FAILED',
+        errorCode: err.code || 'LISTEN_ERROR',
+        detail: err.message.slice(0, 180),
+      })
+    );
+    process.exit(1);
   });
   server.requestTimeout = 30_000;
   server.headersTimeout = 35_000;
@@ -2495,7 +2538,56 @@ async function startServer() {
   process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
+process.on('unhandledRejection', (reason) => {
+  const errName = reason instanceof Error ? reason.name : typeof reason;
+  const rawMsg = reason instanceof Error ? reason.message : String(reason);
+  console.error(
+    JSON.stringify({
+      tsUtc: new Date().toISOString(),
+      tsIst: toIstIso(),
+      service: 'durusto-api',
+      level: 'ERROR',
+      code: 'UNHANDLED_REJECTION',
+      errorName: errName.slice(0, 64),
+      detail: rawMsg.replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]').slice(0, 180),
+    })
+  );
+});
+
+process.on('uncaughtException', (err) => {
+  console.error(
+    JSON.stringify({
+      tsUtc: new Date().toISOString(),
+      tsIst: toIstIso(),
+      service: 'durusto-api',
+      level: 'ERROR',
+      code: 'UNCAUGHT_EXCEPTION',
+      errorName: (err?.name || 'Error').slice(0, 64),
+      detail: (err?.message || 'Unknown fatal error').replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]').slice(0, 180),
+    })
+  );
+  process.exit(1);
+});
+
 startServer().catch((err) => {
+  const errName = err instanceof Error ? err.name : typeof err;
+  const errCode =
+    err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : 'STARTUP_ERROR';
+  const rawMsg = err instanceof Error ? err.message : String(err);
+  console.error(
+    JSON.stringify({
+      tsUtc: new Date().toISOString(),
+      tsIst: toIstIso(),
+      service: 'durusto-api',
+      level: 'ERROR',
+      code: 'SERVER_STARTUP_FAILED',
+      errorName: errName.slice(0, 64),
+      errorCode: errCode.slice(0, 64),
+      detail: rawMsg.replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]').slice(0, 220),
+    })
+  );
   console.error('Failed to start DURUSTO server:', err);
   process.exit(1);
 });

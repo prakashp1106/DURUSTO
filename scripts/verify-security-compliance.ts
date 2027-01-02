@@ -1349,7 +1349,8 @@ async function testCloudinaryPrivateMediaAndBackupAutomation() {
     await new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('server.js startup timeout')), 10_000);
       const onData = (buf: Buffer) => {
-        if (buf.toString().includes('3461')) {
+        const text = buf.toString();
+        if (text.includes('SERVER_STARTUP_READY') || text.includes('listening on')) {
           clearTimeout(timeout);
           resolve();
         }

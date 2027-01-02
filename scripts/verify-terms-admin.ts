@@ -340,7 +340,12 @@ async function run() {
     assert.ok(ctxSrc.includes('adminSessionMetaRef.current?.authMode'), 'onIdTokenChanged must preserve UID_ALLOWLIST_ONLY session');
     assert.ok(dialogSrc.includes('terms-diagnostic-panel'), 'TermsAcceptanceDialog must show non-PII diagnostic panel on ERROR');
     assert.ok(addrSrc.includes('ADMIN_CONSENT_IMPERSONATION_FORBIDDEN'), 'Admin address consent impersonation must remain forbidden');
-    assert.ok(rulesSrc.includes("resource == null && recordId.size() >= 6 && recordId[0:6] == 'terms_'"), 'consentRecords get rule must handle non-existent deterministic terms_ docs');
+    assert.ok(
+      rulesSrc.includes("recordId[0:6] == 'terms_'") &&
+        rulesSrc.includes('recordId[6:6 + request.auth.uid.size()] == request.auth.uid') &&
+        rulesSrc.includes('recordId[6:54] == request.auth.uid[0:48]'),
+      'consentRecords get rule must handle non-existent deterministic terms_ docs scoped strictly to request.auth.uid'
+    );
     assert.ok(rulesSrc.includes('resource.data.userId == request.auth.uid || isAdmin()'), 'consentRecords list rule must match resource.data.userId directly');
     assert.equal(rulesSrc.includes('allow read, write: if true'), false, 'Never add public read/write rules');
   }

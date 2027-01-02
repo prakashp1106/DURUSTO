@@ -15,7 +15,7 @@
  */
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
-import rateLimit, { type ClientRateLimitInfo, type IncrementResponse, type Store } from 'express-rate-limit';
+import { rateLimit, type ClientRateLimitInfo, type IncrementResponse, type Store } from 'express-rate-limit';
 import Redis from 'ioredis';
 import type { AuthedRequest } from './auth';
 import { logSecurityEvent } from './security';

@@ -93,8 +93,16 @@ async function main() {
     assert.equal(badCors.status, 403);
 
     // 6. Sensitive endpoints MUST fail closed (401) without verified Firebase ID tokens
-    const unauthSecurity = await fetch(`${BASE}/api/security/status`);
-    assert.equal(unauthSecurity.status, 401);
+    for (const protectedPath of [
+      '/api/security/status',
+      '/api/auth/identity',
+      '/api/auth/terms-status',
+      '/api/admin/session',
+      '/api/admin/terms-status',
+    ]) {
+      const r = await fetch(`${BASE}${protectedPath}`);
+      assert.equal(r.status, 401, `Expected 401 on unauthenticated ${protectedPath}`);
+    }
 
     const unauthOtp = await fetch(`${BASE}/api/otp/verify`, {
       method: 'POST',
@@ -127,11 +135,58 @@ async function main() {
       'Expected rate-limit header on /api/media/upload-signature'
     );
 
-    // 7. Graceful shutdown check
+    // 7. Structured startup logs emitted without secrets or express-rate-limit deprecation warnings
+    assert.ok(stdout.includes('"code":"SERVER_STARTUP_BEGIN"'), 'Expected SERVER_STARTUP_BEGIN log');
+    assert.ok(stdout.includes('"code":"SERVER_STARTUP_READY"'), 'Expected SERVER_STARTUP_READY log');
+    assert.equal(stderr.includes('WRN_ERL_DEPRECATED_DEFAULT_EXPORT'), false, 'express-rate-limit default export warning must be resolved');
+
+    // 8. Graceful shutdown check
     const exitPromise = new Promise<number | null>((resolve) => child.once('exit', resolve));
     child.kill('SIGTERM');
     const code = await exitPromise;
     assert.equal(code, 0, `Expected graceful exit 0, got ${code}. stderr=${stderr}`);
+
+    // 9. Fail-closed production config validation tests (non-listening quick exits)
+    const runBootFailureCase = (label: string, extraEnv: Record<string, string>, expectedCode: string) =>
+      new Promise<void>((resolve, reject) => {
+        const proc = spawn(process.execPath, ['server.js'], {
+          env: {
+            ...process.env,
+            NODE_ENV: 'production',
+            PORT: '3096',
+            ...extraEnv,
+          },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let errOut = '';
+        proc.stderr?.on('data', (chunk) => { errOut += String(chunk); });
+        const timer = setTimeout(() => {
+          proc.kill('SIGKILL');
+          reject(new Error(`${label}: expected fast fail-closed exit, timed out`));
+        }, 6000);
+        proc.once('exit', (exitCode) => {
+          clearTimeout(timer);
+          try {
+            assert.equal(exitCode, 1, `${label}: expected exit code 1, got ${exitCode}`);
+            assert.ok(errOut.includes(expectedCode), `${label}: expected ${expectedCode} in stderr`);
+            assert.ok(errOut.includes('"code":"SERVER_STARTUP_FAILED"'), `${label}: expected structured SERVER_STARTUP_FAILED log`);
+            resolve();
+          } catch (e) {
+            reject(e);
+          }
+        });
+      });
+
+    await runBootFailureCase(
+      'STRICT_PROD_STARTUP missing OTP_HMAC_SECRET',
+      { STRICT_PROD_STARTUP: 'true', OTP_HMAC_SECRET: '' },
+      'STARTUP_CONFIG_FATAL'
+    );
+    await runBootFailureCase(
+      'ALLOW_DEMO_OTP forbidden in production',
+      { ALLOW_DEMO_OTP: 'true', STRICT_PROD_STARTUP: 'false' },
+      'DEMO_OTP_FORBIDDEN_IN_PRODUCTION'
+    );
 
     console.log('ALL RENDER PRODUCTION SERVER SMOKE CHECKS PASSED.');
   } finally {

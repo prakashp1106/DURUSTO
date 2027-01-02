@@ -13,7 +13,7 @@
  */
 import crypto from 'node:crypto';
 import express, { type RequestHandler } from 'express';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 import { decodePolyline, haversineAerialKm } from '../src/lib/geo';
 import { verifyAppCheck, verifyFirebaseIdToken } from './auth';
